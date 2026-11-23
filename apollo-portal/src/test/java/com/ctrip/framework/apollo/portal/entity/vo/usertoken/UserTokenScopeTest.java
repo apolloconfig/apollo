@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -94,5 +95,21 @@ class UserTokenScopeTest {
 
     assertTrue(scope.allowsEnv(null));
     assertTrue(scope.allowsApp(null));
+  }
+
+  @Test
+  void allowsNamespaceInAnyClusterIgnoresClusterButChecksOtherScopeDimensions() {
+    UserTokenScope scope = new UserTokenScope();
+    UserTokenNamespaceScope namespaceScope = new UserTokenNamespaceScope();
+    namespaceScope.setAppId("app");
+    namespaceScope.setEnv("DEV");
+    namespaceScope.setClusterName("gray");
+    namespaceScope.setNamespaceName("application");
+    scope.setNamespaces(List.of(namespaceScope));
+
+    assertTrue(scope.allowsNamespaceInAnyCluster("app", "DEV", "application"));
+    assertFalse(scope.allowsNamespaceInAnyCluster("other-app", "DEV", "application"));
+    assertFalse(scope.allowsNamespaceInAnyCluster("app", "PRO", "application"));
+    assertFalse(scope.allowsNamespaceInAnyCluster("app", "DEV", "other-namespace"));
   }
 }
