@@ -17,6 +17,7 @@
 package com.ctrip.framework.apollo.portal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -56,8 +57,10 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestTemplate;
 
@@ -98,6 +101,28 @@ public class RetryableRestTemplateTest extends AbstractUnitTest {
     connectTimeoutException.initCause(new ConnectTimeoutException("connect timeout"));
     when(restTemplateFactory.getObject()).thenReturn(restTemplate);
     ReflectionTestUtils.invokeMethod(retryableRestTemplate, "postConstruct");
+  }
+
+  @Test
+  public void requiredHeaderShouldSkipOlderReplicas() {
+    String header = "X-Next-Id";
+    ParameterizedTypeReference<List<String>> type = new ParameterizedTypeReference<>() {};
+    when(serviceAddressLocator.getServiceList(Env.DEV))
+        .thenReturn(List.of(mockService(serviceOne), mockService(serviceTwo)));
+    when(restTemplate.exchange(eq(serviceOne + "/" + path), eq(HttpMethod.GET),
+        any(HttpEntity.class), eq(type))).thenReturn(ResponseEntity.ok(List.of("offset")));
+    when(restTemplate.exchange(eq(serviceTwo + "/" + path), eq(HttpMethod.GET),
+        any(HttpEntity.class), eq(type)))
+        .thenReturn(ResponseEntity.ok().header(header, "-1").body(List.of("cursor")));
+
+    assertEquals(List.of("cursor"),
+        retryableRestTemplate.getWithRequiredHeader(Env.DEV, path, type, header).getBody());
+
+    when(restTemplate.exchange(eq(serviceTwo + "/" + path), eq(HttpMethod.GET),
+        any(HttpEntity.class), eq(type))).thenThrow(connectTimeoutException);
+    HttpServerErrorException error = assertThrows(HttpServerErrorException.class,
+        () -> retryableRestTemplate.getWithRequiredHeader(Env.DEV, path, type, header));
+    assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
   }
 
   @Test(expected = ServiceException.class)

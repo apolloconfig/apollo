@@ -109,6 +109,24 @@ class UserTokenPermissionValidatorTest {
   }
 
   @Test
+  void branchReadRequiresBranchScopeAndParentPermission() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_READ));
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "default", "application")));
+    assertTrue(
+        validator.shouldHideConfigToCurrentUser("app", "DEV", "default", "application", "gray"));
+
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "gray", "application")));
+    when(userPermissionValidator.shouldHideConfigToCurrentUser("app", "DEV", "default",
+        "application")).thenReturn(false, true);
+    assertFalse(
+        validator.shouldHideConfigToCurrentUser("app", "DEV", "default", "application", "gray"));
+    assertTrue(
+        validator.shouldHideConfigToCurrentUser("app", "DEV", "default", "application", "gray"));
+  }
+
+  @Test
   void hasReadApplicationPermissionRespectsAppScope() {
     scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_READ));
     scope.setAppIds(Collections.singleton("app"));
