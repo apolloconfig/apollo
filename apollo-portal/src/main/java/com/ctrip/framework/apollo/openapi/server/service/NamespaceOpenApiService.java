@@ -16,6 +16,7 @@
  */
 package com.ctrip.framework.apollo.openapi.server.service;
 
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.openapi.model.OpenAppNamespaceDTO;
 import com.ctrip.framework.apollo.openapi.model.OpenAppNamespaceDeletionCheckDTO;
 import com.ctrip.framework.apollo.openapi.model.OpenCreateNamespaceDTO;
@@ -73,4 +74,7 @@ public interface NamespaceOpenApiService {
 
   List<OpenNamespaceDTO> getPublicAppNamespaceInstances(String env, String publicNamespaceName,
       int page, int size);
+
+  PublicNamespacePage<OpenNamespaceDTO> getPublicAppNamespacePage(String env,
+      String publicNamespaceName, int page, int size);
 }
