@@ -166,6 +166,17 @@ public class AdminServiceAPI {
       return Arrays.asList(namespaceDTOs);
     }
 
+    public PublicNamespacePage<NamespaceDTO> getPublicAppNamespacePage(Env env,
+        String publicNamespaceName, long afterId, int size) {
+      ResponseEntity<List<NamespaceDTO>> response = restTemplate.get(env,
+          "/appnamespaces/{publicNamespaceName}/namespaces?afterId={afterId}&size={size}",
+          new ParameterizedTypeReference<List<NamespaceDTO>>() {}, publicNamespaceName, afterId,
+          size);
+      String nextId = response.getHeaders().getFirst(PublicNamespacePage.NEXT_ID_HEADER);
+      return new PublicNamespacePage<>(response.getBody(),
+          nextId == null ? null : Long.valueOf(nextId));
+    }
+
     public int countPublicAppNamespaceAssociatedNamespaces(Env env, String publicNamesapceName) {
       Integer count =
           restTemplate.get(env, "/appnamespaces/{publicNamespaceName}/associated-namespaces/count",

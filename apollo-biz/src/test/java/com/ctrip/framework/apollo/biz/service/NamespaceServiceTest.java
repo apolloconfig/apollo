@@ -30,11 +30,14 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.SliceImpl;
 
 import java.util.Arrays;
 import java.util.List;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
@@ -76,8 +79,8 @@ public class NamespaceServiceTest extends AbstractUnitTest {
 
     Pageable page = PageRequest.of(0, 10);
 
-    when(namespaceRepository.findByNamespaceName(testPublicAppNamespace, page))
-        .thenReturn(Arrays.asList(firstParentNamespace, secondParentNamespace));
+    when(namespaceRepository.findByNamespaceName(testPublicAppNamespace, page)).thenReturn(
+        new SliceImpl<>(Arrays.asList(firstParentNamespace, secondParentNamespace), page, false));
 
     doReturn(false).when(namespaceService).isChildNamespace(firstParentNamespace);
     doReturn(false).when(namespaceService).isChildNamespace(secondParentNamespace);
@@ -85,7 +88,40 @@ public class NamespaceServiceTest extends AbstractUnitTest {
     List<Namespace> namespaces =
         namespaceService.findPublicAppNamespaceAllNamespaces(testPublicAppNamespace, page);
 
-    assertEquals(2, namespaces.size());
+    assertEquals(List.of(firstParentNamespace, secondParentNamespace), namespaces);
+  }
+
+  @Test
+  public void testFindPublicAppNamespaceUsesUnfilteredContinuation() {
+    when(appNamespaceService.findPublicNamespaceByName(testPublicAppNamespace))
+        .thenReturn(MockBeanFactory.mockAppNamespace(null, testPublicAppNamespace, true));
+    Namespace parent = MockBeanFactory.mockNamespace("app", ConfigConsts.CLUSTER_NAME_DEFAULT,
+        testPublicAppNamespace);
+    parent.setId(11L);
+    Namespace child = MockBeanFactory.mockNamespace("app", "gray", testPublicAppNamespace);
+    child.setId(12L);
+    Namespace nextChild = MockBeanFactory.mockNamespace("app", "gray-2", testPublicAppNamespace);
+    nextChild.setId(15L);
+    doReturn(false).when(namespaceService).isChildNamespace(parent);
+    doReturn(true).when(namespaceService).isChildNamespace(child);
+    doReturn(true).when(namespaceService).isChildNamespace(nextChild);
+    Pageable batch = PageRequest.of(0, 2);
+    when(namespaceRepository.findByNamespaceNameAndIdGreaterThanOrderByIdAsc(
+        testPublicAppNamespace, 0L, batch))
+        .thenReturn(new SliceImpl<>(List.of(parent, child), batch, true));
+    when(namespaceRepository.findByNamespaceNameAndIdGreaterThanOrderByIdAsc(
+        testPublicAppNamespace, 12L, batch))
+        .thenReturn(new SliceImpl<>(List.of(nextChild), batch, false));
+
+    PublicNamespacePage<Namespace> shortPage =
+        namespaceService.findPublicAppNamespacePage(testPublicAppNamespace, 0L, 2);
+    PublicNamespacePage<Namespace> lastPage =
+        namespaceService.findPublicAppNamespacePage(testPublicAppNamespace, 12L, 2);
+
+    assertEquals(List.of(parent), shortPage.namespaces());
+    assertEquals(Long.valueOf(12L), shortPage.nextSourceId());
+    assertTrue(lastPage.namespaces().isEmpty());
+    assertEquals(Long.valueOf(PublicNamespacePage.END_OF_SOURCE), lastPage.nextSourceId());
   }
 
 }
