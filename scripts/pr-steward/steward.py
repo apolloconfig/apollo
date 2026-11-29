@@ -122,7 +122,9 @@ def prepare(api, run, final_only, folder):
     if not files:
         plan = simple("decision", "The PR now includes changes outside the low-risk pilot. Please review its scope.")
     elif final:
-        if was_sent(comments, marker("ready-" + ticket["head"])) or not ready_checks(api, ticket, review):
+        if review["mergeable"] == "CONFLICTING" and enrolled:
+            plan = simple("decision", "The PR conflicts with master. Please decide how to reconcile the branches.")
+        elif was_sent(comments, marker("ready-" + ticket["head"])) or not ready_checks(api, ticket, review):
             plan = simple("skip")
         elif enrolled and not threads and existing_clean_review(api, ticket, comments):
             plan = simple("ready", "The required checks passed and an independent review found no outstanding findings.")
@@ -184,7 +186,7 @@ def fix(api, ticket, event, files, plan):
              marker("rounds-" + feedback_key(event)))
         return
     title = plan["subject"]
-    if not re.fullmatch(r"(?:fix|test|docs|style|refactor)(?:\([a-z0-9-]+\))?: [^\r\n\x00-\x1f]{3,90}", title):
+    if not re.fullmatch(r"(?:fix|test|docs|style|refactor)(?:\([a-z0-9-]+\))?: [^@\r\n\x00-\x1f]{3,90}", title):
         raise ValueError("Invalid Conventional Commit subject")
     edits = edit_files(plan, source_context(api, ticket, files))
     tree = api.request(f"repos/{ticket['repo']}/git/trees/{ticket['head']}?recursive=1")

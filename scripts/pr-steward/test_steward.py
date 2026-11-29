@@ -158,6 +158,8 @@ class Events(unittest.TestCase):
 
     def test_no_echoes_and_ineligible_or_full_pilot(self):
         self.api.item["user"]["login"] = "github-actions[bot]"
+        self.assertIsNotNone(events.identify(self.api, signal()))
+        self.api.item["body"] += "\n\n" + review.marker("the-steward-reply")
         self.assertIsNone(events.identify(self.api, signal()))
         self.api.pr["labels"] = []
         self.api.members = [{"pull_request": {}, "state": "closed"}] * 5

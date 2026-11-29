@@ -49,8 +49,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.name == 'PR Steward events' &&
         github.event.workflow_run.event != 'pull_request' &&
-        startsWith(github.event.workflow_run.display_title, 'steward ') &&
-        github.event.workflow_run.actor.login != 'github-actions[bot]') ||
+        startsWith(github.event.workflow_run.display_title, 'steward ')) ||
        (github.event.workflow_run.name != 'PR Steward events' &&
         (github.event.workflow_run.event == 'pull_request' ||
          github.event.workflow_run.event == 'pull_request_target')))

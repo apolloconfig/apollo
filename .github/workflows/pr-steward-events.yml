@@ -38,7 +38,6 @@ jobs:
   signal:
     if: >-
       github.event_name != 'pull_request' && github.repository == 'apolloconfig/apollo' &&
-      vars.APOLLO_PR_STEWARD_ENABLED == 'true' && github.actor != 'github-actions[bot]' &&
       (github.event_name == 'check_run' ||
        github.event.pull_request.user.login == 'nobodyiam' ||
        (github.event.issue.pull_request && github.event.issue.user.login == 'nobodyiam'))

@@ -32,7 +32,8 @@ CI_FILES = {
     "portal-ui-e2e", "portal-login-e2e", "external-discovery-smoke", "docker-validation",
     "commit_lint", "codeql",
 }
-BOTS = {"coderabbitai[bot]", "copilot-pull-request-reviewer[bot]", "chatgpt-codex-connector[bot]"}
+BOTS = {"github-actions[bot]", "coderabbitai[bot]", "copilot-pull-request-reviewer[bot]",
+        "chatgpt-codex-connector[bot]"}
 REVIEWS = {"issue_comment", "pull_request_review_comment", "pull_request_review"}
 TERMINAL_FAILURE = {"failure", "timed_out", "action_required"}
 
@@ -65,14 +66,14 @@ def review_event(api, run, pr, object_id):
         item = api.get(f"issues/comments/{object_id}")
         belongs = item["issue_url"] == f"{url}/issues/{number}"
     user = item["user"]
+    body = item.get("body") or ""
     if (not belongs or item["id"] != object_id or user["id"] != run["actor"]["id"]
-            or user["login"] == "github-actions[bot]"):
+            or user["login"] == "github-actions[bot]" and "<!-- apollo-pr-steward:" in body):
         return None
     # A participant can ask a question on an enrolled PR. Bot input is limited to
     # the installed review apps so that status reporters cannot start feedback loops.
     if user["type"] == "Bot" and user["login"] not in BOTS:
         return None
-    body = item.get("body") or ""
     fingerprint = hashlib.sha256(body.encode()).hexdigest()[:16]
     event = {"kind": kind, "id": f"{kind}-{object_id}-{fingerprint}", "body": body[:16000],
              "url": item["html_url"], "author": user["login"], "author_type": user["type"],
