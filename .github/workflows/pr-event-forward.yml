@@ -1,0 +1,90 @@
+#
+# Copyright 2026 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+name: Forward PR events to subscribed forks
+
+on:
+  workflow_run:
+    workflows: [PR event signal, build, code style check, license, CLA Assistant, JavaScript tests,
+                OpenAPI compatibility, portal-ui-e2e, portal-login-e2e, external-discovery-smoke,
+                Docker Validation, commit lint, CodeQL]
+    types: [completed]
+  pull_request:
+    paths:
+      - .github/workflows/pr-event-*.yml
+      - scripts/ci/*pr_event*.py
+
+permissions: {}
+
+jobs:
+  route:
+    if: >-
+      github.event_name == 'workflow_run' && vars.PR_EVENT_SUBSCRIPTIONS != '' &&
+      ((github.event.workflow_run.name == 'PR event signal' && github.event.workflow_run.conclusion == 'success') ||
+       github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.route.outputs.targets }}
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_EVENT_SUBSCRIPTIONS: ${{ vars.PR_EVENT_SUBSCRIPTIONS }}
+        run: python3 scripts/ci/forward_pr_event.py
+
+  forward:
+    needs: route
+    if: needs.route.outputs.targets != '[]' && needs.route.outputs.targets != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.route.outputs.targets) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: pr-event-forwarder
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets[format('PR_EVENT_DISPATCH_{0}', matrix.target.id)] }}
+          RECEIVER: ${{ matrix.target.repository }}
+          WORKFLOW: ${{ matrix.target.workflow }}
+          RECEIVER_REF: ${{ matrix.target.ref }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          gh api --method POST "repos/$RECEIVER/actions/workflows/$WORKFLOW/dispatches" \
+            -f "ref=$RECEIVER_REF" -f "inputs[source_repository]=$GITHUB_REPOSITORY" \
+            -f "inputs[source_run_id]=$SOURCE_RUN"
+
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/ci -p 'test_pr_event*.py' -v
