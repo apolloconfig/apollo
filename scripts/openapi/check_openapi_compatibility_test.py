@@ -67,10 +67,15 @@ class CheckOpenApiCompatibilityTest(unittest.TestCase):
     candidate["paths"]["/openapi/v1/envs"] = {
         "get": {"operationId": "getEnvs", "responses": {"200": {"description": "ok"}}}
     }
+    app_properties = candidate["components"]["schemas"]["OpenAppDTO"]["properties"]
+    app_properties["description"] = {"type": "string"}
     base = parse_spec(BASE_SPEC)
     head = parse_spec(yaml.safe_dump(candidate))
     self.assertNotIn(("/openapi/v1/envs", "get"), base.operations)
     self.assertIn(("/openapi/v1/envs", "get"), head.operations)
+    self.assertNotIn("description", base.schema_properties["OpenAppDTO"])
+    self.assertIn("description", head.schema_properties["OpenAppDTO"])
+    self.assertNotIn("description", head.schema_required["OpenAppDTO"])
     self.assertEqual([], compare_specs(base, head))
 
   def test_rejects_removed_operations(self):
