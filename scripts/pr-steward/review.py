@@ -101,21 +101,24 @@ def conversation(comments, reviews, inline):
             continue
         items.append({"author": author, "author_type": item["user"].get("type"),
                       "id": item.get("id"), "state": item.get("state"), "thread": item.get("in_reply_to_id"),
-                      "at": item.get("submitted_at") or item.get("created_at") or "",
+                      "at": max(item.get(k) or "" for k in ("submitted_at", "created_at", "updated_at")),
                       "association": item.get("author_association"), "body": body[:5000],
                       "digest": hashlib.sha256(body.encode()).hexdigest()})
     return sorted(items, key=lambda x: (x["at"], x["id"] or 0))
 
 
+def decision_tag(head, discussion):
+    # Compare the replies themselves. Two edits can share a timestamp and
+    # standalone review bodies do not always have an edit timestamp.
+    responses = [(item["id"], item["digest"]) for item in discussion if item["author"] == AUTHOR
+                 or item["author_type"] == "User" and item["association"] in {"MEMBER", "OWNER", "COLLABORATOR"}]
+    digest = hashlib.sha256(json.dumps(responses).encode()).hexdigest()
+    return f"<!-- steward-decision {head} {digest} -->"
+
+
 def awaiting_decision(items, head):
-    pending = False
-    for item in items:
-        if item["author"] == "github-actions[bot]" and f"<!-- steward-decision {head} -->" in item["body"]:
-            pending = True
-        elif (item["author"] == AUTHOR or item["author_type"] == "User"
-              and item["association"] in {"MEMBER", "OWNER", "COLLABORATOR"}):
-            pending = False
-    return pending
+    tag = decision_tag(head, items)
+    return any(item["author"] == "github-actions[bot]" and tag in item["body"] for item in items)
 
 
 def discussion_digest(threads, discussion):
@@ -124,7 +127,7 @@ def discussion_digest(threads, discussion):
 
 def ready_receipt(head, discussion):
     decisions = [item["id"] for item in discussion if item["author"] == "github-actions[bot]"
-                 and f"<!-- steward-decision {head} -->" in item["body"]]
+                 and f"<!-- steward-decision {head} " in item["body"]]
     return marker(f"ready-notice-{head}-{decisions[-1] if decisions else 0}")
 
 

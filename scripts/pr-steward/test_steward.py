@@ -290,6 +290,27 @@ class Handling(unittest.TestCase):
         steward.publish(self.api, signal(), False, 0, self.folder)
         self.assertEqual([], self.api.writes)
 
+    def test_scope_handoff_posts_once_across_repeated_signals(self):
+        self.api.pr["changed_files"] = 9
+        self.api.threads = []
+        for _ in range(3):
+            self.prepare(final=True)
+            steward.publish(self.api, signal(), True, 0, self.folder)
+        self.assertEqual(1, len(self.api.issue_comments))
+        self.assertIn("outside the low-risk pilot", self.api.issue_comments[0]["body"])
+
+    def test_editing_an_earlier_answer_reopens_assessment(self):
+        original = {"id": 40, "user": {"login": "nobodyiam", "type": "User"},
+                    "body": "Investigating", "created_at": "2026-10-01"}
+        items = review.conversation([original], [], [])
+        note = {"id": 41, "user": {"login": "github-actions[bot]", "type": "Bot"},
+                "body": review.decision_tag(HEAD, items), "created_at": "2026-10-10"}
+        self.assertTrue(review.awaiting_decision(review.conversation([original, note], [], []), HEAD))
+        original["body"] = "Use the existing client behavior."
+        self.assertFalse(review.awaiting_decision(review.conversation([original, note], [], []), HEAD))
+        original["updated_at"] = "2026-10-11"
+        self.assertEqual(40, review.conversation([original, note], [], [])[-1]["id"])
+
     def test_ci_fix_rechecks_discussion_when_a_new_thread_arrives(self):
         event = {"kind": "ci", "id": "ci-15-1", "workflow": "build", "run": 15, "attempt": 1}
         pr = self.api.pr

@@ -26,7 +26,7 @@ import sys
 from events import BASE, LABEL, admitted, destination, identify, pilot_files
 from github_io import GitHub, push_fork
 from review import (
-    awaiting_decision, ci_evidence, conversation, discussion_digest, edit_files, existing_clean_review,
+    awaiting_decision, ci_evidence, conversation, decision_tag, discussion_digest, edit_files, existing_clean_review,
     marker, ready_checks, ready_receipt, review_in_progress, review_state, safe_text, source_context,
     trusted_reviewer, was_sent,
 )
@@ -124,7 +124,9 @@ def prepare(api, run, final_only, folder):
     final = final_only or event["kind"] == "status"
     plan = None
     if not files:
-        plan = simple("decision", "The PR now includes changes outside the low-risk pilot. Please review its scope.")
+        if was_sent(comments, marker("scope-" + ticket["head"])):
+            return
+        plan = dict(simple("decision"), pilot_eligible=False)
     elif final:
         if awaiting_decision(discussion, ticket["head"]) or review_in_progress(ticket["head"], comments):
             plan = simple("skip")
@@ -285,7 +287,7 @@ def publish(api, run, final_only, attempt, folder):
     if action == "decision":
         key = marker("decision-" + ticket["head"] + digest) if final else receipt
         origin = event["url"] + "\n\n" if "root" in event and not final else ""
-        text = "@nobodyiam " + safe_text(plan) + "\n\n" + origin + f"<!-- steward-decision {ticket['head']} -->"
+        text = "@nobodyiam " + safe_text(plan) + "\n\n" + origin + decision_tag(ticket["head"], discussion)
         note(api, number, event, text, key)
     elif action == "reply" and not final and event["kind"] != "ci":
         inline = event["kind"] == "pull_request_review_comment"
