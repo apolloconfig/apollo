@@ -83,9 +83,11 @@ def ready_checks(api, ticket, state):
             and all(values <= {"SUCCESS", "NEUTRAL", "SKIPPED"} for values in checks.values()))
 
 
-def conversation(comments, reviews):
+def conversation(comments, reviews, inline):
     items = []
-    for item in comments + reviews:
+    # REST also retains answers to older threads after their resolution.
+    answers = [c for c in inline if c.get("in_reply_to_id") and c["user"].get("type") == "User"]
+    for item in comments + reviews + answers:
         body = (item.get("body") or "").strip()
         author = item["user"]["login"]
         if not body or item.get("state") == "DISMISSED":
@@ -98,7 +100,7 @@ def conversation(comments, reviews):
         if author == "coderabbitai[bot]" and "<!-- review_stack_entry_start -->" in body and "state" not in item:
             continue
         items.append({"author": author, "author_type": item["user"].get("type"),
-                      "id": item.get("id"), "state": item.get("state"),
+                      "id": item.get("id"), "state": item.get("state"), "thread": item.get("in_reply_to_id"),
                       "at": item.get("submitted_at") or item.get("created_at") or "",
                       "association": item.get("author_association"), "body": body[:5000],
                       "digest": hashlib.sha256(body.encode()).hexdigest()})
@@ -120,7 +122,13 @@ def discussion_digest(threads, discussion):
     return hashlib.sha256(json.dumps([threads, discussion], sort_keys=True).encode()).hexdigest()
 
 
-def existing_clean_review(ticket, comments, reviews):
+def ready_receipt(head, discussion):
+    decisions = [item["id"] for item in discussion if item["author"] == "github-actions[bot]"
+                 and f"<!-- steward-decision {head} -->" in item["body"]]
+    return marker(f"ready-notice-{head}-{decisions[-1] if decisions else 0}")
+
+
+def codex_review(head, comments):
     for item in comments:
         if item["user"]["login"] != "chatgpt-codex-connector[bot]":
             continue
@@ -130,9 +138,28 @@ def existing_clean_review(ticket, comments, reviews):
                 review = json.loads(match[1])["code_review"]
             except (KeyError, TypeError, ValueError):
                 continue
-            if (review.get("commit_sha") == ticket["head"] and review.get("status") == "completed"
-                    and review.get("has_unresolved_findings") is False):
+            if review.get("commit_sha") == head:
+                return review
+    return {}
+
+
+def review_in_progress(head, comments):
+    if codex_review(head, comments).get("status") in {"queued", "pending", "running", "in_progress"}:
+        return True
+    for item in comments:
+        if item["user"]["login"] == "coderabbitai[bot]":
+            progress = re.search(r"<!-- This is an auto-generated comment: review in progress by coderabbit.ai -->(.*?)"
+                                 r"<!-- end of auto-generated comment: review in progress by coderabbit.ai -->",
+                                 item["body"], re.DOTALL)
+            if progress and head in progress.group(1):
                 return True
+    return False
+
+
+def existing_clean_review(ticket, comments, reviews):
+    result = codex_review(ticket["head"], comments)
+    if result.get("status") == "completed" and result.get("has_unresolved_findings") is False:
+        return True
     return any(r.get("commit_id") == ticket["head"] and r["state"] == "APPROVED"
                and r["user"]["type"] == "User" and r["user"]["login"] != AUTHOR for r in reviews)
 

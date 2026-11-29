@@ -27,7 +27,8 @@ from events import BASE, LABEL, admitted, destination, identify, pilot_files
 from github_io import GitHub, push_fork
 from review import (
     awaiting_decision, ci_evidence, conversation, discussion_digest, edit_files, existing_clean_review,
-    marker, ready_checks, review_state, safe_text, source_context, trusted_reviewer, was_sent,
+    marker, ready_checks, ready_receipt, review_in_progress, review_state, safe_text, source_context,
+    trusted_reviewer, was_sent,
 )
 
 
@@ -117,14 +118,15 @@ def prepare(api, run, final_only, folder):
     if review is None:
         return
     reviews = api.list(f"pulls/{number}/reviews?per_page=100")
-    discussion = conversation(comments, reviews)
+    inline = api.list(f"pulls/{number}/comments?per_page=100")
+    discussion = conversation(comments, reviews, inline)
     digest = discussion_digest(threads, discussion)
     final = final_only or event["kind"] == "status"
     plan = None
     if not files:
         plan = simple("decision", "The PR now includes changes outside the low-risk pilot. Please review its scope.")
     elif final:
-        if awaiting_decision(discussion, ticket["head"]):
+        if awaiting_decision(discussion, ticket["head"]) or review_in_progress(ticket["head"], comments):
             plan = simple("skip")
         elif review["mergeable"] == "CONFLICTING" and enrolled:
             plan = simple("decision", "The PR conflicts with master. Please decide how to reconcile the branches.")
@@ -137,7 +139,7 @@ def prepare(api, run, final_only, folder):
             thread = next((t for t in threads if t["id"] == event["root"]), None)
             if thread is None:
                 plan = simple("skip")
-            elif was_sent(api.list(f"pulls/{number}/comments?per_page=100"), marker(event["id"])):
+            elif was_sent(inline, marker(event["id"])):
                 plan = simple("skip")
         if was_sent(comments, marker(event["id"])):
             plan = simple("skip")
@@ -229,7 +231,9 @@ def publish(api, run, final_only, attempt, folder):
         if not final and "root" in event and not any(t["id"] == event["root"] for t in threads):
             return
         reviews = api.list(f"pulls/{number}/reviews?per_page=100")
-        discussion = conversation(comments_for(api, number), reviews)
+        inline = api.list(f"pulls/{number}/comments?per_page=100")
+        comments = comments_for(api, number)
+        discussion = conversation(comments, reviews, inline)
         digest = discussion_digest(threads, discussion)
         if digest != expected["discussion"] and plan["action"] != "skip":
             if attempt < 2:
@@ -265,13 +269,16 @@ def publish(api, run, final_only, attempt, folder):
             note(api, number, event, "@nobodyiam The CI infrastructure still failed after a retry. " + event["url"], receipt)
         return
     if action == "ready" and final:
-        if not awaiting_decision(discussion, ticket["head"]) and ready_checks(api, ticket, state):
-            note(api, number, event, f"@nobodyiam Ready for a maintainer's final review at {ticket['head'][:10]}. "
-                 + safe_text(plan), marker("ready-" + ticket["head"] + digest))
+        if (not awaiting_decision(discussion, ticket["head"]) and not review_in_progress(ticket["head"], comments)
+                and ready_checks(api, ticket, state)):
+            text = f"@nobodyiam Ready for a maintainer's final review at {ticket['head'][:10]}. " + safe_text(plan)
+            note(api, number, event, text + "\n\n" + marker("ready-" + ticket["head"] + digest),
+                 ready_receipt(ticket["head"], discussion))
         return
     if action == "decision":
         key = marker("decision-" + ticket["head"] + digest) if final else receipt
-        text = "@nobodyiam " + safe_text(plan) + f"\n\n<!-- steward-decision {ticket['head']} -->"
+        origin = event["url"] + "\n\n" if "root" in event and not final else ""
+        text = "@nobodyiam " + safe_text(plan) + "\n\n" + origin + f"<!-- steward-decision {ticket['head']} -->"
         note(api, number, event, text, key)
     elif action == "reply" and not final and event["kind"] != "ci":
         inline = event["kind"] == "pull_request_review_comment"

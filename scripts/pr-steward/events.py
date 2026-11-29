@@ -67,8 +67,14 @@ def review_event(api, run, pr, object_id):
         belongs = item["issue_url"] == f"{url}/issues/{number}"
     user = item["user"]
     body = item.get("body") or ""
-    if (not belongs or item["id"] != object_id or user["id"] != run["actor"]["id"]
-            or user["login"] == "github-actions[bot]" and "<!-- apollo-pr-steward:" in body):
+    if not belongs or item["id"] != object_id:
+        return None
+    if kind == "pull_request_review" and item["state"] == "DISMISSED":
+        # GitHub keeps the original author on a review dismissed by a maintainer.
+        # A dismissal can only wake a fresh read of the current review state.
+        return {"kind": "status", "id": f"dismissed-{object_id}"}
+    if (user["id"] != run["actor"]["id"] or
+            user["login"] == "github-actions[bot]" and "<!-- apollo-pr-steward:" in body):
         return None
     # A participant can ask a question on an enrolled PR. Bot input is limited to
     # the installed review apps so that status reporters cannot start feedback loops.
@@ -83,7 +89,7 @@ def review_event(api, run, pr, object_id):
                      root=item.get("in_reply_to_id") or object_id)
         # Previous-head comments can still describe the same bug. Let the model
         # compare the hunk with the actual file at the head used for publication.
-    if (not body.strip() or kind == "pull_request_review" and item["state"] in {"APPROVED", "DISMISSED"}
+    if (not body.strip() or kind == "pull_request_review" and item["state"] == "APPROVED"
             or "<!-- codex-review-state:v1 " in body and user["login"] == "chatgpt-codex-connector[bot]"):
         event["kind"] = "status"
     return event

@@ -134,6 +134,12 @@ class Events(unittest.TestCase):
         self.assertEqual(event["kind"], "issue_comment")
         self.api.item["state"] = "APPROVED"
         self.assertEqual("status", events.identify(self.api, dict(signal(), event="pull_request_review"))[2]["kind"])
+        different_actor = dict(signal(), event="pull_request_review", actor={"id": 999})
+        self.assertIsNone(events.identify(self.api, different_actor))
+        self.api.item["state"] = "DISMISSED"
+        self.assertEqual({"kind": "status", "id": "dismissed-21"}, events.identify(self.api, different_actor)[2])
+        self.api.item["pull_request_url"] += "1"
+        self.assertIsNone(events.identify(self.api, different_actor))
 
     def test_rejects_spoofed_workflow_and_closed_or_foreign_branch(self):
         for change in [dict(workflow_id=122), dict(path=".github/workflows/unrelated.yml"),
@@ -248,10 +254,25 @@ class Handling(unittest.TestCase):
             self.publish("ready", "All checks passed.", final=True)
         self.assertEqual(1, sum(p == "issues/7/comments" for p, _ in self.api.writes))
         self.assertIn("@nobodyiam", self.api.issue_comments[0]["body"])
+        self.api.issue_comments.append({"user": {"login": "reviewer", "type": "User"}, "body": "Thanks!"})
+        with patch("steward.ready_checks", return_value=True):
+            self.prepare(final=True)
+            self.publish("ready", "All checks passed.", final=True)
+        self.assertEqual(1, sum(p == "issues/7/comments" for p, _ in self.api.writes))
         self.api.issue_comments.clear()
+        with patch("steward.ready_checks", return_value=True):
+            self.prepare(final=True)
         with patch("steward.ready_checks", return_value=False):
             self.publish("ready", "All checks passed.", final=True)
         self.assertEqual([], self.api.issue_comments)
+
+    def test_wait_for_in_progress_review_of_the_current_head(self):
+        status = {"code_review": {"commit_sha": HEAD, "status": "running"}}
+        self.api.issue_comments.append({"user": {"login": "chatgpt-codex-connector[bot]"},
+                                        "body": "<!-- codex-review-state:v1 " + json.dumps(status) + " -->"})
+        self.prepare(final=True)
+        self.assertFalse((self.folder / "ticket.json").exists())
+        self.assertFalse(review.review_in_progress("b" * 40, self.api.issue_comments))
 
     def test_refuses_out_of_scope_ambiguous_and_noop_edits(self):
         files = {"README.md": {"text": "a a"}}
@@ -294,10 +315,13 @@ class Handling(unittest.TestCase):
             (self.folder / "output").write_text("")
             self.prepare(final=True)
             self.assertEqual("", (self.folder / "output").read_text())
-            self.api.issue_comments.append({"user": {"login": "nobodyiam", "type": "User"}, "id": 90,
-                                            "created_at": "2026-11-29T04:00:00Z", "body": "Only the existing clients."})
-            self.prepare(final=True)
-            self.assertIn("Only the existing clients", (self.folder / "prompt.md").read_text())
+            answer = {"user": {"login": "nobodyiam", "type": "User"}, "id": 90,
+                      "created_at": "2026-11-29T04:00:00Z", "body": "Only the existing clients."}
+            for channel in (self.api.issue_comments, self.api.review_comments):
+                channel.append(dict(answer, in_reply_to_id=21) if channel is self.api.review_comments else answer)
+                self.prepare(final=True)
+                self.assertIn("Only the existing clients", (self.folder / "prompt.md").read_text())
+                channel.pop()
 
     def test_ci_retries_only_the_failed_jobs_of_the_first_attempt(self):
         pr = self.api.pr
