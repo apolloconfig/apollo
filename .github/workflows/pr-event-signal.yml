@@ -18,7 +18,7 @@ name: PR event signal
 run-name: PR event ${{ github.event.pull_request.number || github.event.issue.number || 0 }} ${{ github.event.comment.id || github.event.review.id || github.event.check_run.id }}
 
 on:
-  pull_request:
+  pull_request_target:
     types: [ready_for_review]
   pull_request_review_comment:
     types: [created, edited]
@@ -36,7 +36,7 @@ jobs:
     # Fork reviews can run without the upstream repository variables. The
     # default-branch forwarder checks subscriptions before selecting receivers.
     if: >-
-      github.event_name == 'pull_request' || github.event_name == 'pull_request_review_comment' ||
+      github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment' ||
       github.event_name == 'pull_request_review' ||
       (vars.PR_EVENT_SUBSCRIPTIONS != '' &&
        (github.event.issue.pull_request ||

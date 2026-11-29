@@ -56,7 +56,7 @@ class StatusDelivery(unittest.TestCase):
     def test_review_and_failed_ci_bypass_status_filter(self):
         for run in (dict(self.run, conclusion="failure"),
                     dict(self.run, event="pull_request_review_comment", path=SIGNAL),
-                    dict(self.run, event="pull_request", path=SIGNAL)):
+                    dict(self.run, event="pull_request_target", path=SIGNAL)):
             self.assertEqual([self.compact, self.full], self.deliver(run))
 
     def test_pending_or_draft_status_only_goes_to_full_receiver(self):
