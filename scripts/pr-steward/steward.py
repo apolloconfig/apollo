@@ -183,6 +183,14 @@ def note(api, number, event, text, receipt, inline=False):
         api.post(endpoint, {"body": text + "\n\n" + receipt})
 
 
+def reassess(api, run, ticket, event, final_only, attempt):
+    if attempt < 2:
+        dispatch(api, run, final_only, attempt + 1)
+    else:
+        note(api, ticket["number"], event, "@nobodyiam The branch or discussion changed during two retries. "
+             "Please confirm which feedback is still current.", marker("changed-" + event["id"]))
+
+
 def fix(api, ticket, event, files, plan):
     number = ticket["number"]
     seen, rounds = previous_fixes(api, number, event)
@@ -219,16 +227,16 @@ def publish(api, run, final_only, attempt, folder):
             expected["number"], expected["repo"], expected["ref"], expected["event"], expected["final"]):
         return
     if ticket["head"] != expected["head"]:
-        if attempt < 2:
-            dispatch(api, run, final_only, attempt + 1)
+        reassess(api, run, ticket, event, final_only, attempt)
         return
     if event["kind"] == "pull_request_review_comment" or plan["action"] in {"ready", "fix", "decision", "reply"}:
         state, threads = review_state(api, ticket)
         if not state:
-            if attempt < 2:
-                dispatch(api, run, final_only, attempt + 1)
+            reassess(api, run, ticket, event, final_only, attempt)
             return
         if not final and "root" in event and not any(t["id"] == event["root"] for t in threads):
+            # A maintainer can answer and resolve the thread while this job is running.
+            dispatch(api, run, True, 0)
             return
         reviews = api.list(f"pulls/{number}/reviews?per_page=100")
         inline = api.list(f"pulls/{number}/comments?per_page=100")
@@ -236,8 +244,7 @@ def publish(api, run, final_only, attempt, folder):
         discussion = conversation(comments, reviews, inline)
         digest = discussion_digest(threads, discussion)
         if digest != expected["discussion"] and plan["action"] != "skip":
-            if attempt < 2:
-                dispatch(api, run, final_only, attempt + 1)
+            reassess(api, run, ticket, event, final_only, attempt)
             return
     enrolled = LABEL in {label["name"] for label in pr["labels"]}
     if plan["pilot_eligible"] is not True:
@@ -255,11 +262,11 @@ def publish(api, run, final_only, attempt, folder):
         try:
             fix(api, ticket, event, files, plan)
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError):
-            fresh = api.get(f"pulls/{number}")
-            if destination(fresh) == ticket:
+            fresh = destination(api.get(f"pulls/{number}"))
+            if fresh == ticket:
                 raise
-            if attempt < 2:
-                dispatch(api, run, final_only, attempt + 1)
+            if fresh and (fresh["repo"], fresh["ref"]) == (ticket["repo"], ticket["ref"]):
+                reassess(api, run, fresh, event, final_only, attempt)
         return
     if action == "retry" and event["kind"] == "ci" and not final:
         live = api.get(f"actions/runs/{event['run']}")

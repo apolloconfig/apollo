@@ -244,7 +244,8 @@ class Handling(unittest.TestCase):
         self.api.pr["head"]["sha"] = HEAD
         self.api.threads[0]["isResolved"] = True
         self.publish("reply", "The guide uses three.")
-        self.assertEqual([], self.api.writes)
+        self.assertEqual(["actions/workflows/pr-steward.yml/dispatches"], [p for p, _ in self.api.writes])
+        self.assertEqual("true", self.api.writes[0][1]["inputs"]["final_only"])
 
     def test_ready_rechecks_current_threads_and_all_checks(self):
         self.api.threads = []
