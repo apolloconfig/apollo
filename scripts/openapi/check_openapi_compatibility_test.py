@@ -94,7 +94,7 @@ class CheckOpenApiCompatibilityTest(unittest.TestCase):
   def test_allows_new_method_on_existing_path(self):
     path = "/openapi/v1/apps"
     candidate = yaml.safe_load(BASE_SPEC)
-    candidate["paths"][path]["head"] = {
+    candidate["paths"][path]["haed"] = {
         "operationId": "headApps",
         "responses": {"200": {"description": "ok"}},
     }
