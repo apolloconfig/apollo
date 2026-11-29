@@ -15,6 +15,8 @@
 
 import unittest
 
+import yaml
+
 from check_openapi_compatibility import compare_specs, parse_spec, schema_signature
 
 
@@ -61,16 +63,15 @@ components:
 class CheckOpenApiCompatibilityTest(unittest.TestCase):
 
   def test_allows_additive_paths_and_optional_fields(self):
-    head_spec = BASE_SPEC + """
-  /openapi/v1/envs:
-    get:
-      operationId: getEnvs
-      responses:
-        "200":
-          description: ok
-"""
-    issues = compare_specs(parse_spec(BASE_SPEC), parse_spec(head_spec))
-    self.assertEqual([], issues)
+    candidate = yaml.safe_load(BASE_SPEC)
+    candidate["paths"]["/openapi/v1/envs"] = {
+        "get": {"operationId": "getEnvs", "responses": {"200": {"description": "ok"}}}
+    }
+    base = parse_spec(BASE_SPEC)
+    head = parse_spec(yaml.safe_dump(candidate))
+    self.assertNotIn(("/openapi/v1/envs", "get"), base.operations)
+    self.assertIn(("/openapi/v1/envs", "get"), head.operations)
+    self.assertEqual([], compare_specs(base, head))
 
   def test_rejects_removed_operations(self):
     head_spec = """
