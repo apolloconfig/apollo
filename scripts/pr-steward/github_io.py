@@ -130,17 +130,3 @@ def push_fork(api, ticket, contents, message, key):
         ])
         git("push", f"ssh://git@ssh.github.com:443/{repo}.git", f"{new}:refs/heads/{ref}")
         return new
-
-
-def push_upstream(api, ticket, contents, title, trailer):
-    mutation = """mutation($input:CreateCommitOnBranchInput!) {
-      createCommitOnBranch(input:$input) { commit { oid } }
-    }"""
-    result = api.graphql(mutation, input={
-        "branch": {"repositoryNameWithOwner": ticket["repo"], "branchName": ticket["ref"]},
-        "expectedHeadOid": ticket["head"], "message": {"headline": title, "body": trailer},
-        "fileChanges": {"additions": [
-            {"path": path, "contents": base64.b64encode(text.encode()).decode()} for path, text in contents.items()
-        ]},
-    })
-    return result["createCommitOnBranch"]["commit"]["oid"]

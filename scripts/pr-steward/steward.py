@@ -16,7 +16,6 @@
 
 """Assess one GitHub event and publish only a result verified against the live PR."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,11 +23,11 @@ import re
 import subprocess
 import sys
 
-from events import BASE, FORK, LABEL, admitted, destination, identify, pilot_files
-from github_io import GitHub, push_fork, push_upstream
+from events import BASE, LABEL, admitted, destination, identify, pilot_files
+from github_io import GitHub, push_fork
 from review import (
-    ci_evidence, edit_files, existing_clean_review, marker, ready_checks, review_state, safe_text,
-    source_context, trusted_reviewer, was_sent,
+    awaiting_decision, ci_evidence, conversation, discussion_digest, edit_files, existing_clean_review,
+    marker, ready_checks, review_state, safe_text, source_context, trusted_reviewer, was_sent,
 )
 
 
@@ -117,16 +116,21 @@ def prepare(api, run, final_only, folder):
     review, threads = review_state(api, ticket)
     if review is None:
         return
+    reviews = api.list(f"pulls/{number}/reviews?per_page=100")
+    discussion = conversation(comments, reviews)
+    digest = discussion_digest(threads, discussion)
     final = final_only or event["kind"] == "status"
     plan = None
     if not files:
         plan = simple("decision", "The PR now includes changes outside the low-risk pilot. Please review its scope.")
     elif final:
-        if review["mergeable"] == "CONFLICTING" and enrolled:
-            plan = simple("decision", "The PR conflicts with master. Please decide how to reconcile the branches.")
-        elif was_sent(comments, marker("ready-" + ticket["head"])) or not ready_checks(api, ticket, review):
+        if awaiting_decision(discussion, ticket["head"]):
             plan = simple("skip")
-        elif enrolled and not threads and existing_clean_review(api, ticket, comments):
+        elif review["mergeable"] == "CONFLICTING" and enrolled:
+            plan = simple("decision", "The PR conflicts with master. Please decide how to reconcile the branches.")
+        elif was_sent(comments, marker("ready-" + ticket["head"] + digest)) or not ready_checks(api, ticket, review):
+            plan = simple("skip")
+        elif enrolled and not threads and not discussion and existing_clean_review(ticket, comments, reviews):
             plan = simple("ready", "The required checks passed and an independent review found no outstanding findings.")
     else:
         if event["kind"] == "pull_request_review_comment":
@@ -142,18 +146,19 @@ def prepare(api, run, final_only, folder):
 
     if plan and plan["action"] == "skip" and (final or not enrolled):
         return
-    ticket["threads"] = hashlib.sha256(json.dumps(threads, sort_keys=True).encode()).hexdigest()
+    ticket["discussion"] = digest
     ticket["event"] = event["id"]
     ticket["final"] = final
     if plan is None:
         sources = source_context(api, ticket, files)
         if not sources:
             plan = simple("decision", "The current changes exceed the files I can verify automatically. Please review the PR.")
+            plan["pilot_eligible"] = enrolled
         else:
             evidence = {"task": "final review" if final else "respond to feedback",
                         "head": ticket["head"], "title": pr["title"], "description": (pr["body"] or "")[:5000],
                         "feedback": None if final else event, "unresolved_threads": threads,
-                        "files": sources}
+                        "conversation_and_reviews": discussion, "files": sources}
             if not final and event["kind"] == "ci":
                 evidence["failures"] = ci_evidence(api, event)
             instructions = Path(__file__).with_name("prompt.md").read_text()
@@ -197,10 +202,7 @@ def fix(api, ticket, event, files, plan):
     trailer = "Steward-event: " + event["id"] + "\nSteward-feedback: " + feedback_key(event)
     if destination(api.get(f"pulls/{number}")) != {k: ticket[k] for k in ("number", "repo", "ref", "head")}:
         raise ValueError("PR changed during publication")
-    if ticket["repo"] == FORK:
-        push_fork(api, ticket, edits, title + "\n\n" + trailer, os.environ["FORK_DEPLOY_KEY"])
-    else:
-        push_upstream(api, ticket, edits, title, trailer)
+    push_fork(api, ticket, edits, title + "\n\n" + trailer, os.environ["FORK_DEPLOY_KEY"])
 
 
 def publish(api, run, final_only, attempt, folder):
@@ -218,16 +220,18 @@ def publish(api, run, final_only, attempt, folder):
         if attempt < 2:
             dispatch(api, run, final_only, attempt + 1)
         return
-    if event["kind"] == "pull_request_review_comment" or final and plan["action"] in {"ready", "fix"}:
+    if event["kind"] == "pull_request_review_comment" or plan["action"] in {"ready", "fix", "decision", "reply"}:
         state, threads = review_state(api, ticket)
         if not state:
             if attempt < 2:
                 dispatch(api, run, final_only, attempt + 1)
             return
-        if not final and not any(t["id"] == event["root"] for t in threads):
+        if not final and "root" in event and not any(t["id"] == event["root"] for t in threads):
             return
-        digest = hashlib.sha256(json.dumps(threads, sort_keys=True).encode()).hexdigest()
-        if digest != expected["threads"] and plan["action"] != "skip":
+        reviews = api.list(f"pulls/{number}/reviews?per_page=100")
+        discussion = conversation(comments_for(api, number), reviews)
+        digest = discussion_digest(threads, discussion)
+        if digest != expected["discussion"] and plan["action"] != "skip":
             if attempt < 2:
                 dispatch(api, run, final_only, attempt + 1)
             return
@@ -261,13 +265,14 @@ def publish(api, run, final_only, attempt, folder):
             note(api, number, event, "@nobodyiam The CI infrastructure still failed after a retry. " + event["url"], receipt)
         return
     if action == "ready" and final:
-        if ready_checks(api, ticket, state):
+        if not awaiting_decision(discussion, ticket["head"]) and ready_checks(api, ticket, state):
             note(api, number, event, f"@nobodyiam Ready for a maintainer's final review at {ticket['head'][:10]}. "
-                 + safe_text(plan), marker("ready-" + ticket["head"]))
+                 + safe_text(plan), marker("ready-" + ticket["head"] + digest))
         return
     if action == "decision":
-        key = marker("decision-" + ticket["head"]) if final else receipt
-        note(api, number, event, "@nobodyiam " + safe_text(plan), key)
+        key = marker("decision-" + ticket["head"] + digest) if final else receipt
+        text = "@nobodyiam " + safe_text(plan) + f"\n\n<!-- steward-decision {ticket['head']} -->"
+        note(api, number, event, text, key)
     elif action == "reply" and not final and event["kind"] != "ci":
         inline = event["kind"] == "pull_request_review_comment"
         prefix = "" if inline else event["url"] + "\n\n"

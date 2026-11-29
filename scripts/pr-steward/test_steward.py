@@ -56,6 +56,7 @@ def inline():
 
 def signal():
     return {"id": 11, "workflow_id": 123, "repository": {"full_name": BASE},
+            "pull_requests": [], "head_branch": "docs/guide",
             "path": events.RELAY, "conclusion": "success", "status": "completed",
             "display_title": "steward 7 21", "actor": {"id": 17},
             "event": "pull_request_review_comment"}
@@ -76,6 +77,7 @@ class GitHubFixture:
         self.writes = []
         self.pr_commits = []
         self.members = []
+        self.reviews = []
 
     def get(self, path):
         values = {"actions/workflows/pr-steward-events.yml": {"id": 123},
@@ -91,7 +93,7 @@ class GitHubFixture:
             return self.members
         return {"pulls/7/files": self.files, "issues/7/comments": self.issue_comments,
                 "pulls/7/comments": self.review_comments, "pulls/7/commits": self.pr_commits,
-                "pulls/7/reviews": []}[path.split("?")[0]]
+                "pulls/7/reviews": self.reviews}[path.split("?")[0]]
 
     def graphql(self, query, **kwargs):
         return {"repository": {"pullRequest": {"headRefOid": self.pr["head"]["sha"],
@@ -135,7 +137,8 @@ class Events(unittest.TestCase):
 
     def test_rejects_spoofed_workflow_and_closed_or_foreign_branch(self):
         for change in [dict(workflow_id=122), dict(path=".github/workflows/unrelated.yml"),
-                       dict(display_title="steward 7 $(anything)"), dict(event="push")]:
+                       dict(display_title="steward 7 $(anything)"), dict(event="push"), dict(head_branch="other"),
+                       dict(pull_requests=[{"number": 8}])]:
             self.assertIsNone(events.identify(self.api, dict(signal(), **change)))
         pr = self.api.pr
         for name in ["master", "release/2.5", "gh-pages"]:
@@ -143,6 +146,8 @@ class Events(unittest.TestCase):
             self.assertIsNone(events.destination(pr))
         pr["head"]["ref"] = "docs/guide"
         pr["head"]["repo"]["full_name"] = "other/apollo"
+        self.assertIsNone(events.destination(pr))
+        pr["head"]["repo"]["full_name"] = BASE
         self.assertIsNone(events.destination(pr))
         pr["head"]["repo"]["full_name"] = FORK
         pr["state"] = "closed"
@@ -262,6 +267,37 @@ class Handling(unittest.TestCase):
         steward.save(self.folder / "plan.json", plan)
         steward.publish(self.api, signal(), False, 0, self.folder)
         self.assertEqual([], self.api.writes)
+
+    def test_ci_fix_rechecks_discussion_when_a_new_thread_arrives(self):
+        event = {"kind": "ci", "id": "ci-15-1", "workflow": "build", "run": 15, "attempt": 1}
+        pr = self.api.pr
+        current = (pr, events.destination(pr), event, self.api.files)
+        with patch("steward.snapshot", return_value=current), patch("steward.ci_evidence", return_value=[]), \
+             patch("steward.push_fork") as push:
+            self.prepare()
+            self.api.threads = [dict(self.api.threads[0], path="docs/other.md")]
+            self.publish("fix", subject="docs: correct the default",
+                         edits=[{"path": "docs/guide.md", "before": "three", "after": "four"}])
+            push.assert_not_called()
+        self.assertEqual("actions/workflows/pr-steward.yml/dispatches", self.api.writes[-1][0])
+
+    def test_fresh_approval_cannot_bypass_a_standalone_question_or_decision(self):
+        self.api.threads = []
+        self.api.reviews.append({"user": {"login": "reviewer", "type": "User"}, "commit_id": HEAD,
+                                 "state": "APPROVED", "body": ""})
+        self.api.issue_comments.append({"user": {"login": "reviewer", "type": "User"},
+                                        "body": "Which clients should receive this change?", "id": 88})
+        with patch("steward.ready_checks", return_value=True):
+            self.prepare(final=True)
+            self.assertIn("Which clients", (self.folder / "prompt.md").read_text())
+            self.publish("decision", "Which clients should receive the change?", final=True)
+            (self.folder / "output").write_text("")
+            self.prepare(final=True)
+            self.assertEqual("", (self.folder / "output").read_text())
+            self.api.issue_comments.append({"user": {"login": "nobodyiam", "type": "User"}, "id": 90,
+                                            "created_at": "2026-11-29T04:00:00Z", "body": "Only the existing clients."})
+            self.prepare(final=True)
+            self.assertIn("Only the existing clients", (self.folder / "prompt.md").read_text())
 
     def test_ci_retries_only_the_failed_jobs_of_the_first_attempt(self):
         pr = self.api.pr

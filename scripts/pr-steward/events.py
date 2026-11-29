@@ -44,7 +44,7 @@ def destination(pr):
     ref = head["ref"]
     if (pr["state"] != "open" or pr["draft"] or pr["user"]["login"] != AUTHOR
             or base["repo"]["full_name"] != BASE or base["ref"] != "master"
-            or repo.get("full_name") not in {BASE, FORK} or repo.get("private", True)
+            or repo.get("full_name") != FORK or repo.get("private", True)
             or ref in {repo.get("default_branch"), "main", "master", "gh-pages"}
             or ref.startswith(("release/", "release-", "ghsa-", "dependabot/"))
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,195}", ref)
@@ -126,6 +126,12 @@ def identify(api, run):
         ticket = destination(pr)
         if not ticket:
             return None
+        if run["event"] != "issue_comment":
+            # On fork reviews GitHub can report the base repository and omit
+            # pull_requests, but it still supplies the PR's source branch.
+            linked = [p["number"] for p in run["pull_requests"]]
+            if run["head_branch"] != ticket["ref"] or linked and number not in linked:
+                return None
         # The source workflow's title is untrusted. Re-fetch the actual comment
         # and verify its PR and actor before using it as feedback.
         event = review_event(api, run, pr, object_id)
@@ -137,7 +143,7 @@ def identify(api, run):
             return None
         numbers = [p["number"] for p in run["pull_requests"]]
         head_repo = (run.get("head_repository") or {}).get("full_name")
-        if not numbers and head_repo in {FORK, BASE} and run["event"] == "pull_request":
+        if not numbers and head_repo == FORK and run["event"] == "pull_request":
             head = query_string(head_repo.split("/")[0] + ":" + run["head_branch"])
             numbers = [p["number"] for p in api.list(f"pulls?state=open&base=master&head={head}")]
         if len(numbers) != 1:

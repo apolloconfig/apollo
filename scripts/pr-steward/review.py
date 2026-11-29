@@ -83,7 +83,44 @@ def ready_checks(api, ticket, state):
             and all(values <= {"SUCCESS", "NEUTRAL", "SKIPPED"} for values in checks.values()))
 
 
-def existing_clean_review(api, ticket, comments):
+def conversation(comments, reviews):
+    items = []
+    for item in comments + reviews:
+        body = (item.get("body") or "").strip()
+        author = item["user"]["login"]
+        if not body or item.get("state") == "DISMISSED":
+            continue
+        if author == "github-actions[bot]" and body.startswith("@nobodyiam Ready for a maintainer's final review"):
+            continue
+        if author == "chatgpt-codex-connector[bot]" and body.startswith(
+                ("<!-- codex-pull-request-review-summary", "<!-- codex-review-receipt:")):
+            continue
+        if author == "coderabbitai[bot]" and "<!-- review_stack_entry_start -->" in body and "state" not in item:
+            continue
+        items.append({"author": author, "author_type": item["user"].get("type"),
+                      "id": item.get("id"), "state": item.get("state"),
+                      "at": item.get("submitted_at") or item.get("created_at") or "",
+                      "association": item.get("author_association"), "body": body[:5000],
+                      "digest": hashlib.sha256(body.encode()).hexdigest()})
+    return sorted(items, key=lambda x: (x["at"], x["id"] or 0))
+
+
+def awaiting_decision(items, head):
+    pending = False
+    for item in items:
+        if item["author"] == "github-actions[bot]" and f"<!-- steward-decision {head} -->" in item["body"]:
+            pending = True
+        elif (item["author"] == AUTHOR or item["author_type"] == "User"
+              and item["association"] in {"MEMBER", "OWNER", "COLLABORATOR"}):
+            pending = False
+    return pending
+
+
+def discussion_digest(threads, discussion):
+    return hashlib.sha256(json.dumps([threads, discussion], sort_keys=True).encode()).hexdigest()
+
+
+def existing_clean_review(ticket, comments, reviews):
     for item in comments:
         if item["user"]["login"] != "chatgpt-codex-connector[bot]":
             continue
@@ -96,7 +133,6 @@ def existing_clean_review(api, ticket, comments):
             if (review.get("commit_sha") == ticket["head"] and review.get("status") == "completed"
                     and review.get("has_unresolved_findings") is False):
                 return True
-    reviews = api.list(f"pulls/{ticket['number']}/reviews?per_page=100")
     return any(r.get("commit_id") == ticket["head"] and r["state"] == "APPROVED"
                and r["user"]["type"] == "User" and r["user"]["login"] != AUTHOR for r in reviews)
 
