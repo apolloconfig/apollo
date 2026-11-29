@@ -300,16 +300,24 @@ class Handling(unittest.TestCase):
         self.assertIn("outside the low-risk pilot", self.api.issue_comments[0]["body"])
 
     def test_editing_an_earlier_answer_reopens_assessment(self):
-        original = {"id": 40, "user": {"login": "nobodyiam", "type": "User"},
-                    "body": "Investigating", "created_at": "2026-10-01"}
-        items = review.conversation([original], [], [])
-        note = {"id": 41, "user": {"login": "github-actions[bot]", "type": "Bot"},
-                "body": review.decision_tag(HEAD, items), "created_at": "2026-10-10"}
-        self.assertTrue(review.awaiting_decision(review.conversation([original, note], [], []), HEAD))
-        original["body"] = "Use the existing client behavior."
-        self.assertFalse(review.awaiting_decision(review.conversation([original, note], [], []), HEAD))
-        original["updated_at"] = "2026-10-11"
-        self.assertEqual(40, review.conversation([original, note], [], [])[-1]["id"])
+        for is_inline in (False, True):
+            with self.subTest(is_inline=is_inline):
+                original = {"id": 40, "user": {"login": "nobodyiam", "type": "User"},
+                            "body": "Investigating", "created_at": "2026-10-01"}
+                comments, inline = [], []
+                if is_inline:
+                    original["in_reply_to_id"] = 21
+                    inline.append(original)
+                else:
+                    comments.append(original)
+                tag = review.decision_tag(HEAD, review.conversation(comments, [], inline))
+                comments.append({"id": 41, "user": {"login": "github-actions[bot]", "type": "Bot"},
+                                 "body": tag, "created_at": "2026-10-10"})
+                self.assertTrue(review.awaiting_decision(review.conversation(comments, [], inline), HEAD))
+                original["body"] = "Use the existing client behavior."
+                self.assertFalse(review.awaiting_decision(review.conversation(comments, [], inline), HEAD))
+                original["updated_at"] = "2026-10-11"
+                self.assertEqual(40, review.conversation(comments, [], inline)[-1]["id"])
 
     def test_ci_fix_rechecks_discussion_when_a_new_thread_arrives(self):
         event = {"kind": "ci", "id": "ci-15-1", "workflow": "build", "run": 15, "attempt": 1}
@@ -341,6 +349,7 @@ class Handling(unittest.TestCase):
                       "created_at": "2026-11-29T04:00:00Z", "body": "Only the existing clients."}
             for channel in (self.api.issue_comments, self.api.review_comments):
                 channel.append(dict(answer, in_reply_to_id=21) if channel is self.api.review_comments else answer)
+                (self.folder / "prompt.md").unlink(missing_ok=True)
                 self.prepare(final=True)
                 self.assertIn("Only the existing clients", (self.folder / "prompt.md").read_text())
                 channel.pop()
