@@ -91,6 +91,19 @@ class CheckOpenApiCompatibilityTest(unittest.TestCase):
         compare_specs(base, required_head, allowed_required_additions=["OpenAppDTO.name"]),
     )
 
+  def test_allows_new_method_on_existing_path(self):
+    path = "/openapi/v1/apps"
+    candidate = yaml.safe_load(BASE_SPEC)
+    candidate["paths"][path]["head"] = {
+        "operationId": "headApps",
+        "responses": {"200": {"description": "ok"}},
+    }
+    base = parse_spec(BASE_SPEC)
+    head = parse_spec(yaml.safe_dump(candidate))
+    self.assertNotIn((path, "head"), base.operations)
+    self.assertIn((path, "head"), head.operations)
+    self.assertEqual([], compare_specs(base, head))
+
   def test_rejects_removed_operations(self):
     head_spec = """
 openapi: 3.0.1
