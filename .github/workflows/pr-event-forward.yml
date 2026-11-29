@@ -30,9 +30,12 @@ permissions: {}
 
 jobs:
   route:
+    # A review run has a dynamic title. Identify the signal by its workflow path.
     if: >-
       github.event_name == 'workflow_run' && vars.PR_EVENT_SUBSCRIPTIONS != '' &&
-      ((github.event.workflow_run.name == 'PR event signal' && github.event.workflow_run.conclusion == 'success') ||
+      (((github.event.workflow_run.path == '.github/workflows/pr-event-signal.yml' ||
+         startsWith(github.event.workflow_run.path, '.github/workflows/pr-event-signal.yml@')) &&
+        github.event.workflow_run.conclusion == 'success') ||
        github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target' ||
        (github.event.workflow_run.event == 'issue_comment' && startsWith(github.event.workflow_run.display_title, 'PR event ')))
     runs-on: ubuntu-latest
