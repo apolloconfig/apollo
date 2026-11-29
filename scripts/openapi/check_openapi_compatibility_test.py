@@ -78,6 +78,13 @@ class CheckOpenApiCompatibilityTest(unittest.TestCase):
     self.assertNotIn("description", head.schema_required["OpenAppDTO"])
     self.assertEqual([], compare_specs(base, head))
 
+    candidate["components"]["schemas"]["OpenAppDTO"]["required"].append("description")
+    required_head = parse_spec(yaml.safe_dump(candidate))
+    self.assertEqual(
+        ["Added required field to existing schema: OpenAppDTO.description"],
+        compare_specs(base, required_head),
+    )
+
   def test_rejects_removed_operations(self):
     head_spec = """
 openapi: 3.0.1
