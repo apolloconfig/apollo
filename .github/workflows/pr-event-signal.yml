@@ -15,9 +15,14 @@
 #
 
 name: PR event signal
-run-name: PR event ${{ github.event.pull_request.number || github.event.issue.number || 0 }} ${{ github.event.comment.id || github.event.review.id || github.event.check_run.id }}
+run-name: >-
+  ${{ github.event_name == 'status' && format('Commit status {0} {1}', github.event.sha, github.event.state) ||
+  format('PR event {0} {1}', github.event.pull_request.number || github.event.issue.number || 0,
+  github.event.comment.id || github.event.review.id || github.event.check_run.id || 0) }}
 
 on:
+  pull_request_target:
+    types: [ready_for_review]
   pull_request_review_comment:
     types: [created, edited]
   pull_request_review:
@@ -26,15 +31,21 @@ on:
     types: [created, edited]
   check_run:
     types: [completed]
+  status:
 
 permissions: {}
 
 jobs:
   signal:
+    # Fork reviews can run without the upstream repository variables. The
+    # default-branch forwarder checks subscriptions before selecting receivers.
     if: >-
-      vars.PR_EVENT_SUBSCRIPTIONS != '' &&
-      (github.event.pull_request || github.event.issue.pull_request ||
-       (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions'))
+      github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment' ||
+      github.event_name == 'pull_request_review' ||
+      (vars.PR_EVENT_SUBSCRIPTIONS != '' &&
+       (github.event.issue.pull_request ||
+        (github.event_name == 'status' && contains(fromJSON('["success","failure","error"]'), github.event.state)) ||
+        (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions')))
     runs-on: ubuntu-latest
     steps:
       # The completed run carries the numeric event pointer to the default-branch forwarder.

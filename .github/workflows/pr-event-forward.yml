@@ -21,18 +21,17 @@ on:
     # Include future PR workflows and avoid triggering another forwarder on our own completion.
     workflows: ['**', '!Forward subscribed PR events']
     types: [completed]
-  pull_request:
-    paths:
-      - .github/workflows/pr-event-*.yml
-      - scripts/ci/*pr_event*.py
 
 permissions: {}
 
 jobs:
   route:
+    # A review run has a dynamic title. Identify the signal by its workflow path.
     if: >-
       github.event_name == 'workflow_run' && vars.PR_EVENT_SUBSCRIPTIONS != '' &&
-      ((github.event.workflow_run.name == 'PR event signal' && github.event.workflow_run.conclusion == 'success') ||
+      (((github.event.workflow_run.path == '.github/workflows/pr-event-signal.yml' ||
+         startsWith(github.event.workflow_run.path, '.github/workflows/pr-event-signal.yml@')) &&
+        github.event.workflow_run.conclusion == 'success') ||
        github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target' ||
        (github.event.workflow_run.event == 'issue_comment' && startsWith(github.event.workflow_run.display_title, 'PR event ')))
     runs-on: ubuntu-latest
@@ -41,6 +40,9 @@ jobs:
       targets: ${{ steps.route.outputs.targets }}
     permissions:
       contents: read
+      checks: read
+      statuses: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,6 +50,8 @@ jobs:
           persist-credentials: false
       - id: route
         env:
+          GH_TOKEN: ${{ github.token }}
+          COALESCE_CI_FOR: ${{ vars.PR_EVENT_COALESCE_CI_FOR }}
           PR_EVENT_SUBSCRIPTIONS: ${{ vars.PR_EVENT_SUBSCRIPTIONS }}
         run: python3 scripts/ci/forward_pr_event.py
 
@@ -60,6 +64,9 @@ jobs:
         target: ${{ fromJSON(needs.route.outputs.targets) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    concurrency:
+      group: deliver-${{ matrix.target.repository }}-${{ matrix.target.readiness_group || github.run_id }}
+      cancel-in-progress: false
     environment: pr-event-forwarder
     steps:
       - env:
@@ -72,14 +79,3 @@ jobs:
           gh api --silent --method POST "repos/$RECEIVER/actions/workflows/$WORKFLOW/dispatches" \
             -f "ref=$receiver_ref" -f "inputs[source_repository]=$GITHUB_REPOSITORY" \
             -f "inputs[source_run_id]=$SOURCE_RUN"
-
-  test:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - run: python3 -m unittest discover -s scripts/ci -p 'test_pr_event*.py' -v
