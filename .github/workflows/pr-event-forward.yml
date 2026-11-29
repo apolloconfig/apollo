@@ -42,10 +42,6 @@ jobs:
       targets: ${{ steps.route.outputs.targets }}
     permissions:
       contents: read
-      actions: read
-      checks: read
-      issues: read
-      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -53,7 +49,6 @@ jobs:
           persist-credentials: false
       - id: route
         env:
-          GH_TOKEN: ${{ github.token }}
           PR_EVENT_SUBSCRIPTIONS: ${{ vars.PR_EVENT_SUBSCRIPTIONS }}
         run: python3 scripts/ci/forward_pr_event.py
 
@@ -69,8 +64,8 @@ jobs:
     environment: pr-event-forwarder
     steps:
       - env:
-          GH_TOKEN: ${{ secrets[format('PR_EVENT_DISPATCH_{0}', matrix.target.fork_id)] }}
-          RECEIVER: ${{ secrets[format('PR_EVENT_RECEIVER_{0}', matrix.target.fork_id)] || matrix.target.fork }}
+          GH_TOKEN: ${{ secrets[format('PR_EVENT_DISPATCH_TOKEN_{0}', matrix.target.token_id)] }}
+          RECEIVER: ${{ matrix.target.repository }}
           WORKFLOW: ${{ matrix.target.workflow }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
         run: |

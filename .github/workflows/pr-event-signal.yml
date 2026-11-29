@@ -33,9 +33,7 @@ jobs:
   signal:
     if: >-
       vars.PR_EVENT_SUBSCRIPTIONS != '' &&
-      ((github.event.pull_request.head.repo.fork &&
-        fromJSON(vars.PR_EVENT_SUBSCRIPTIONS)[github.event.pull_request.head.repo.full_name]) ||
-       github.event.issue.pull_request ||
+      (github.event.pull_request || github.event.issue.pull_request ||
        (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions'))
     runs-on: ubuntu-latest
     steps:

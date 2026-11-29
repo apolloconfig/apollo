@@ -1,11 +1,16 @@
-# Forwarding PR events to subscribers
+# Receiving PR events
 
-A contributor can opt in to receive events for open PRs from their fork. The receiver runs on the default branch of the repository that hosts the subscriber's workflow. It gets two string inputs, `source_repository` and `source_run_id`, and can use the Actions API to look up the original run. On a **PR event signal** run the title contains the PR number and the review, comment or check ID. For external checks the PR number is zero and the check's commit identifies the PR. A comment-triggered CI workflow, such as CLA Assistant, uses the same title format to link its completion to the actual PR comment.
+Each configured receiver gets the same upstream PR review, inline comment, PR conversation, external check and listed PR CI completion events. Receivers choose which authors, forks, branches and changes they handle.
 
-1. In the receiving repository, put a workflow with those two `workflow_dispatch` inputs on its default branch and enable Actions.
-2. In the upstream repository, create the `pr-event-forwarder` Actions environment, restrict deployments to the default branch, and set a separate environment secret named `PR_EVENT_DISPATCH_<fork repository ID>` for each subscriber. Use the numeric ID from `gh api repos/OWNER/REPO --jq .id`. Each token needs **Actions: write** on its receiving repository. To receive events in a separate public or private repository, set the environment secret `PR_EVENT_RECEIVER_<fork repository ID>` to its full name. The default destination is the source fork.
-3. Set the upstream repository variable `PR_EVENT_SUBSCRIPTIONS` to a JSON object mapping each opted-in fork's full name to its workflow filename, for example `{"contributor/project":"receive-pr-event.yml"}`. Removing a fork from the variable stops delivery. An empty variable disables forwarding.
+1. Add a workflow to the receiving repository's default branch with two required string inputs on `workflow_dispatch`: `source_repository` and `source_run_id`.
+2. In the upstream repository's Actions variables, set `PR_EVENT_SUBSCRIPTIONS`. Each key names the repository **receiving** the dispatch. For example:
 
-The signal workflow records GitHub identifiers with an empty permissions block. The forwarder runs trusted default-branch code when that signal or one of the PR CI workflows finishes. It verifies the event's PR and uses the registered head fork's ID to look up the receiver and its token. The sender reads the receiver's default branch with that token before dispatching. Feedback handling and write credentials belong to the receiver. Re-running the forwarder can deliver the same source run twice, so receivers should deduplicate using GitHub's object IDs and the current PR state.
+   ```json
+   {"example/automation":{"workflow":"receive-pr-event.yml","token_id":"42"}}
+   ```
+
+3. In the upstream `pr-event-forwarder` environment, store `PR_EVENT_DISPATCH_TOKEN_42` with **Actions: write** on `example/automation`. Choose a stable numeric identifier for each receiving credential. Restrict the environment to the upstream default branch. Removing a receiver from the variable stops its deliveries.
+
+The signal workflow records the PR number and comment, review or check ID in its run title. The forwarder sends the upstream repository name and original run ID to each receiver's configured workflow on its own default branch. The dispatch job uses the configured receiver and credential independently of PR-controlled content. Receivers can look up the original run, verify the event against GitHub and deduplicate redeliveries. On a completed external check the check's commit identifies the PR. Comment-triggered CI such as CLA Assistant uses the PR and comment IDs in its run title.
 
 [GitHub workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
