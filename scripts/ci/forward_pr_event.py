@@ -55,18 +55,24 @@ def readiness_group(run, repo):
     """None preserves delivery, an empty string drops an intermediate status."""
     event = run["event"]
     signal = run["path"].split("@", 1)[0] == SIGNAL
-    if run["conclusion"] not in GREEN or signal and event != "check_run":
+    if run["conclusion"] not in GREEN or signal and event not in {"check_run", "status"}:
         return None
     numbers = [p["number"] for p in (run.get("pull_requests") or [])]
     head = None
     if signal:
-        match = re.fullmatch(r"PR event 0 ([1-9]\d*)", run["display_title"])
-        if not match:
-            return None
-        check = api(f"repos/{repo}/check-runs/{match[1]}")
-        if check["status"] != "completed" or check["conclusion"] not in GREEN:
-            return None
-        head = check["head_sha"]
+        if event == "status":
+            match = re.fullmatch(r"Commit status ([0-9a-f]{40}) success", run["display_title"])
+            if not match:
+                return None
+            head = match[1]
+        else:
+            match = re.fullmatch(r"PR event 0 ([1-9]\d*)", run["display_title"])
+            if not match:
+                return None
+            check = api(f"repos/{repo}/check-runs/{match[1]}")
+            if check["status"] != "completed" or check["conclusion"] not in GREEN:
+                return None
+            head = check["head_sha"]
         numbers = [p["number"] for p in api(f"repos/{repo}/commits/{head}/pulls?per_page=100")
                    if p["head"]["sha"] == head]
     elif event == "issue_comment":

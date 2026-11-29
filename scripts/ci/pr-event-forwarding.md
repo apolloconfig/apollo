@@ -17,4 +17,6 @@ The forwarder listens for completed workflows, including newly added PR CI, and 
 
 A `ready_for_review` transition emits `PR event <number> 0` from a `pull_request_target` workflow, including when the PR has merge conflicts. Receivers can look up the numbered PR to check its current head and draft state. The forwarding tests run in a separate PR workflow so their completion also reaches subscribers when they finish last.
 
+Terminal commit statuses from integrations using GitHub's commit status API emit `Commit status <sha> <state>`. A receiver can use the SHA to find the current PR and refresh its checks. A pending status produces no delivery.
+
 To receive feedback and failed CI immediately and coalesce successful CI, add the receiver's repository name to the optional, whitespace-separated repository variable `PR_EVENT_COALESCE_CI_FOR`. The default is full delivery. For opted-in receivers, completed checks on a draft, a closed PR, an older head or a PR with checks still running can be dropped before dispatch. Overlapping terminal status deliveries for the same receiver, PR and head share a pending slot. The receiver rechecks readiness on the live PR. A draft becoming ready for review emits its own signal. If the forwarder cannot establish PR status, it delivers the original event.

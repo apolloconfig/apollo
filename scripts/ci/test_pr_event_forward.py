@@ -90,6 +90,19 @@ class StatusDelivery(unittest.TestCase):
             self.assertEqual("pr-7-" + self.pr["headRefOid"], self.deliver(tests)[0]["readiness_group"])
         self.assertEqual([self.compact, self.full], self.deliver(dict(tests, conclusion="failure")))
 
+    def test_legacy_status_can_finish_after_the_last_pr_workflow(self):
+        head = self.pr["headRefOid"]
+        title = f"Commit status {head} "
+        run = dict(self.run, event="status", path=SIGNAL, display_title=title + "success")
+        pending = dict(self.pr, statusCheckRollup=[{"context": "external-ci", "state": "PENDING"}])
+        with patch("subprocess.check_output", return_value=json.dumps(pending)):
+            self.assertEqual([self.full], self.deliver())
+        with patch("forward_pr_event.api", return_value=[{"number": 7, "head": {"sha": head}}]), \
+             patch("subprocess.check_output", return_value=json.dumps(self.pr)):
+            self.assertEqual("pr-7-" + head, self.deliver(run)[0]["readiness_group"])
+        for state in ("failure", "error"):
+            self.assertEqual([self.compact, self.full], self.deliver(dict(run, display_title=title + state)))
+
     def test_uncertain_lookups_deliver_original_event(self):
         with patch("subprocess.check_output", side_effect=subprocess.CalledProcessError(1, ["gh"])):
             self.assertEqual([self.compact, self.full], self.deliver())
