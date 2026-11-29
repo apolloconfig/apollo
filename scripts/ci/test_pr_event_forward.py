@@ -40,9 +40,9 @@ class Routing(unittest.TestCase):
                           "pulls/7/reviews/23": self.item}
         self.expected = [{"repository": FORK, "id": "42", "workflow": "handle-review.yml", "ref": "trunk"}]
 
-    def route(self, **values):
+    def route(self, is_editor=lambda item, actor: False, **values):
         return destinations(BASE, dict(self.run, **values), CONFIG,
-                            lambda path, **kwargs: self.resources[path.removeprefix(f"repos/{BASE}/")])
+                            lambda path, **kwargs: self.resources[path.removeprefix(f"repos/{BASE}/")], is_editor)
 
     def test_reviews_and_conversation_use_the_pr_head_and_its_default_branch(self):
         for kind in ("pull_request_review_comment", "pull_request_review", "issue_comment"):
@@ -50,6 +50,7 @@ class Routing(unittest.TestCase):
                 self.assertEqual(self.expected, self.route(event=kind))
         self.assertEqual([], self.route(workflow_id=99))
         self.assertEqual([], self.route(actor={"id": 5}))
+        self.assertEqual(self.expected, self.route(actor={"id": 5}, is_editor=lambda item, actor: actor["id"] == 5))
         self.assertEqual([], self.route(head_branch="other"))
         self.item["state"] = "DISMISSED"
         self.assertEqual(self.expected, self.route(event="pull_request_review", actor={"id": 5}))
@@ -71,12 +72,24 @@ class Routing(unittest.TestCase):
                   head_repository={"full_name": FORK}, pull_requests=[])
         self.resources["pulls?state=open&head=contributor%3Atopic&per_page=100"] = [self.pr]
         self.assertEqual(self.expected, self.route(**ci))
-        ci["pull_requests"] = [{"number": 7}]
+        ci["pull_requests"] = [{"number": 7, "url": f"https://api.github.com/repos/{BASE}/pulls/7"}]
         self.assertEqual(self.expected, self.route(**ci))
         ci["head_sha"] = "a" * 40
         self.assertEqual([], self.route(**ci))
         self.assertEqual([], self.route(path=".github/workflows/elsewhere.yml", event="push"))
         self.assertEqual([], self.route(path=".github/workflows/other.yml", event="workflow_run"))
+
+    def test_comment_ci_uses_the_actual_pr_comment_and_target_ci_recovers_the_fork(self):
+        ci = dict(path=".github/workflows/cla.yml", workflow_id=42, event="issue_comment", head_branch="main")
+        self.assertEqual(self.expected, self.route(**ci))
+        self.assertEqual([], self.route(**ci, display_title="A PR with the same title"))
+        target = dict(ci, event="pull_request_target", head_repository={"full_name": FORK}, head_branch="topic",
+                      head_sha="d" * 40, pull_requests=[])
+        self.resources["pulls?state=open&head=contributor%3Atopic&per_page=100"] = [self.pr]
+        self.assertEqual(self.expected, self.route(**target))
+        target.update(head_repository={"full_name": BASE},
+                      pull_requests=[{"number": 7, "url": "https://api.github.com/repos/other/project/pulls/7"}])
+        self.assertEqual([], self.route(**target))
 
     def test_external_check_requires_an_open_pr_at_its_commit(self):
         check = {"app": {"slug": "external-check"}, "status": "completed", "head_sha": SHA}

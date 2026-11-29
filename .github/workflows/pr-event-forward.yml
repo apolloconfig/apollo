@@ -34,7 +34,8 @@ jobs:
     if: >-
       github.event_name == 'workflow_run' && vars.PR_EVENT_SUBSCRIPTIONS != '' &&
       ((github.event.workflow_run.name == 'PR event signal' && github.event.workflow_run.conclusion == 'success') ||
-       github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target')
+       github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_target' ||
+       (github.event.workflow_run.event == 'issue_comment' && startsWith(github.event.workflow_run.display_title, 'PR event ')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

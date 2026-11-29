@@ -34,7 +34,17 @@ def github(path, *, paginate=False):
     return [item for page in result for item in page] if paginate else result
 
 
-def destinations(source, run, subscriptions, get=github):
+def edited_by(item, actor):
+    if not item.get("node_id") or not actor.get("node_id"):
+        return False
+    query = "query($id:ID!){node(id:$id){... on Comment{editor{... on Node{id}}}}}"
+    editor = subprocess.check_output(["gh", "api", "graphql", "-f", "query=" + query,
+                                      "-f", "id=" + item["node_id"], "--jq", ".data.node.editor.id // empty"],
+                                     timeout=30, text=True).strip()
+    return editor == actor["node_id"]
+
+
+def destinations(source, run, subscriptions, get=github, is_editor=edited_by):
     prefix = f"repos/{source}/"
     kind = run["event"]
     if (run["repository"]["full_name"] != source or run["status"] != "completed" or
@@ -43,9 +53,10 @@ def destinations(source, run, subscriptions, get=github):
     number = None
     head_sha = None
     source_fork = None
-    if run["path"].split("@", 1)[0] == SIGNAL_PATH:
-        if (run["conclusion"] != "success" or kind not in REVIEW_EVENTS | {"check_run"} or
-                run["workflow_id"] != get(prefix + "actions/workflows/pr-event-signal.yml")["id"]):
+    signal = run["path"].split("@", 1)[0] == SIGNAL_PATH
+    if signal or kind == "issue_comment":
+        if signal and (run["conclusion"] != "success" or kind not in REVIEW_EVENTS | {"check_run"} or
+                       run["workflow_id"] != get(prefix + "actions/workflows/pr-event-signal.yml")["id"]):
             return []
         ids = re.fullmatch(r"PR event (\d+) ([1-9]\d*)", run["display_title"])
         if not ids:
@@ -72,17 +83,21 @@ def destinations(source, run, subscriptions, get=github):
                 link, expected = item["pull_request_url"], f"pulls/{number}"
             if (link != f"https://api.github.com/{prefix}{expected}" or
                     (item["user"]["id"] != run["actor"]["id"] and
-                     not (kind == "pull_request_review" and item.get("state") == "DISMISSED"))):
+                     not (kind == "pull_request_review" and item.get("state") == "DISMISSED") and
+                     not is_editor(item, run["actor"]))):
                 return []
             pulls = [get(prefix + f"pulls/{number}")]
     elif kind in {"pull_request", "pull_request_target"}:
+        head_repo = (run.get("head_repository") or {}).get("full_name")
+        source_fork = head_repo if head_repo and head_repo != source else None
+        if source_fork and source_fork not in subscriptions or kind == "pull_request" and not source_fork:
+            return []
         if kind == "pull_request":
-            source_fork = (run.get("head_repository") or {}).get("full_name")
-            if source_fork not in subscriptions:
-                return []
             head_sha = run["head_sha"]
-        if run["pull_requests"]:
-            pulls = [get(prefix + f"pulls/{pr['number']}") for pr in run["pull_requests"]]
+        numbers = [pr["number"] for pr in run["pull_requests"]
+                   if pr.get("url") == f"https://api.github.com/{prefix}pulls/{pr['number']}"]
+        if numbers:
+            pulls = [get(prefix + f"pulls/{number}") for number in numbers]
         elif source_fork:
             head = source_fork.split("/")[0] + ":" + run["head_branch"]
             query = urlencode({"state": "open", "head": head, "per_page": 100})
@@ -100,7 +115,8 @@ def destinations(source, run, subscriptions, get=github):
                 not fork.get("fork") or repo == source or repo not in subscriptions or
                 source_fork and repo != source_fork or head_sha and pr["head"]["sha"] != head_sha or
                 kind in {"pull_request", "pull_request_review", "pull_request_review_comment"}
-                and run["head_branch"] != pr["head"]["ref"]):
+                and run["head_branch"] != pr["head"]["ref"] or
+                kind == "pull_request_target" and source_fork and run["head_branch"] != pr["head"]["ref"]):
             continue
         workflow = subscriptions[repo]
         if not isinstance(workflow, str) or not re.fullmatch(r"[\w-]+\.ya?ml", workflow):
