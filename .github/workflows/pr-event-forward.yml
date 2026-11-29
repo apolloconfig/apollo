@@ -44,6 +44,9 @@ jobs:
       targets: ${{ steps.route.outputs.targets }}
     permissions:
       contents: read
+      checks: read
+      statuses: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -51,6 +54,8 @@ jobs:
           persist-credentials: false
       - id: route
         env:
+          GH_TOKEN: ${{ github.token }}
+          COALESCE_CI_FOR: ${{ vars.PR_EVENT_COALESCE_CI_FOR }}
           PR_EVENT_SUBSCRIPTIONS: ${{ vars.PR_EVENT_SUBSCRIPTIONS }}
         run: python3 scripts/ci/forward_pr_event.py
 
@@ -63,6 +68,9 @@ jobs:
         target: ${{ fromJSON(needs.route.outputs.targets) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    concurrency:
+      group: deliver-${{ matrix.target.repository }}-${{ matrix.target.readiness_group || github.run_id }}
+      cancel-in-progress: false
     environment: pr-event-forwarder
     steps:
       - env:
