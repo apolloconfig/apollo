@@ -18,9 +18,8 @@ name: Forward subscribed PR events
 
 on:
   workflow_run:
-    workflows: [PR event signal, build, code style check, license, CLA Assistant, JavaScript tests,
-                OpenAPI compatibility, portal-ui-e2e, portal-login-e2e, external-discovery-smoke,
-                Docker Validation, commit lint, CodeQL]
+    # Include future PR workflows and avoid triggering another forwarder on our own completion.
+    workflows: ['**', '!Forward subscribed PR events']
     types: [completed]
   pull_request:
     paths:
