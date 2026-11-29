@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "skip",
+        "reply",
+        "fix",
+        "decision",
+        "retry",
+        "ready"
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "before",
+          "after"
+        ]
+      }
+    },
+    "pilot_eligible": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "action",
+    "text",
+    "subject",
+    "edits",
+    "pilot_eligible"
+  ]
+}
