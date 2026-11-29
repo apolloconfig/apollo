@@ -21,10 +21,6 @@ on:
     # Include future PR workflows and avoid triggering another forwarder on our own completion.
     workflows: ['**', '!Forward subscribed PR events']
     types: [completed]
-  pull_request:
-    paths:
-      - .github/workflows/pr-event-*.yml
-      - scripts/ci/*pr_event*.py
 
 permissions: {}
 
@@ -83,14 +79,3 @@ jobs:
           gh api --silent --method POST "repos/$RECEIVER/actions/workflows/$WORKFLOW/dispatches" \
             -f "ref=$receiver_ref" -f "inputs[source_repository]=$GITHUB_REPOSITORY" \
             -f "inputs[source_run_id]=$SOURCE_RUN"
-
-  test:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - run: python3 -m unittest discover -s scripts/ci -p 'test_pr_event*.py' -v

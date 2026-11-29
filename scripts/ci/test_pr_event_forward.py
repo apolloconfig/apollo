@@ -70,6 +70,7 @@ class StatusDelivery(unittest.TestCase):
             accepted = self.deliver()
             self.assertEqual(dict(self.compact, readiness_group="pr-7-" + "a" * 40), accepted[0])
             self.assertEqual(self.full, accepted[1])
+            self.assertEqual(accepted, self.deliver(dict(self.run, path=SIGNAL)))
             cla = dict(self.run, event="issue_comment", display_title="PR event 7 21")
             self.assertEqual(accepted[0]["readiness_group"] + "-comment-21",
                              self.deliver(cla)[0]["readiness_group"])
