@@ -14,6 +14,9 @@
 # limitations under the License.
 #
 name: "CLA Assistant"
+run-name: >-
+  ${{ github.event.issue.pull_request && format('PR event {0} {1}', github.event.issue.number, github.event.comment.id) ||
+      github.event.pull_request.title || format('Issue #{0} - {1}', github.event.issue.number, github.event.issue.title) }}
 on:
   issue_comment:
     types: [created]
