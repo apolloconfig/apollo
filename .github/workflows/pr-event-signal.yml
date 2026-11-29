@@ -15,13 +15,9 @@
 #
 
 name: PR event signal
-run-name: PR event ${{ github.event.pull_request.number || github.event.issue.number || 0 }} ${{ github.event.comment.id || github.event.review.id || github.event.check_run.id }}
+run-name: PR event ${{ github.event.pull_request.number || github.event.issue.number || 0 }} ${{ github.event.comment.id || github.event.review.id || github.event.check_run.id || 0 }}
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/pr-event-*.yml
-      - scripts/ci/*pr_event*.py
   pull_request_target:
     types: [ready_for_review]
   pull_request_review_comment:
@@ -49,14 +45,3 @@ jobs:
     steps:
       # The completed run carries the numeric event pointer to the default-branch forwarder.
       - run: echo 'Received PR activity.'
-
-  test:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - run: python3 -m unittest discover -s scripts/ci -p 'test_pr_event*.py' -v

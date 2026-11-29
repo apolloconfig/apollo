@@ -54,8 +54,7 @@ def api(path):
 def readiness_group(run, repo):
     """None preserves delivery, an empty string drops an intermediate status."""
     event = run["event"]
-    # pull_request runs of the signal workflow test the forwarding code.
-    signal = event != "pull_request" and run["path"].split("@", 1)[0] == SIGNAL
+    signal = run["path"].split("@", 1)[0] == SIGNAL
     if run["conclusion"] not in GREEN or signal and event != "check_run":
         return None
     numbers = [p["number"] for p in (run.get("pull_requests") or [])]

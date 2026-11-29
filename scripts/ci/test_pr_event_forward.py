@@ -70,7 +70,6 @@ class StatusDelivery(unittest.TestCase):
             accepted = self.deliver()
             self.assertEqual(dict(self.compact, readiness_group="pr-7-" + "a" * 40), accepted[0])
             self.assertEqual(self.full, accepted[1])
-            self.assertEqual(accepted, self.deliver(dict(self.run, path=SIGNAL)))
             cla = dict(self.run, event="issue_comment", display_title="PR event 7 21")
             self.assertEqual(accepted[0]["readiness_group"] + "-comment-21",
                              self.deliver(cla)[0]["readiness_group"])
@@ -81,6 +80,15 @@ class StatusDelivery(unittest.TestCase):
                 self.assertEqual(accepted, self.deliver(check))
             with patch("forward_pr_event.api", return_value={"status": "completed", "conclusion": "failure"}):
                 self.assertEqual([self.compact, self.full], self.deliver(check))
+
+    def test_forwarding_tests_complete_after_the_other_checks(self):
+        tests = dict(self.run, path=".github/workflows/pr-event-tests.yml")
+        pending = dict(self.pr, statusCheckRollup=[{"name": "test", "status": "IN_PROGRESS"}])
+        with patch("subprocess.check_output", return_value=json.dumps(pending)):
+            self.assertEqual([self.full], self.deliver(self.run))
+        with patch("subprocess.check_output", return_value=json.dumps(self.pr)):
+            self.assertEqual("pr-7-" + self.pr["headRefOid"], self.deliver(tests)[0]["readiness_group"])
+        self.assertEqual([self.compact, self.full], self.deliver(dict(tests, conclusion="failure")))
 
     def test_uncertain_lookups_deliver_original_event(self):
         with patch("subprocess.check_output", side_effect=subprocess.CalledProcessError(1, ["gh"])):
