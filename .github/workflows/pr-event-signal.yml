@@ -31,10 +31,13 @@ permissions: {}
 
 jobs:
   signal:
+    # Fork reviews can run without the upstream repository variables. The
+    # default-branch forwarder checks subscriptions before selecting receivers.
     if: >-
-      vars.PR_EVENT_SUBSCRIPTIONS != '' &&
-      (github.event.pull_request || github.event.issue.pull_request ||
-       (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions'))
+      github.event_name == 'pull_request_review_comment' || github.event_name == 'pull_request_review' ||
+      (vars.PR_EVENT_SUBSCRIPTIONS != '' &&
+       (github.event.issue.pull_request ||
+        (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions')))
     runs-on: ubuntu-latest
     steps:
       # The completed run carries the numeric event pointer to the default-branch forwarder.
