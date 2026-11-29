@@ -14,7 +14,7 @@
 # limitations under the License.
 #
 
-name: Forward PR events to subscribed forks
+name: Forward subscribed PR events
 
 on:
   workflow_run:
@@ -69,14 +69,14 @@ jobs:
     environment: pr-event-forwarder
     steps:
       - env:
-          GH_TOKEN: ${{ secrets[format('PR_EVENT_DISPATCH_{0}', matrix.target.id)] }}
-          RECEIVER: ${{ matrix.target.repository }}
+          GH_TOKEN: ${{ secrets[format('PR_EVENT_DISPATCH_{0}', matrix.target.fork_id)] }}
+          RECEIVER: ${{ secrets[format('PR_EVENT_RECEIVER_{0}', matrix.target.fork_id)] || matrix.target.fork }}
           WORKFLOW: ${{ matrix.target.workflow }}
-          RECEIVER_REF: ${{ matrix.target.ref }}
           SOURCE_RUN: ${{ github.event.workflow_run.id }}
         run: |
-          gh api --method POST "repos/$RECEIVER/actions/workflows/$WORKFLOW/dispatches" \
-            -f "ref=$RECEIVER_REF" -f "inputs[source_repository]=$GITHUB_REPOSITORY" \
+          receiver_ref=$(gh api "repos/$RECEIVER" --jq .default_branch)
+          gh api --silent --method POST "repos/$RECEIVER/actions/workflows/$WORKFLOW/dispatches" \
+            -f "ref=$receiver_ref" -f "inputs[source_repository]=$GITHUB_REPOSITORY" \
             -f "inputs[source_run_id]=$SOURCE_RUN"
 
   test:

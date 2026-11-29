@@ -38,13 +38,13 @@ class Routing(unittest.TestCase):
         self.resources = {"actions/workflows/pr-event-signal.yml": {"id": 40}, "pulls/7": self.pr,
                           "pulls/comments/23": self.item, "issues/comments/23": self.item,
                           "pulls/7/reviews/23": self.item}
-        self.expected = [{"repository": FORK, "id": "42", "workflow": "handle-review.yml", "ref": "trunk"}]
+        self.expected = [{"fork": FORK, "fork_id": "42", "workflow": "handle-review.yml"}]
 
     def route(self, is_editor=lambda item, actor: False, **values):
         return destinations(BASE, dict(self.run, **values), CONFIG,
                             lambda path, **kwargs: self.resources[path.removeprefix(f"repos/{BASE}/")], is_editor)
 
-    def test_reviews_and_conversation_use_the_pr_head_and_its_default_branch(self):
+    def test_reviews_and_conversation_use_the_verified_source_fork(self):
         for kind in ("pull_request_review_comment", "pull_request_review", "issue_comment"):
             with self.subTest(kind=kind):
                 self.assertEqual(self.expected, self.route(event=kind))

@@ -14,7 +14,7 @@
 # limitations under the License.
 #
 
-"""Route a completed upstream run to the configured workflow on the PR author's fork."""
+"""Identify subscribed source forks for a completed upstream PR event."""
 
 import json
 import os
@@ -121,7 +121,7 @@ def destinations(source, run, subscriptions, get=github, is_editor=edited_by):
         workflow = subscriptions[repo]
         if not isinstance(workflow, str) or not re.fullmatch(r"[\w-]+\.ya?ml", workflow):
             raise ValueError("Use a workflow filename for each subscribed fork")
-        targets[repo] = {"repository": repo, "id": str(fork["id"]), "workflow": workflow, "ref": fork["default_branch"]}
+        targets[repo] = {"fork": repo, "fork_id": str(fork["id"]), "workflow": workflow}
     return [targets[repo] for repo in sorted(targets)]
 
 
