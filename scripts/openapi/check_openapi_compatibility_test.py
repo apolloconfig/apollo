@@ -105,6 +105,13 @@ class CheckOpenApiCompatibilityTest(unittest.TestCase):
     self.assertEqual("headApps", head.operations[(path, "head")].operation_id)
     self.assertEqual([], compare_specs(base, head))
 
+    candidate["paths"][path]["get"]["operationId"] = "findAppsV2"
+    renamed_head = parse_spec(yaml.safe_dump(candidate))
+    self.assertEqual(
+        ["Changed operationId for GET /openapi/v1/apps: findApps -> findAppsV2"],
+        compare_specs(base, renamed_head),
+    )
+
   def test_rejects_removed_operations(self):
     head_spec = """
 openapi: 3.0.1
