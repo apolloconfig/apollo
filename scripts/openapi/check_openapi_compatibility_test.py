@@ -102,6 +102,7 @@ class CheckOpenApiCompatibilityTest(unittest.TestCase):
     head = parse_spec(yaml.safe_dump(candidate))
     self.assertNotIn((path, "head"), base.operations)
     self.assertIn((path, "head"), head.operations)
+    self.assertEqual("headApps", head.operations[(path, "head")].operation_id)
     self.assertEqual([], compare_specs(base, head))
 
   def test_rejects_removed_operations(self):
