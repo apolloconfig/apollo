@@ -48,11 +48,14 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import static org.slf4j.event.Level.ERROR;
 import static org.slf4j.event.Level.WARN;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.FORBIDDEN;
 import static org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @ControllerAdvice
 public class GlobalDefaultExceptionHandler {
@@ -72,6 +75,12 @@ public class GlobalDefaultExceptionHandler {
   public ResponseEntity<Map<String, Object>> badRequest(HttpServletRequest request,
       ServletException ex) {
     return handleError(request, BAD_REQUEST, ex, WARN);
+  }
+
+  @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+  public ResponseEntity<Map<String, Object>> notFound(HttpServletRequest request,
+      ServletException ex) {
+    return handleError(request, NOT_FOUND, ex, WARN, false);
   }
 
   @ExceptionHandler(HttpStatusCodeException.class)
@@ -125,8 +134,13 @@ public class GlobalDefaultExceptionHandler {
 
   private ResponseEntity<Map<String, Object>> handleError(HttpServletRequest request,
       HttpStatusCode status, Throwable ex, Level logLevel) {
+    return handleError(request, status, ex, logLevel, true);
+  }
+
+  private ResponseEntity<Map<String, Object>> handleError(HttpServletRequest request,
+      HttpStatusCode status, Throwable ex, Level logLevel, boolean logTracerError) {
     String message = getMessageWithRootCause(ex);
-    printLog(message, ex, logLevel);
+    printLog(message, ex, logLevel, logTracerError);
 
     Map<String, Object> errorAttributes = new HashMap<>();
     boolean errorHandled = false;
@@ -159,7 +173,7 @@ public class GlobalDefaultExceptionHandler {
   }
 
   // 打印日志, 其中logLevel为日志级别: ERROR/WARN/DEBUG/INFO/TRACE
-  private void printLog(String message, Throwable ex, Level logLevel) {
+  private void printLog(String message, Throwable ex, Level logLevel, boolean logTracerError) {
     switch (logLevel) {
       case ERROR:
         logger.error(message, ex);
@@ -178,7 +192,9 @@ public class GlobalDefaultExceptionHandler {
         break;
     }
 
-    Tracer.logError(ex);
+    if (logTracerError) {
+      Tracer.logError(ex);
+    }
   }
 
   private String getMessageWithRootCause(Throwable ex) {
