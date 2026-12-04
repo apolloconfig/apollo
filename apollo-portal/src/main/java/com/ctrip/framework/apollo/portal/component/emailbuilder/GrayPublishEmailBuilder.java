@@ -63,9 +63,7 @@ public class GrayPublishEmailBuilder extends ConfigPublishEmailBuilder {
       ReleaseHistoryBO releaseHistory) {
 
     Map<String, Object> context = releaseHistory.getOperationContext();
-    Object rules = context.get("rules");
-    List<GrayReleaseRuleItemDTO> ruleItems =
-        rules == null ? null : gson.fromJson(rules.toString(), GsonType.RULE_ITEMS);
+    List<GrayReleaseRuleItemDTO> ruleItems = parseRuleItems(context.get("rules"));
 
 
     if (CollectionUtils.isEmpty(ruleItems)) {
@@ -96,5 +94,17 @@ public class GrayPublishEmailBuilder extends ConfigPublishEmailBuilder {
     return bodyTemplate.replaceAll(EMAIL_CONTENT_GRAY_RULES_MODULE,
         Matcher.quoteReplacement(grayRulesModuleContent));
 
+  }
+
+  // The operation context reaches the portal as a deserialized map, so "rules" is a
+  // List of maps at runtime, not a JSON string. Serialize it back to JSON instead of
+  // parsing Object.toString(), whose Java map text breaks on values containing
+  // characters such as '=', '/' or quotes and would drop the whole mail.
+  private List<GrayReleaseRuleItemDTO> parseRuleItems(Object rules) {
+    if (rules == null) {
+      return null;
+    }
+    String rulesJson = rules instanceof String ? (String) rules : gson.toJson(rules);
+    return gson.fromJson(rulesJson, GsonType.RULE_ITEMS);
   }
 }
