@@ -44,6 +44,7 @@ import org.springframework.util.CollectionUtils;
 public class AppNamespaceService {
 
   private static final int PRIVATE_APP_NAMESPACE_NOTIFICATION_COUNT = 5;
+  private static final int MAX_NAMESPACE_NAME_LENGTH = 32;
   private static final Joiner APP_NAMESPACE_JOINER = Joiner.on(",").skipNulls();
 
   private final UserInfoHolder userInfoHolder;
@@ -153,6 +154,7 @@ public class AppNamespaceService {
         .append(appNamespace.getName())
         .append(appNamespace.formatAsEnum() == ConfigFileFormat.Properties ? ""
             : "." + appNamespace.getFormat());
+    validateNamespaceNameLength(appNamespaceName.toString());
     appNamespace.setName(appNamespaceName.toString());
 
     if (appNamespace.getComment() == null) {
@@ -202,6 +204,7 @@ public class AppNamespaceService {
 
   @Transactional
   public AppNamespace importAppNamespaceInLocal(AppNamespace appNamespace) {
+    validateNamespaceNameLength(appNamespace.getName());
     // Same protection as createAppNamespaceInLocal: the only current caller
     // builds a new entity with id 0, but a supplied id must never turn this
     // into a merge/UPDATE of an existing row.
@@ -230,6 +233,14 @@ public class AppNamespaceService {
         operator);
 
     return createdAppNamespace;
+  }
+
+  private void validateNamespaceNameLength(String namespaceName) {
+    if (namespaceName != null && namespaceName.length() > MAX_NAMESPACE_NAME_LENGTH) {
+      throw new BadRequestException(
+          "Namespace name must not exceed %s characters including the organization prefix and format suffix (actual: %s)",
+          MAX_NAMESPACE_NAME_LENGTH, namespaceName.length());
+    }
   }
 
   private void checkAppNamespaceGlobalUniqueness(AppNamespace appNamespace) {
