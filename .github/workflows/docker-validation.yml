@@ -28,6 +28,11 @@ on:
       - '.github/workflows/docker-validation.yml'
   workflow_dispatch:
 
+concurrency:
+  # Only first PR attempts can replace older validation; reruns and non-PR runs stay separate.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 jobs:
   docker-smoke:
     runs-on: ubuntu-latest

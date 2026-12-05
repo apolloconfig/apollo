@@ -17,20 +17,20 @@
     -->
     <div class="container-fluid">
         <div class="navbar-header">
-            <img class="navbar-brand side-bar-switch cursor-pointer" src="{{ '/img/show_sidebar.png' | prefixPath }}"
+            <img class="navbar-brand side-bar-switch cursor-pointer" ng-src="{{ '/img/show_sidebar.png' | prefixPath }}"
                  onMouseOver="this.style.background='#f1f2f7'"
                  onMouseOut="this.style.background='#fff'"
                  data-tooltip="tooltip" data-placement="bottom" title="{{'Common.Nav.ShowNavBar' | translate }}"
                  ng-show="viewMode == 2 && !showSideBar"
                  ng-click="showSideBar = !showSideBar">
-            <img class="navbar-brand side-bar-switch cursor-pointer" src="{{ '/img/hide_sidebar.png' | prefixPath }}"
+            <img class="navbar-brand side-bar-switch cursor-pointer" ng-src="{{ '/img/hide_sidebar.png' | prefixPath }}"
                  onMouseOver="this.style.background='#f1f2f7'"
                  onMouseOut="this.style.background='#fff'"
                  data-tooltip="tooltip" data-placement="bottom" title="{{'Common.Nav.HideNavBar' | translate }}"
                  ng-show="viewMode == 2 && showSideBar"
                  ng-click="showSideBar = !showSideBar">
             <a class="navbar-brand logo" ng-href="{{ '/' | prefixPath }}">
-                <img class="logo" src="{{ '/img/logo-simple.png' | prefixPath }}">
+                <img class="logo" ng-src="{{ '/img/logo-simple.png' | prefixPath }}">
             </a>
         </div>
         <div class="collapse navbar-collapse">
@@ -43,7 +43,7 @@
                 </li>
                 <li class="dropdown">
                     <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">
-                        <img class="nav-switch-lang" style="" src="{{ '/img/language.png' | prefixPath }}">
+                        <img class="nav-switch-lang" style="" ng-src="{{ '/img/language.png' | prefixPath }}">
                         <span class="glyphicon .glyphicon-glyphicon-font"></span>&nbsp;Language<span class="caret"></span></a>
 
                     <ul class="dropdown-menu">
