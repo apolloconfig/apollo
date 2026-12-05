@@ -40,6 +40,7 @@ import com.ctrip.framework.apollo.portal.service.AppNamespaceService;
 import com.ctrip.framework.apollo.portal.service.ReleaseService;
 import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.spi.UserService;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
@@ -68,6 +69,7 @@ public class ConfigPublishEmailBuilderTest {
   private static final String MALICIOUS_TITLE = "<b>evil-title</b>";
   private static final String MALICIOUS_COMMENT = "<img src=x onerror=alert(4)>";
   private static final String MALICIOUS_CLIENT_APP_ID = "<img src=x onerror=alert(5)>";
+  private static final String SPECIAL_CLIENT_APP_ID = "<b onmouseover=\"alert(7)\">app</b>";
   private static final String MALICIOUS_IP = "<script>alert(6)</script>";
   private static final String BACKSLASH_OLD_VALUE = "C:\\old\\path";
   private static final String BACKSLASH_NEW_VALUE = "C:\\apollo\\config";
@@ -170,6 +172,31 @@ public class ConfigPublishEmailBuilderTest {
     // the shared render path (diff + release metadata) is escaped as well
     assertTrue(body.contains("&lt;b&gt;evil-title&lt;/b&gt;"));
     assertTrue(body.contains("&lt;img src=x onerror=alert(4)&gt;"));
+  }
+
+  @Test
+  void grayPublishEmail_shouldBuildMailWhenRuleValuesContainSpecialCharacters() {
+    when(portalConfig.emailGrayRulesModuleTemplate()).thenReturn("<div>#{rulesContent}</div>");
+    // At runtime the operation context arrives as a deserialized map, so "rules" is a
+    // List of maps rather than a JSON string. Rule values containing '=', '/' or quotes
+    // must not break the parsing and drop the whole notification mail.
+    Map<String, Object> ruleItem = new HashMap<>();
+    ruleItem.put("clientAppId", SPECIAL_CLIENT_APP_ID);
+    ruleItem.put("clientIpList", Arrays.asList("1.2.3.4", MALICIOUS_IP));
+    ruleItem.put("clientLabelList", Collections.emptyList());
+    Map<String, Object> operationContext = new HashMap<>();
+    operationContext.put("rules", Collections.singletonList(ruleItem));
+    ReleaseHistoryBO releaseHistory = releaseHistory(ReleaseOperation.GRAY_RELEASE,
+        operationContext);
+
+    Email email = grayPublishEmailBuilder.build(Env.DEV, releaseHistory);
+
+    String body = email.getBody();
+    assertFalse(body.contains("<b onmouseover"), "raw markup must not reach the mail body");
+    assertFalse(body.contains("<script"), "raw script tag must not reach the mail body");
+    assertTrue(body.contains("&lt;b onmouseover=&quot;alert(7)&quot;&gt;app&lt;/b&gt;"));
+    assertTrue(body.contains("&lt;script&gt;alert(6)&lt;/script&gt;"));
+    assertTrue(body.contains("1.2.3.4"));
   }
 
   private ReleaseHistoryBO releaseHistory(int operation, Map<String, Object> operationContext) {
