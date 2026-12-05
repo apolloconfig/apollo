@@ -34,6 +34,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+/** Tests how item keys are routed to the plain or encoded AdminService lookup endpoint. */
 @ExtendWith(MockitoExtension.class)
 class ItemServiceTest {
 
