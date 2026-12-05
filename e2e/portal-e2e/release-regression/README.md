@@ -1215,14 +1215,16 @@ java -Dapp.id=qa3ui-20261001a \
 
 - [ ] **OPEN-02.01** 创建qa3ui-{{RUN_ID}} consumer，QPS1，关闭创建应用/管理用户能力。
   - 预期：创建成功，列表及刷新后的元信息符合输入。
-- [ ] **OPEN-02.02** 仅授权{{APP_ID}}/{{ENV}}/application，观察结果。
-  - 预期：页面明确提示成功，范围限定于本次资源；页面无既有授权详情入口时不得把详情/单独撤销记为已验证。
+- [ ] **OPEN-02.02** 仅授权{{APP_ID}}/{{ENV}}/application，点击该consumer的“查看权限”。撤销该条授权，先取消，再确认。每次操作后刷新页面并重新打开“查看权限”。
+  - 页面提示授权成功。弹窗标题显示本次consumer，列表中只有一条Namespace授权，应用、环境和命名空间与输入一致。
+  - 撤销确认区显示同一授权范围。取消后刷新，原授权仍在。
+  - 确认后页面提示撤销成功，弹窗显示暂无授权。刷新后仍显示暂无授权。弹窗打不开或列表加载失败均记为失败。
 - [ ] **OPEN-02.03** 删除consumer先取消，再确认并刷新查询。
   - 预期：取消保留；确认后记录消失。
 
 清理：删除本次consumer；不更改既有consumer。
 
-现有自动化：无对应完整自动化：按本手册通过Chrome执行。
+[portal-consumer-permissions.spec.js](../tests/portal-consumer-permissions.spec.js) 覆盖 OPEN-02.02。该用例通过接口准备和清理数据，OPEN-02.01 和 OPEN-02.03 仍需通过 Chrome 验证。
 
 <a id="adm-01"></a>
 
