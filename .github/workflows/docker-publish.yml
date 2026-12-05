@@ -23,27 +23,8 @@ on:
         required: true
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    outputs:
-      apollo-config-tags: ${{ steps.check-tags.outputs.apollo-config-tags }}
-      apollo-admin-tags: ${{ steps.check-tags.outputs.apollo-admin-tags }}
-      apollo-portal-tags: ${{ steps.check-tags.outputs.apollo-portal-tags }}
-    steps:
-      - id: check-tags
-        name: Check tags
-        run: |
-          if [[ ${{ github.event.inputs.version }} == *-SNAPSHOT ]]; then
-            echo "apollo-config-tags=apolloconfig/apollo-configservice:${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-            echo "apollo-admin-tags=apolloconfig/apollo-adminservice:${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-            echo "apollo-portal-tags=apolloconfig/apollo-portal:${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "apollo-config-tags=apolloconfig/apollo-configservice:${{ github.event.inputs.version }},apolloconfig/apollo-configservice:latest" >> $GITHUB_OUTPUT
-            echo "apollo-admin-tags=apolloconfig/apollo-adminservice:${{ github.event.inputs.version }},apolloconfig/apollo-adminservice:latest" >> $GITHUB_OUTPUT
-            echo "apollo-portal-tags=apolloconfig/apollo-portal:${{ github.event.inputs.version }},apolloconfig/apollo-portal:latest" >> $GITHUB_OUTPUT
-          fi
+  # The 2.x maintenance line publishes version tags only.
   publish:
-    needs: check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -71,7 +52,7 @@ jobs:
           file: ./apollo-configservice/src/main/docker/Dockerfile
           push: true
           build-args: VERSION=${{ github.event.inputs.version }}
-          tags: ${{ needs.check.outputs.apollo-config-tags }}
+          tags: apolloconfig/apollo-configservice:${{ github.event.inputs.version }}
       - name: Build and push apollo-adminservice
         uses: docker/build-push-action@v3
         with:
@@ -80,7 +61,7 @@ jobs:
           file: ./apollo-adminservice/src/main/docker/Dockerfile
           push: true
           build-args: VERSION=${{ github.event.inputs.version }}
-          tags: ${{ needs.check.outputs.apollo-admin-tags }}
+          tags: apolloconfig/apollo-adminservice:${{ github.event.inputs.version }}
       - name: Build and push apollo-portal
         uses: docker/build-push-action@v3
         with:
@@ -89,4 +70,4 @@ jobs:
           file: ./apollo-portal/src/main/docker/Dockerfile
           push: true
           build-args: VERSION=${{ github.event.inputs.version }}
-          tags: ${{ needs.check.outputs.apollo-portal-tags }}
+          tags: apolloconfig/apollo-portal:${{ github.event.inputs.version }}
