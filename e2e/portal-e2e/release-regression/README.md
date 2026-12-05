@@ -1334,10 +1334,10 @@ java -Dapp.id=qa3ui-20261001a \
 
 入口：`/audit_log_menu.html`
 
-前置条件：本次有多次同一操作名的记录，至少一次在待测日期区间外
+前置条件：准备同一操作名的多页记录，确保同秒记录跨页，且至少一条记录在待测日期区间外。记录预期 ID，查询期间保持这批数据不变。
 
 - [ ] **AUD-01.01** 按操作名查询，打开一条详情，加载更多；再查询不存在操作。
-  - 预期：列表/详情目标和时间正确，分页无重复，空态正常。
+  - 预期：列表和详情的目标与时间正确，无匹配时列表为空。对照 Chrome 分页响应中的 ID 核对列表，创建时间倒序，同秒按 ID 倒序，跨页无重复或遗漏。
 - [ ] **AUD-01.02** 选择包含部分记录的开始/结束时间，记录数量；清空两端再查询。
   - 预期：范围内结果正确；清空后恢复区间外记录，不残留隐藏筛选。
 - [ ] **AUD-01.03** 分别仅清空开始或结束时间；再清空并继续加载更多。
@@ -1345,7 +1345,7 @@ java -Dapp.id=qa3ui-20261001a \
 
 清理：清空日期和操作筛选。
 
-现有自动化：支撑：test_auditLogDates.js覆盖清空单端/双端和分页参数；ApolloAuditLogServiceTest通过真实H2/JPA查询覆盖四种日期组合、包含边界、操作名隔离及分页。页面日期控件及结果渲染仍需Chrome执行。
+现有自动化：支撑：test_auditLogDates.js覆盖清空单端/双端和分页参数；ApolloAuditLogServiceTest通过真实H2/JPA查询覆盖四种日期组合、包含边界、操作名隔离及同秒记录跨页排序。页面日期控件及结果渲染仍需Chrome执行。
 
 参考：[test_auditLogDates.js](../../../apollo-portal/src/test/resources/static/scripts/test_auditLogDates.js)、[ApolloAuditLogServiceTest.java](../../../apollo-audit/apollo-audit-impl/src/test/java/com/ctrip/framework/apollo/audit/service/ApolloAuditLogServiceTest.java)
 

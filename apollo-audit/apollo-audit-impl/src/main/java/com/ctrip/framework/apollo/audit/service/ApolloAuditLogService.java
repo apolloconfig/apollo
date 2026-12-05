@@ -25,7 +25,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Sort.Direction;
-import org.springframework.data.domain.Sort.Order;
 
 public class ApolloAuditLogService {
 
@@ -89,7 +88,7 @@ public class ApolloAuditLogService {
   }
 
   Pageable pageSortByTime(int page, int size) {
-    return PageRequest.of(page, size, Sort.by(new Order(Direction.DESC, "dataChangeCreatedTime")));
+    return PageRequest.of(page, size, Sort.by(Direction.DESC, "dataChangeCreatedTime", "id"));
   }
 
 }

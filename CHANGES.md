@@ -25,6 +25,7 @@ Apollo 3.1.0
 * [Change: cancel only superseded pull request validation runs](https://github.com/apolloconfig/apollo/pull/5724)
 * [Fix: omit namespace content from Portal ZIP import logs](https://github.com/apolloconfig/apollo/pull/5742)
 * [Fix: restore the consumer permissions dialog in Portal](https://github.com/apolloconfig/apollo/pull/5746)
+* [Fix: prevent duplicate and missing audit log entries across pages](https://github.com/apolloconfig/apollo/pull/5747)
 
 
 ------------------

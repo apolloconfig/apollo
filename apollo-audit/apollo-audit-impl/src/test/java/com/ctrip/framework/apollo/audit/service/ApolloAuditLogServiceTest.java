@@ -23,6 +23,7 @@ import com.ctrip.framework.apollo.audit.repository.ApolloAuditLogRepository;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -92,6 +93,28 @@ class ApolloAuditLogServiceTest {
             List.of("minute-4", "minute-3", "minute-2", "minute-1", "minute-0")),
         Arguments.of(null, null,
             List.of("minute-5", "minute-4", "minute-3", "minute-2", "minute-1", "minute-0")));
+  }
+
+  @Test
+  void ordersLogsWithTheSameTimestampByDescendingIdAcrossPages() {
+    String opName = "Namespace.create";
+    int pageSize = 10;
+    // Give the newest record the lowest ID to verify that time takes precedence.
+    ApolloAuditLog newest = repository.save(log(opName, 4));
+    List<Long> expectedIds = new ArrayList<>();
+    for (int i = 0; i < pageSize + 1; i++) {
+      expectedIds.add(repository.save(log(opName, 3)).getId());
+    }
+    repository.flush();
+    Collections.reverse(expectedIds);
+    expectedIds.add(0, newest.getId());
+
+    assertThat(service.findByOpNameAndTime(opName, date(3), date(4), 0, pageSize))
+        .extracting(ApolloAuditLog::getId)
+        .containsExactlyElementsOf(expectedIds.subList(0, pageSize));
+    assertThat(service.findByOpNameAndTime(opName, date(3), date(4), 1, pageSize))
+        .extracting(ApolloAuditLog::getId)
+        .containsExactlyElementsOf(expectedIds.subList(pageSize, expectedIds.size()));
   }
 
   @Test
