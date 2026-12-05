@@ -21,6 +21,7 @@ Apollo 3.1.0
 * [Fix: preserve spaces in startup log paths](https://github.com/apolloconfig/apollo/pull/5729)
 * [Add consumer permission viewing and revocation](https://github.com/apolloconfig/apollo/pull/5708)
 * [Fix: return 404 for NoResourceFoundException and use ng-src for portal images](https://github.com/apolloconfig/apollo/pull/5736)
+* [Change: cancel only superseded pull request validation runs](https://github.com/apolloconfig/apollo/pull/5724)
 
 
 ------------------
