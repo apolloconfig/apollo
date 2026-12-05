@@ -6,6 +6,7 @@ Apollo 2.5.3
 
 ------------------
 * [Fix: build gray publish email when rule values contain special characters](https://github.com/apolloconfig/apollo/pull/5738)
+* [Fix: omit namespace content from Portal ZIP import logs](https://github.com/apolloconfig/apollo/pull/5741)
 
 ------------------
 All issues and pull requests are [here](https://github.com/apolloconfig/apollo/milestone/21?closed=1)
