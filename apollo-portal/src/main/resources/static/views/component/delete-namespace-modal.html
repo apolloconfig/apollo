@@ -31,7 +31,7 @@
                 {{'Component.DeleteNamespace.LinkedContent' | translate }}
             </div>
             <div class="modal-body form-horizontal" ng-show="!toDeleteNamespace.isPublic">
-                    {{'Component.DeleteNamespace.PrivateContent' | translate }}
+                    {{'Component.DeleteNamespace.PrivateContent' | translate:{ namespace: toDeleteNamespace.baseInfo.namespaceName } }}
             </div>
 
             <div class="form-horizontal" ng-show="toDeleteNamespace.forceDeleteButton" style="margin-left: 15px;margin-right: 15px">

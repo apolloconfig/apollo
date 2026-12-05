@@ -23,6 +23,7 @@ Apollo 3.1.0
 * [Fix: build gray publish email when rule values contain special characters](https://github.com/apolloconfig/apollo/pull/5737)
 * [Fix: return 404 for NoResourceFoundException and use ng-src for portal images](https://github.com/apolloconfig/apollo/pull/5736)
 * [Change: cancel only superseded pull request validation runs](https://github.com/apolloconfig/apollo/pull/5724)
+* [Fix: name the namespace in the cross-environment deletion warning](https://github.com/apolloconfig/apollo/pull/5740)
 
 
 ------------------
