@@ -534,8 +534,7 @@ public class ConfigsImportService {
     @Override
     public String toString() {
       return "NamespaceImportData{" + "env=" + env + ", fileName='" + fileName + '\''
-          + ", content='" + content + '\'' + ", ignoreConflictNamespace=" + ignoreConflictNamespace
-          + '}';
+          + ", ignoreConflictNamespace=" + ignoreConflictNamespace + '}';
     }
   }
 
