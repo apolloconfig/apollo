@@ -42,9 +42,22 @@ test('view and revoke a consumer namespace grant @regression', async ({ page }) 
     expect(consumer.ok(), 'create test consumer').toBeTruthy();
 
     await page.goto('/open/manage.html');
-    const row = page.getByRole('row').filter({
+    const rows = page.locator('tr[ng-repeat="consumer in consumerList"]');
+    const row = rows.filter({
       has: page.getByRole('cell', { name: consumerAppId, exact: true }),
     });
+    const showConsumer = async () => {
+      const more = page.locator('[ng-click="getConsumerList()"]');
+      await expect(rows.first()).toBeVisible();
+      while (!(await row.count()) && await more.isVisible()) {
+        const nextRow = rows.nth(await rows.count());
+        await more.click();
+        await expect(nextRow).toBeVisible();
+      }
+      await expect(row).toBeVisible();
+    };
+
+    await showConsumer();
     await row.locator('[ng-click="preGrantPermission(consumer)"]').click();
     const grant = page.locator('#grantPermissionModal');
     await grant.locator('input[value="NamespaceRole"]').check();
@@ -57,6 +70,7 @@ test('view and revoke a consumer namespace grant @regression', async ({ page }) 
 
     const dialog = page.locator('#viewConsumerPermissionsModal');
     const openPermissions = async () => {
+      await showConsumer();
       await row.locator('[ng-click="preViewPermissions(consumer)"]').click();
       await expect(dialog).toBeVisible();
       await expect(dialog.locator('.modal-title')).toContainText(consumerAppId);
@@ -95,6 +109,6 @@ test('view and revoke a consumer namespace grant @regression', async ({ page }) 
       expect.soft(cleanup.ok(), 'remove test consumer').toBeTruthy();
     }
     const deleteApp = await page.request.delete(`/openapi/v1/apps/${appId}`);
-    expect(deleteApp.ok(), 'remove test app').toBeTruthy();
+    expect.soft(deleteApp.ok(), 'remove test app').toBeTruthy();
   }
 });
