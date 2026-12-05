@@ -51,6 +51,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpClientErrorException;
@@ -192,13 +194,16 @@ class ConfigsImportServiceTest {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void zipImportsMustPropagateNamespaceFailureDetails(boolean allEnvironments) throws IOException {
+  @ExtendWith(OutputCaptureExtension.class)
+  void zipImportsMustPropagateNamespaceFailureDetails(boolean allEnvironments,
+      CapturedOutput output) throws IOException {
     prepareNamespace();
     when(itemService.loadItem(Env.DEV, APP, CLUSTER, NS, "failed.key"))
         .thenThrow(new HttpClientErrorException(HttpStatus.BAD_REQUEST));
     String entry = (allEnvironments ? "apollo/" : "") + APP + "/DEV/" + FILE;
-    try (ZipInputStream input =
-        zip(Collections.singletonMap(entry, "[{\"key\":\"failed.key\",\"value\":\"ignored\"}]"))) {
+    String content =
+        "[{\"key\":\"failed.key\",\"value\":\"private-value\",\"comment\":\"private-note\"}]";
+    try (ZipInputStream input = zip(Collections.singletonMap(entry, content))) {
       ServiceException failure;
       if (allEnvironments) {
         failure = assertThrows(ServiceException.class, () -> service
@@ -210,6 +215,8 @@ class ConfigsImportServiceTest {
       }
       assertThat(failure.getMessage()).contains(FILE, "failed.key",
           "Some changes may have been applied");
+      assertThat(output.getAll()).contains("import namespace error", "DEV", FILE)
+          .doesNotContain("private-value", "private-note");
     }
   }
 
