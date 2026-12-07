@@ -1,0 +1,14 @@
+# Apollo MySQL to PostgreSQL migration
+
+Use matching Apollo schema versions. Stop writers across all source databases before the final import and keep the MySQL backups and original application settings. Stop the target services until every database has been verified.
+
+1. Initialize a scratch PostgreSQL database with the matching installation script. Use `pg_dump --schema-only --no-owner --no-privileges` to copy its schema into a new, empty target database.
+2. Install PyMySQL and psycopg in a Python virtual environment. Set `APOLLO_MYSQL_PASSWORD` and configure PostgreSQL through libpq settings such as `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSFILE` and TLS settings.
+3. Run `python migrate.py --mysql-host SOURCE --mysql-user READER --mysql-database DATABASE --mysql-ca CA.pem` for each Config database and the Portal database. Preflight imports and verifies the tables in a transaction, then rolls it back. Rerun with `--apply` to commit the migration.
+4. Start Config Service and Admin Service against the same target Config database. Start Portal against the target Portal database. Validate discovery, login, client reads, existing release contents and authorization before opening business writes.
+
+The import sets the MySQL session to UTC for TIMESTAMP reads. DATETIME fields retain their stored wall time. Review representative dates and identifier casing against the source database before cutover.
+
+Service registry rows are recreated when services start. Portal JDBC sessions are cleared, so users sign in again. The import preserves IDs and restarts each identity sequence at or above the source auto-increment position. This preserves release notification ordering even when old message rows have been removed.
+
+Before new business writes, restore the original MySQL settings and restart services to roll back. After business writes, freeze both sides and reconcile the PostgreSQL changes before restoring MySQL access.

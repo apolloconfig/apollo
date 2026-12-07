@@ -118,7 +118,7 @@ public class ApolloDataSourceScriptDatabaseInitializerFactory {
   private static String findSuffix(DataSource dataSource) {
     try (Connection connection = dataSource.getConnection()) {
       DatabaseDriver databaseDriver = DatabaseDriver.fromJdbcUrl(connection.getMetaData().getURL());
-      if (DatabaseDriver.H2.equals(databaseDriver)) {
+      if (DatabaseDriver.H2.equals(databaseDriver) || DatabaseDriver.POSTGRESQL.equals(databaseDriver)) {
         return "-default";
       }
       if (DatabaseDriver.MYSQL.equals(databaseDriver)) {
