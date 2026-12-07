@@ -1,4 +1,20 @@
 #!/usr/bin/env bash
+#
+# Copyright 2024 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=${1:-3.2.0-SNAPSHOT}
@@ -38,7 +54,7 @@ done
 for port in "${ports[@]}"; do
   ready=false
   for _ in $(seq 1 120); do
-    if curl -fsS "http://127.0.0.1:$port/health" 2>/dev/null | rg -q '"UP"'; then
+    if curl --connect-timeout 3 --max-time 10 -fsS "http://127.0.0.1:$port/health" 2>/dev/null | grep -q '"UP"'; then
       ready=true
       break
     fi
@@ -50,10 +66,10 @@ for port in "${ports[@]}"; do
   fi
 done
 cookie="$work/cookies"
-curl -fsS -c "$cookie" -d 'username=apollo&password=admin' \
+curl --connect-timeout 3 --max-time 10 -fsS -c "$cookie" -d 'username=apollo&password=admin' \
   "http://127.0.0.1:${ports[0]}/signin" -o /dev/null
 for port in "${ports[@]}"; do
-  curl -fsS -b "$cookie" "http://127.0.0.1:$port/user" \
+  curl --connect-timeout 3 --max-time 10 -fsS -b "$cookie" "http://127.0.0.1:$port/user" \
     | python -c 'import json,sys; assert json.load(sys.stdin)["userId"] == "apollo"'
 done
 printf 'JDBC session accepted by both Portal instances\n'

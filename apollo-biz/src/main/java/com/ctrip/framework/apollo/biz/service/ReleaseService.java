@@ -471,6 +471,7 @@ public class ReleaseService {
           appId, clusterName, namespaceName);
     }
 
+    checkRollbackReleases(releaseId, twoLatestActiveReleases.get(1).getId(), List.of());
     release.setAbandoned(true);
     release.setDataChangeLastModifiedBy(operator);
 
@@ -515,6 +516,7 @@ public class ReleaseService {
 
     List<Release> releases =
         findActiveReleasesBetween(appId, clusterName, namespaceName, toReleaseId, releaseId);
+    checkRollbackReleases(releaseId, toReleaseId, releases);
 
     for (int i = 0; i < releases.size() - 1; i++) {
       releases.get(i).setAbandoned(true);
@@ -531,6 +533,16 @@ public class ReleaseService {
         Lists.newArrayList(release, toRelease), operator);
 
     return release;
+  }
+
+  private void checkRollbackReleases(long releaseId, long targetId, List<Release> releases) {
+    Set<Long> ids = Sets.newHashSet();
+    ids.add(releaseId);
+    ids.add(targetId);
+    releases.forEach(release -> ids.add(release.getId()));
+    if (releaseRepository.anyRollbackReleaseUnavailable(ids)) {
+      throw new BadRequestException("Current or target release is no longer available");
+    }
   }
 
   /**

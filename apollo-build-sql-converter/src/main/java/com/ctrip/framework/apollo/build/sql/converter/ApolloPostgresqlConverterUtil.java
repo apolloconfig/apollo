@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 Apollo Authors
+ * Copyright 2025 Apollo Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -12,6 +12,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
  */
 package com.ctrip.framework.apollo.build.sql.converter;
 
@@ -33,8 +34,8 @@ import java.util.stream.Collectors;
 public class ApolloPostgresqlConverterUtil {
 
   private static final Pattern TABLE = Pattern.compile("CREATE TABLE (\"[^\"]+\") \\(");
-  private static final Pattern INDEX = Pattern.compile(
-      "(UNIQUE )?(?:KEY|INDEX) \"([^\"]+)\" \\((.*)\\),?$", Pattern.CASE_INSENSITIVE);
+  private static final Pattern INDEX = Pattern
+      .compile("(UNIQUE )?(?:KEY|INDEX) \"([^\"]+)\" \\((.*)\\),?$", Pattern.CASE_INSENSITIVE);
 
   private ApolloPostgresqlConverterUtil() {}
 
@@ -42,21 +43,26 @@ public class ApolloPostgresqlConverterUtil {
     ApolloSqlConverterUtil.ensureDirectories(target);
     try (BufferedWriter writer = Files.newBufferedWriter(Paths.get(target), StandardCharsets.UTF_8,
         StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING)) {
-      writer.write("""
-          CREATE FUNCTION apollo_touch_last_time() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN
-            IF NEW IS DISTINCT FROM OLD
-                AND NEW."DataChange_LastTime" IS NOT DISTINCT FROM OLD."DataChange_LastTime" THEN
-              NEW."DataChange_LastTime" := statement_timestamp();
-            END IF;
-            RETURN NEW;
-          END;
-          $$;
-
-          """);
-      for (SqlStatement statement : ApolloSqlConverterUtil.toStatements(
-          ApolloSqlConverterUtil.process(template, context))) {
+      boolean functionWritten = false;
+      for (SqlStatement statement : ApolloSqlConverterUtil
+          .toStatements(ApolloSqlConverterUtil.process(template, context))) {
         String converted = convertStatement(statement.getRawText());
+        if (!functionWritten && converted.startsWith("CREATE TABLE")) {
+          writer.write(
+              """
+                  CREATE FUNCTION apollo_touch_last_time() RETURNS trigger LANGUAGE plpgsql AS '
+                  BEGIN
+                    IF NEW IS DISTINCT FROM OLD
+                        AND NEW."DataChange_LastTime" IS NOT DISTINCT FROM OLD."DataChange_LastTime" THEN
+                      NEW."DataChange_LastTime" := statement_timestamp();
+                    END IF;
+                    RETURN NEW;
+                  END;
+                  ';
+
+                  """);
+          functionWritten = true;
+        }
         if (!converted.isBlank()) {
           writer.write(converted);
           writer.newLine();
@@ -94,14 +100,14 @@ public class ApolloPostgresqlConverterUtil {
       if (index.matches()) {
         String name = tableName.substring(1, tableName.length() - 1) + "_" + index.group(2);
         String fields = index.group(3).replaceAll("(\\\"[^\\\"]+\\\")\\(\\d+\\)", "$1");
-        indexes.add("CREATE " + (index.group(1) == null ? "" : "UNIQUE ")
-            + "INDEX \"" + name + "\" ON " + tableName + " (" + fields + ");");
+        indexes.add("CREATE " + (index.group(1) == null ? "" : "UNIQUE ") + "INDEX \"" + name
+            + "\" ON " + tableName + " (" + fields + ");");
       } else {
         columns.add("  " + convertDefinition(definition.replaceFirst(",$", "")));
       }
     }
-    String result = "CREATE TABLE " + tableName + " (\n" + String.join(",\n", columns)
-        + "\n);\n" + String.join("\n", indexes);
+    String result = "CREATE TABLE " + tableName + " (\n" + String.join(",\n", columns) + "\n);\n"
+        + String.join("\n", indexes);
     // Spring Session's JDBC queries use unquoted names.
     if (tableName.startsWith("\"SPRING_SESSION")) {
       return result.replace("\"", "");
@@ -130,7 +136,7 @@ public class ApolloPostgresqlConverterUtil {
 
   private static String quoteIdentifiers(String sql) {
     return Pattern.compile("'(?:[^']|'')*'|`[^`]+`").matcher(sql)
-        .replaceAll(match -> Matcher.quoteReplacement(match.group().startsWith("'")
-            ? match.group() : match.group().replace('`', '"')));
+        .replaceAll(match -> Matcher.quoteReplacement(
+            match.group().startsWith("'") ? match.group() : match.group().replace('`', '"')));
   }
 }

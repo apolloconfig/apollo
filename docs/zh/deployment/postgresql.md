@@ -4,6 +4,8 @@
 
 分别创建 Config 和 Portal 数据库。将 `scripts/sql/profiles/postgresql-default/apolloconfigdb.sql` 应用到 Config 库，同目录的 `apolloportaldb.sql` 应用到 Portal 库。SQL 脚本与应用部署包使用同一版本。
 
+解压服务安装包后，脚本位于 `sql/postgresql-default/`。下面的命令使用源码目录路径。
+
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
 
@@ -13,7 +15,9 @@ Config Service 和 Admin Service 使用 `SPRING_PROFILES_ACTIVE=github,database-
 
 已有 MySQL 数据可按[迁移说明](../../../scripts/sql/migration/mysql-to-postgresql/README.md)操作。
 
-使用 Assembly 时，先通过 `psql` 初始化两个库，再用 `SPRING_CONFIG_DATASOURCE_URL` 和 `SPRING_PORTAL_DATASOURCE_URL` 分别配置连接及对应的凭据。设置 `SPRING_SQL_CONFIG_INIT_MODE=never` 和 `SPRING_SQL_PORTAL_INIT_MODE=never`，使用已安装的 schema。
+对外开放 Portal 前，在「管理员工具 → 用户管理」更改默认 `apollo` 管理员密码。
+
+使用 Assembly 时，请设置 `SPRING_PROFILES_ACTIVE=github,database-discovery,auth,postgresql`，并先通过 `psql` 初始化两个库，再用 `SPRING_CONFIG_DATASOURCE_URL` 和 `SPRING_PORTAL_DATASOURCE_URL` 分别配置连接及对应的凭据。设置 `SPRING_SQL_CONFIG_INIT_MODE=never` 和 `SPRING_SQL_PORTAL_INIT_MODE=never`，使用已安装的 schema。
 
 ## 从 MySQL 迁移
 

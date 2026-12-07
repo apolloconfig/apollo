@@ -17,27 +17,32 @@
 package com.ctrip.framework.apollo.biz.repository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import com.ctrip.framework.apollo.biz.BizTestConfiguration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @EnabledIfEnvironmentVariable(named = "APOLLO_TEST_POSTGRESQL_URL", matches = "jdbc:postgresql:.*")
-@SpringBootTest(classes = BizTestConfiguration.class, properties = {
-    "spring.datasource.url=${APOLLO_TEST_POSTGRESQL_URL}",
-    "spring.datasource.username=postgres",
-    "spring.jpa.hibernate.ddl-auto=none",
-    "spring.sql.init.mode=never",
-    "spring.jpa.properties.hibernate.globally_quoted_identifiers=true"
-})
+@SpringBootTest(classes = BizTestConfiguration.class,
+    properties = {"spring.datasource.url=${APOLLO_TEST_POSTGRESQL_URL}",
+        "spring.datasource.username=postgres", "spring.jpa.hibernate.ddl-auto=none",
+        "spring.sql.init.mode=never",
+        "spring.jpa.properties.hibernate.globally_quoted_identifiers=true"})
 @Transactional
 class PostgresqlReleaseCleanupTest {
 
@@ -57,10 +62,11 @@ class PostgresqlReleaseCleanupTest {
         (901, 'cleanup-orphan', '{}', true), (902, 'cleanup-history', '{}', true),
         (903, 'cleanup-previous', '{}', false), (904, 'cleanup-gray', '{}', false)
         """);
-    jdbc.update("""
-        INSERT INTO "ReleaseHistory" ("Id", "ReleaseId", "PreviousReleaseId", "OperationContext", "IsDeleted")
-        VALUES (901, 902, 903, '{}', true)
-        """);
+    jdbc.update(
+        """
+            INSERT INTO "ReleaseHistory" ("Id", "ReleaseId", "PreviousReleaseId", "OperationContext", "IsDeleted")
+            VALUES (901, 902, 903, '{}', true)
+            """);
     jdbc.update("""
         INSERT INTO "GrayReleaseRule" ("Id", "ReleaseId", "BranchStatus") VALUES (901, 904, 1)
         """);
@@ -88,8 +94,81 @@ class PostgresqlReleaseCleanupTest {
     try {
       assertEquals(0, releases.deletePhysicallyIfUnreferencedByIdIn(List.of(905L)));
     } finally {
-      concurrent.executeWithoutResult(status ->
-          jdbc.update("DELETE FROM \"ReleaseHistory\" WHERE \"Id\" = 905"));
+      concurrent.executeWithoutResult(
+          status -> jdbc.update("DELETE FROM \"ReleaseHistory\" WHERE \"Id\" = 905"));
     }
+  }
+
+  @Test
+  void cleanupRechecksAfterWaitingForConcurrentRollback() throws Exception {
+    TransactionTemplate separate = new TransactionTemplate(transactions);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    separate.executeWithoutResult(status -> jdbc.update("""
+        INSERT INTO "Release" ("Id", "ReleaseKey", "Configurations") VALUES
+        (906, 'cleanup-race-target', '{}'), (907, 'cleanup-race-current', '{}')
+        """));
+    try {
+      CompletableFuture<Integer> backend = new CompletableFuture<>();
+      CompletableFuture<Integer> cleanup = separate.execute(status -> {
+        assertFalse(releases.anyRollbackReleaseUnavailable(List.of(906L, 907L)));
+        CompletableFuture<Integer> result =
+            CompletableFuture.supplyAsync(() -> separate.execute(cleanupStatus -> {
+              backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+              return releases.deletePhysicallyIfUnreferencedByIdIn(List.of(906L));
+            }));
+        awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
+        jdbc.update(
+            """
+                INSERT INTO "ReleaseHistory" ("Id", "ReleaseId", "PreviousReleaseId", "OperationContext")
+                VALUES (906, 906, 907, '{}')
+                """);
+        return result;
+      });
+      assertEquals(0, cleanup.get(10, TimeUnit.SECONDS));
+    } finally {
+      separate.executeWithoutResult(status -> {
+        jdbc.update("""
+            DELETE FROM "ReleaseHistory" WHERE "Id" = 906
+            """);
+        jdbc.update("""
+            DELETE FROM "Release" WHERE "Id" IN (906, 907)
+            """);
+      });
+    }
+  }
+
+  @Test
+  void springInitializerKeepsPostgresqlFunctionBodyTogether() {
+    jdbc.execute("CREATE SCHEMA apollo_initializer_test");
+    jdbc.execute("SET LOCAL search_path TO apollo_initializer_test");
+    jdbc.execute((ConnectionCallback<Void>) connection -> {
+      ScriptUtils.executeSqlScript(connection,
+          new FileSystemResource("../scripts/sql/profiles/postgresql-default/apolloconfigdb.sql"));
+      return null;
+    });
+    jdbc.update("""
+        UPDATE "ServerConfig" SET "Value" = 'changed' WHERE "Key" = 'namespace.lock.switch'
+        """);
+    assertEquals("changed", jdbc.queryForObject("""
+        SELECT "Value" FROM "ServerConfig" WHERE "Key" = 'namespace.lock.switch'
+        """, String.class));
+  }
+
+  private void awaitCleanupLock(int backend) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    do {
+      // Refresh statistics in this transaction before reading the other connection's wait state.
+      jdbc.execute("SELECT pg_stat_clear_snapshot()");
+      Boolean waiting = jdbc.queryForObject("""
+          SELECT EXISTS (
+            SELECT FROM pg_stat_activity WHERE pid = ? AND wait_event_type = 'Lock'
+          )
+          """, Boolean.class, backend);
+      if (Boolean.TRUE.equals(waiting)) {
+        return;
+      }
+      java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+    } while (System.nanoTime() < deadline);
+    fail("Cleanup did not wait for the rollback transaction");
   }
 }

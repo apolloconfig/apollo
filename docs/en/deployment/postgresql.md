@@ -4,6 +4,8 @@ The PostgreSQL installation scripts have been checked against PostgreSQL 16 and 
 
 Create separate databases for Config and Portal. Apply `scripts/sql/profiles/postgresql-default/apolloconfigdb.sql` to the Config database and `apolloportaldb.sql` from the same directory to the Portal database. Use the scripts from the same Apollo version as the server packages.
 
+In an extracted service package, the same scripts are under `sql/postgresql-default/`. The commands below use source checkout paths.
+
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
 
@@ -13,6 +15,8 @@ Set each service's `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` and `SP
 
 For existing MySQL data, see the [migration instructions](../../../scripts/sql/migration/mysql-to-postgresql/README.md).
 
-For Assembly, initialize both databases with `psql` first. Use `SPRING_CONFIG_DATASOURCE_URL` and `SPRING_PORTAL_DATASOURCE_URL` with their corresponding credentials. Set `SPRING_SQL_CONFIG_INIT_MODE=never` and `SPRING_SQL_PORTAL_INIT_MODE=never` so the service uses the preinstalled schemas.
+Change the default `apollo` administrator password in **Administrator Tools → User Management** before exposing Portal.
+
+For Assembly, set `SPRING_PROFILES_ACTIVE=github,database-discovery,auth,postgresql` and initialize both databases with `psql` first. Use `SPRING_CONFIG_DATASOURCE_URL` and `SPRING_PORTAL_DATASOURCE_URL` with their corresponding credentials. Set `SPRING_SQL_CONFIG_INIT_MODE=never` and `SPRING_SQL_PORTAL_INIT_MODE=never` so the service uses the preinstalled schemas.
 
 PostgreSQL uses its native text comparison and sorting behavior. During migration, verify representative application IDs, namespace lookups and configuration searches where the MySQL collation folded case or accents.

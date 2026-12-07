@@ -1,4 +1,20 @@
 #!/usr/bin/env python3
+#
+# Copyright 2024 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
 """Copy a stopped Apollo MySQL database into an initialized PostgreSQL database."""
 
 import argparse
@@ -43,27 +59,27 @@ def update_digest(digest, row):
     digest.update(data)
 
 
-def copy_table(source, target, table, columns):
+def copy_table(source, target, source_table, table, columns):
     names = [column[0] for column in columns]
     types = [column[1] for column in columns]
     quoted = sql.Identifier(table)
     fields = sql.SQL(", ").join(map(sql.Identifier, names))
     with source.cursor() as cursor:
-        cursor.execute("SHOW COLUMNS FROM " + mysql_identifier(table))
+        cursor.execute("SHOW COLUMNS FROM " + mysql_identifier(source_table))
         if {column[0] for column in cursor.fetchall()} != set(names):
             raise MigrationError("Source and target column names differ")
-        cursor.execute("SHOW INDEX FROM " + mysql_identifier(table) + " WHERE Key_name = 'PRIMARY'")
+        cursor.execute("SHOW INDEX FROM " + mysql_identifier(source_table) + " WHERE Key_name = 'PRIMARY'")
         key = [index[4] for index in sorted(cursor.fetchall(), key=lambda index: index[3])]
         cursor.execute("""
             SELECT AUTO_INCREMENT FROM information_schema.TABLES
             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s
-            """, (table,))
+            """, (source_table,))
         next_source_id = cursor.fetchone()[0]
     if not key:
         raise MigrationError("Source table has no primary key")
     # Use PostgreSQL to sort both copies so string key collations cannot change the digest order.
     target.execute(sql.SQL("CREATE TEMP TABLE apollo_import_stage (LIKE {}) ON COMMIT DROP").format(quoted))
-    query = ("SELECT " + ", ".join(map(mysql_identifier, names)) + " FROM " + mysql_identifier(table))
+    query = ("SELECT " + ", ".join(map(mysql_identifier, names)) + " FROM " + mysql_identifier(source_table))
     source_count = 0
     with source.cursor(pymysql.cursors.SSCursor) as cursor:
         cursor.execute(query)
@@ -105,6 +121,10 @@ def migrate(source, target, apply):
         charset, collation, timezone = cursor.fetchone()
         print(f"MySQL character set={charset}, collation={collation}, server time zone={timezone}")
         cursor.execute("SET time_zone = '+00:00'")
+        server_version = source.get_server_info()
+        major_version = server_version.partition(".")[0]
+        if "mariadb" not in server_version.lower() and major_version.isdigit() and int(major_version) >= 8:
+            cursor.execute("SET SESSION information_schema_stats_expiry = 0")
         cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
         cursor.execute("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'")
         source_tables = {row[0] for row in cursor.fetchall()}
@@ -119,9 +139,14 @@ def migrate(source, target, apply):
         ORDER BY c.table_name, c.ordinal_position
         """):
         tables.setdefault(table, []).append((column, data_type, identity))
-    source_business = {table for table in source_tables if table.lower() not in TRANSIENT_TABLES}
-    target_business = {table for table in tables if table.lower() not in TRANSIENT_TABLES}
-    if source_business != target_business or "ServerConfig" not in tables:
+    source_business = {name: name for name in source_tables if name.lower() not in TRANSIENT_TABLES}
+    target_business = {name for name in tables if name.lower() not in TRANSIENT_TABLES}
+    if source_business.keys() != target_business:
+        folded = {name.lower(): name for name in source_business}
+        if len(folded) != len(source_business) or folded.keys() != {name.lower() for name in target_business}:
+            raise MigrationError("Expected matching Apollo tables in both databases")
+        source_business = {name: folded[name.lower()] for name in target_business}
+    if "ServerConfig" not in tables:
         raise MigrationError("Expected matching Apollo tables in both databases")
     relations = sql.SQL(", ").join(map(sql.Identifier, tables))
     target.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT").format(relations))
@@ -135,7 +160,7 @@ def migrate(source, target, apply):
             print(f"{table}: runtime data skipped", flush=True)
             continue
         try:
-            copy_table(source, target, table, columns)
+            copy_table(source, target, source_business[table], table, columns)
         except Exception as error:
             detail = str(error) if isinstance(error, MigrationError) else type(error).__name__
             if isinstance(error, psycopg.Error) and error.sqlstate:

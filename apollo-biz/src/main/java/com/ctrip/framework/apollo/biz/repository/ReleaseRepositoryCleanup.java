@@ -20,5 +20,7 @@ import java.util.Collection;
 
 /** Physical cleanup queries which include soft-deleted rows. */
 public interface ReleaseRepositoryCleanup {
+  boolean anyRollbackReleaseUnavailable(Collection<Long> ids);
+
   int deletePhysicallyIfUnreferencedByIdIn(Collection<Long> ids);
 }
