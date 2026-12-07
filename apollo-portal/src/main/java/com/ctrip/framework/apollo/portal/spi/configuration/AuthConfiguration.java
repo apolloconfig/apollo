@@ -48,6 +48,7 @@ import jakarta.persistence.EntityManagerFactory;
 import jakarta.servlet.http.HttpServletRequest;
 import javax.sql.DataSource;
 import org.hibernate.dialect.Dialect;
+import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.beans.factory.ObjectProvider;
@@ -144,12 +145,16 @@ public class AuthConfiguration {
         EntityManagerFactory entityManagerFactory) throws Exception {
       char openQuote = '`';
       char closeQuote = '`';
+      String enabledParameter = "?";
       try {
         SessionFactoryImplementor sessionFactory =
             entityManagerFactory.unwrap(SessionFactoryImplementor.class);
         Dialect dialect = sessionFactory.getJdbcServices().getDialect();
         openQuote = dialect.openQuote();
         closeQuote = dialect.closeQuote();
+        if (dialect instanceof PostgreSQLDialect) {
+          enabledParameter = "CAST(CAST(? AS boolean) AS integer)";
+        }
       } catch (Throwable ex) {
         // ignore
       }
@@ -165,11 +170,11 @@ public class AuthConfiguration {
           MessageFormat.format("SELECT {0}Username{1} FROM {0}Users{1} WHERE {0}Username{1} = ?",
               openQuote, closeQuote));
       jdbcUserDetailsManager.setCreateUserSql(MessageFormat.format(
-          "INSERT INTO {0}Users{1} ({0}Username{1}, {0}Password{1}, {0}Enabled{1}) values (?,?,?)",
-          openQuote, closeQuote));
+          "INSERT INTO {0}Users{1} ({0}Username{1}, {0}Password{1}, {0}Enabled{1}) values (?,?,{2})",
+          openQuote, closeQuote, enabledParameter));
       jdbcUserDetailsManager.setUpdateUserSql(MessageFormat.format(
-          "UPDATE {0}Users{1} SET {0}Password{1} = ?, {0}Enabled{1} = ? WHERE {0}Id{1} = (SELECT u.{0}Id{1} FROM (SELECT {0}Id{1} FROM {0}Users{1} WHERE {0}Username{1} = ?) AS u)",
-          openQuote, closeQuote));
+          "UPDATE {0}Users{1} SET {0}Password{1} = ?, {0}Enabled{1} = {2} WHERE {0}Id{1} = (SELECT u.{0}Id{1} FROM (SELECT {0}Id{1} FROM {0}Users{1} WHERE {0}Username{1} = ?) AS u)",
+          openQuote, closeQuote, enabledParameter));
       jdbcUserDetailsManager.setDeleteUserSql(MessageFormat.format(
           "DELETE FROM {0}Users{1} WHERE {0}Id{1} = (SELECT u.{0}Id{1} FROM (SELECT {0}Id{1} FROM {0}Users{1} WHERE {0}Username{1} = ?) AS u)",
           openQuote, closeQuote));

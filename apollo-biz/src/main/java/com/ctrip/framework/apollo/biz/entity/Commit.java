@@ -17,23 +17,28 @@
 package com.ctrip.framework.apollo.biz.entity;
 
 import com.ctrip.framework.apollo.common.entity.BaseEntity;
-
-import org.hibernate.annotations.SQLDelete;
-import org.hibernate.annotations.SQLRestriction;
-
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DialectOverride;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.SQLDelete;
+import org.hibernate.annotations.SQLRestriction;
+import org.hibernate.dialect.PostgreSQLDialect;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "`Commit`")
+@DialectOverride.SQLDelete(dialect = PostgreSQLDialect.class,
+    override = @SQLDelete(sql = "UPDATE \"Commit\" SET \"IsDeleted\" = true, "
+        + "\"DeletedAt\" = ROUND(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) "
+        + "WHERE \"Id\" = ?"))
 @SQLDelete(
     sql = "Update `Commit` set IsDeleted = true, DeletedAt = ROUND(UNIX_TIMESTAMP(NOW(4))*1000) where Id = ?")
 @SQLRestriction("`IsDeleted` = false")
 public class Commit extends BaseEntity {
 
-  @Lob
+  @JdbcTypeCode(SqlTypes.LONGVARCHAR)
   @Column(name = "`ChangeSets`", nullable = false)
   private String changeSets;
 
