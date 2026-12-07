@@ -20,10 +20,15 @@ cd "$(dirname "$0")/../.."
 version=${1:-3.2.0-SNAPSHOT}
 work=$(mktemp -d /tmp/apollo-pg-session.XXXXXX)
 network=$(docker network create "apollo-pg-session-$$")
-containers=()
+pg=
+portal=
 cleanup() {
-  if ((${#containers[@]})); then
-    docker stop -t 1 "${containers[@]}" >/dev/null || true
+  if [[ -n "$portal" ]]; then
+    docker stop -t 1 "$portal" >/dev/null 2>&1 || true
+    docker rm "$portal" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$pg" ]]; then
+    docker stop -t 1 "$pg" >/dev/null 2>&1 || true
   fi
   docker network rm "$network" >/dev/null
 }
@@ -31,7 +36,6 @@ trap cleanup EXIT
 
 pg=$(docker run --rm -d --network "$network" --network-alias database \
   -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17)
-containers+=("$pg")
 for _ in $(seq 1 60); do
   if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -q; then break; fi
   sleep 1
@@ -40,36 +44,42 @@ docker exec "$pg" createdb -U postgres apolloportaldb
 docker exec -i "$pg" psql -U postgres -d apolloportaldb -Xq -1 -v ON_ERROR_STOP=1 \
   < scripts/sql/profiles/postgresql-default/apolloportaldb.sql
 jar="$PWD/apollo-portal/target/apollo-portal-$version.jar"
-ports=()
-for _ in 1 2; do
-  portal=$(docker run -d --rm --network "$network" -v "$jar:/apollo.jar:ro" -p 127.0.0.1::8070 \
+start_portal() {
+  portal=$(docker run -d --network "$network" -v "$jar:/apollo.jar:ro" -p 127.0.0.1::8070 \
     -e SPRING_PROFILES_ACTIVE=github,auth,postgresql \
     -e SPRING_DATASOURCE_URL=jdbc:postgresql://database:5432/apolloportaldb \
     -e SPRING_DATASOURCE_USERNAME=postgres -e SPRING_SESSION_STORE_TYPE=jdbc \
     -e SPRING_SESSION_JDBC_INITIALIZE_SCHEMA=never -e DEV_META=http://127.0.0.1:1 \
     eclipse-temurin:17-jre java -DLOG_APPENDERS=CONSOLE -Xmx380m -jar /apollo.jar)
-  containers+=("$portal")
-  ports+=("$(docker port "$portal" 8070 | cut -d: -f2)")
-done
-for port in "${ports[@]}"; do
-  ready=false
+  port=$(docker port "$portal" 8070 | cut -d: -f2)
   for _ in $(seq 1 120); do
     if curl --connect-timeout 3 --max-time 10 -fsS "http://127.0.0.1:$port/health" 2>/dev/null | grep -q '"UP"'; then
-      ready=true
+      return
+    fi
+    if [[ $(docker inspect --format '{{.State.Running}}' "$portal") != true ]]; then
       break
     fi
     sleep 1
   done
-  if [[ "$ready" != true ]]; then
-    for portal in "${containers[@]:1}"; do docker logs "$portal" 2>&1 | tail -35; done
-    exit 1
-  fi
-done
-cookie="$work/cookies"
-curl --connect-timeout 3 --max-time 10 -fsS -c "$cookie" -d 'username=apollo&password=admin' \
-  "http://127.0.0.1:${ports[0]}/signin" -o /dev/null
-for port in "${ports[@]}"; do
+  docker inspect --format 'Portal status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$portal" >&2
+  docker logs --tail 60 "$portal" >&2
+  return 1
+}
+
+check_session() {
   curl --connect-timeout 3 --max-time 10 -fsS -b "$cookie" "http://127.0.0.1:$port/user" \
     | python -c 'import json,sys; assert json.load(sys.stdin)["userId"] == "apollo"'
-done
-printf 'JDBC session accepted by both Portal instances\n'
+}
+
+# Keep the database and cookie across the handoff between Portal instances.
+start_portal
+cookie="$work/cookies"
+curl --connect-timeout 3 --max-time 10 -fsS -c "$cookie" -d 'username=apollo&password=admin' \
+  "http://127.0.0.1:$port/signin" -o /dev/null
+check_session
+docker stop -t 5 "$portal" >/dev/null
+docker rm "$portal" >/dev/null
+portal=
+start_portal
+check_session
+printf 'JDBC session survived replacement of the Portal instance\n'
