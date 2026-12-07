@@ -97,21 +97,39 @@ curl --connect-timeout 3 --max-time 10 -fsS "$config/configs/$app/default/applic
 
 curl --connect-timeout 3 --max-time 10 -fsS -X PUT -H 'Content-Type: application/json' "$admin$namespace/items/$item" \
   -d '{"key":"color","value":"green","dataChangeLastModifiedBy":"apollo"}'
-for _ in $(seq 1 20); do
-  notification_id=$(docker exec "$pg" psql -U postgres -d apolloconfigdb -XAt \
-    -c 'SELECT COALESCE(MAX("Id"), 0) FROM "ReleaseMessage"')
-  if ((notification_id > 0)); then break; fi
+poll_notifications() {
+  curl --connect-timeout 3 --max-time "$2" -fsS --get "$config/notifications/v2" \
+    --data-urlencode "appId=$app" --data-urlencode 'cluster=default' \
+    --data-urlencode "notifications=[{\"namespaceName\":\"application\",\"notificationId\":$1}]"
+}
+read_notification_id() {
+  python -c 'import json,sys; print(max(x["notificationId"] for x in json.load(sys.stdin) if x["namespaceName"] == "application"))'
+}
+
+# Use the ID visible to clients, which may lag the release-message table.
+notification_id=$(poll_notifications -1 10 | read_notification_id)
+poll_pid=
+for _ in $(seq 1 5); do
+  poll_notifications "$notification_id" 35 > "$work/notification.json" &
+  candidate=$!
+  pids+=("$candidate")
   sleep 1
+  if kill -0 "$candidate" 2>/dev/null; then
+    poll_pid=$candidate
+    break
+  fi
+  wait "$candidate"
+  next_id=$(read_notification_id < "$work/notification.json")
+  if ((next_id <= notification_id)); then
+    printf 'Notification ID did not advance before the second publication\n' >&2
+    exit 1
+  fi
+  notification_id=$next_id
 done
-((notification_id > 0))
-curl --connect-timeout 3 --max-time 35 -fsS --get "$config/notifications/v2" \
-  --data-urlencode "appId=$app" --data-urlencode 'cluster=default' \
-  --data-urlencode "notifications=[{\"namespaceName\":\"application\",\"notificationId\":$notification_id}]" \
-  > "$work/notification.json" &
-poll_pid=$!
-pids+=("$poll_pid")
-sleep 1
-kill -0 "$poll_pid"
+if [[ -z "$poll_pid" ]]; then
+  printf 'Could not establish a pending notification request\n' >&2
+  exit 1
+fi
 release=$(curl --connect-timeout 3 --max-time 10 -fsS -X POST "$admin$namespace/releases?name=smoke2&operator=publisher" \
   | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 check_color() {
@@ -127,8 +145,8 @@ check_color() {
 }
 check_color green
 wait "$poll_pid"
-python -c 'import json,sys; assert any(x["namespaceName"] == "application" and x["notificationId"] > int(sys.argv[1]) for x in json.load(sys.stdin))' \
-  "$notification_id" < "$work/notification.json"
+received_id=$(read_notification_id < "$work/notification.json")
+((received_id > notification_id))
 curl --connect-timeout 3 --max-time 10 -fsS -X PUT "$admin/releases/$release/rollback?operator=apollo"
 check_color blue
 
