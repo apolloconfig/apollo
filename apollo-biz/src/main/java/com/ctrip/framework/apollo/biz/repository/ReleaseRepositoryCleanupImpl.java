@@ -18,6 +18,7 @@ package com.ctrip.framework.apollo.biz.repository;
 
 import jakarta.persistence.EntityManager;
 import java.util.Collection;
+import org.hibernate.dialect.PostgreSQLDialect;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 
 /** Runs physical cleanup using the database dialect's identifier quotes. */
@@ -29,17 +30,44 @@ public class ReleaseRepositoryCleanupImpl implements ReleaseRepositoryCleanup {
   }
 
   @Override
+  public boolean anyRollbackReleaseUnavailable(Collection<Long> ids) {
+    if (!isPostgreSql()) {
+      return false;
+    }
+    return entityManager.createNativeQuery("""
+        SELECT "Id" FROM "Release"
+        WHERE "Id" IN (:ids) AND "IsDeleted" = false AND "IsAbandoned" = false
+        ORDER BY "Id" FOR UPDATE
+        """).setParameter("ids", ids).getResultList().size() != ids.size();
+  }
+
+  private boolean isPostgreSql() {
+    return entityManager.getEntityManagerFactory().unwrap(SessionFactoryImplementor.class)
+        .getJdbcServices().getDialect() instanceof PostgreSQLDialect;
+  }
+
+  @Override
   public int deletePhysicallyIfUnreferencedByIdIn(Collection<Long> ids) {
     String query = "DELETE FROM `Release` WHERE `Id` IN (:ids) "
-      + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
-      + "WHERE h.`ReleaseId` = `Release`.`Id`) "
-      + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
-      + "WHERE h.`PreviousReleaseId` = `Release`.`Id`) "
-      + "AND NOT EXISTS (SELECT 1 FROM `GrayReleaseRule` g "
-      + "WHERE g.`IsDeleted` = false AND g.`BranchStatus` = 1 "
-      + "AND g.`ReleaseId` = `Release`.`Id`)";
-    var dialect = entityManager.getEntityManagerFactory()
-        .unwrap(SessionFactoryImplementor.class).getJdbcServices().getDialect();
+        + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
+        + "WHERE h.`ReleaseId` = `Release`.`Id`) "
+        + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
+        + "WHERE h.`PreviousReleaseId` = `Release`.`Id`) "
+        + "AND NOT EXISTS (SELECT 1 FROM `GrayReleaseRule` g "
+        + "WHERE g.`IsDeleted` = false AND g.`BranchStatus` = 1 "
+        + "AND g.`ReleaseId` = `Release`.`Id`)";
+    if (isPostgreSql()) {
+      // Lock candidates before evaluating the reference guards in a fresh statement snapshot.
+      ids = entityManager.createNativeQuery("""
+          SELECT "Id" FROM "Release" WHERE "Id" IN (:ids)
+          ORDER BY "Id" FOR UPDATE
+          """, Long.class).setParameter("ids", ids).getResultList();
+      if (ids.isEmpty()) {
+        return 0;
+      }
+    }
+    var dialect = entityManager.getEntityManagerFactory().unwrap(SessionFactoryImplementor.class)
+        .getJdbcServices().getDialect();
     if (dialect.openQuote() != '`') {
       query = query.replace('`', dialect.openQuote());
     }

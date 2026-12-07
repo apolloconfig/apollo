@@ -31,8 +31,8 @@ public class ReleaseHistoryRepositoryCleanupImpl implements ReleaseHistoryReposi
   @Override
   public int deletePhysicallyByIdIn(Collection<Long> ids) {
     String query = "DELETE FROM `ReleaseHistory` WHERE `Id` IN (:ids)";
-    var dialect = entityManager.getEntityManagerFactory()
-        .unwrap(SessionFactoryImplementor.class).getJdbcServices().getDialect();
+    var dialect = entityManager.getEntityManagerFactory().unwrap(SessionFactoryImplementor.class)
+        .getJdbcServices().getDialect();
     if (dialect.openQuote() != '`') {
       query = query.replace('`', dialect.openQuote());
     }

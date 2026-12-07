@@ -79,6 +79,7 @@ jobs:
         source "$RUNNER_TEMP/apollo-migration/bin/activate"
         python -m pip install PyMySQL 'psycopg[binary]'
         scripts/sql/migration/mysql-to-postgresql/verify.sh
+        scripts/sql/migration/mysql-to-postgresql/verify.sh 1
     - name: Save Maven caches
       uses: ./.github/actions/save-maven-cache
       with:

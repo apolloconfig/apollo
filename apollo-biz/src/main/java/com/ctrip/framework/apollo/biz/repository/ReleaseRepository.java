@@ -29,8 +29,7 @@ import org.springframework.data.repository.query.Param;
 /**
  * @author Jason Song(song_s@ctrip.com)
  */
-public interface ReleaseRepository extends JpaRepository<Release, Long>,
-    ReleaseRepositoryCleanup {
+public interface ReleaseRepository extends JpaRepository<Release, Long>, ReleaseRepositoryCleanup {
 
   Release findFirstByAppIdAndClusterNameAndNamespaceNameAndIsAbandonedFalseOrderByIdDesc(
       @Param("appId") String appId, @Param("clusterName") String clusterName,
