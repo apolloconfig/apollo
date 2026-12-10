@@ -39,6 +39,7 @@ import org.springframework.util.CollectionUtils;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -334,7 +335,7 @@ public class ConfigsExportService {
     final ZipEntry zipEntry = new ZipEntry(filePath);
     try {
       zipOutputStream.putNextEntry(zipEntry);
-      zipOutputStream.write(content.getBytes());
+      zipOutputStream.write(content.getBytes(StandardCharsets.UTF_8));
       zipOutputStream.closeEntry();
     } catch (IOException e) {
       String errorMsg = "write content to zip error. file = " + filePath + ", content = " + content;

@@ -33,6 +33,7 @@ import com.ctrip.framework.apollo.portal.service.ConfigsExportService;
 import com.ctrip.framework.apollo.portal.service.NamespaceService;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import jakarta.servlet.ServletOutputStream;
@@ -76,6 +77,22 @@ public class ConfigsExportControllerTest {
     assertEquals("attachment;filename=application.properties",
         response.getHeader(HttpHeaders.CONTENT_DISPOSITION));
     assertTrue(new String(response.getContentAsByteArray()).contains("\"key\":\"timeout\""));
+  }
+
+  @Test
+  public void shouldExportNamespaceAsUtf8() throws Exception {
+    NamespaceBO namespace = new NamespaceBO();
+    namespace.setFormat("properties");
+    namespace.setItems(Collections.singletonList(itemBO("greeting", "你好")));
+
+    when(namespaceService.loadNamespaceBO("SampleApp", Env.DEV, "default", "application", true,
+        false)).thenReturn(namespace);
+
+    MockHttpServletResponse response = new MockHttpServletResponse();
+
+    configsExportController.exportItems("SampleApp", "DEV", "default", "application", response);
+
+    assertTrue(response.getContentAsString(StandardCharsets.UTF_8).contains("你好"));
   }
 
   @Test
