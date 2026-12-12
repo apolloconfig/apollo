@@ -28,9 +28,15 @@ public class InputValidator {
       "Only digits, alphabets and symbol - _ . (except single .) are allowed";
   public static final String INVALID_NAMESPACE_NAMESPACE_MESSAGE =
       "not allowed to end with .json, .yml, .yaml, .xml, .properties";
-  public static final String CLUSTER_NAMESPACE_VALIDATOR = "[0-9a-zA-Z_-]+[0-9a-zA-Z_.-]*";
+  // The first character class is a subset of the second, so a leading "+" on it
+  // adds no accepted strings but makes non-matching input backtrack
+  // quadratically (e.g. a long run of letters followed by an illegal
+  // character). Matching a single leading character accepts exactly the same
+  // names in linear time. This validator runs on unauthenticated input, so
+  // the linear form matters.
+  public static final String CLUSTER_NAMESPACE_VALIDATOR = "[0-9a-zA-Z_-][0-9a-zA-Z_.-]*";
   private static final String APP_NAMESPACE_VALIDATOR =
-      "[a-zA-Z0-9_-]+[a-zA-Z0-9._-]*(?<!\\.(json|yml|yaml|xml|properties))$";
+      "[a-zA-Z0-9_-][a-zA-Z0-9._-]*(?<!\\.(json|yml|yaml|xml|properties))$";
   private static final Pattern CLUSTER_NAMESPACE_PATTERN =
       Pattern.compile(CLUSTER_NAMESPACE_VALIDATOR);
   private static final Pattern APP_NAMESPACE_PATTERN = Pattern.compile(APP_NAMESPACE_VALIDATOR);
