@@ -30,11 +30,15 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.SliceImpl;
 
 import java.util.Arrays;
 import java.util.List;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.when;
 
@@ -76,16 +80,44 @@ public class NamespaceServiceTest extends AbstractUnitTest {
 
     Pageable page = PageRequest.of(0, 10);
 
-    when(namespaceRepository.findByNamespaceName(testPublicAppNamespace, page))
-        .thenReturn(Arrays.asList(firstParentNamespace, secondParentNamespace));
+    when(namespaceRepository.findByNamespaceName(testPublicAppNamespace, page)).thenReturn(
+        new SliceImpl<>(Arrays.asList(firstParentNamespace, secondParentNamespace), page, false));
 
     doReturn(false).when(namespaceService).isChildNamespace(firstParentNamespace);
     doReturn(false).when(namespaceService).isChildNamespace(secondParentNamespace);
 
-    List<Namespace> namespaces =
+    PublicNamespacePage<Namespace> namespaces =
         namespaceService.findPublicAppNamespaceAllNamespaces(testPublicAppNamespace, page);
 
-    assertEquals(2, namespaces.size());
+    assertEquals(2, namespaces.namespaces().size());
+    assertFalse(namespaces.hasNextSourcePage());
+  }
+
+  @Test
+  public void testFindPublicAppNamespaceUsesUnfilteredContinuation() {
+    when(appNamespaceService.findPublicNamespaceByName(testPublicAppNamespace))
+        .thenReturn(MockBeanFactory.mockAppNamespace(null, testPublicAppNamespace, true));
+    Namespace parent = MockBeanFactory.mockNamespace("app", ConfigConsts.CLUSTER_NAME_DEFAULT,
+        testPublicAppNamespace);
+    Namespace child = MockBeanFactory.mockNamespace("app", "gray", testPublicAppNamespace);
+    doReturn(false).when(namespaceService).isChildNamespace(parent);
+    doReturn(true).when(namespaceService).isChildNamespace(child);
+    Pageable firstPage = PageRequest.of(0, 2);
+    Pageable secondPage = PageRequest.of(1, 2);
+    when(namespaceRepository.findByNamespaceName(testPublicAppNamespace, firstPage))
+        .thenReturn(new SliceImpl<>(List.of(parent, child), firstPage, true));
+    when(namespaceRepository.findByNamespaceName(testPublicAppNamespace, secondPage))
+        .thenReturn(new SliceImpl<>(List.of(child, child), secondPage, true));
+
+    PublicNamespacePage<Namespace> shortPage =
+        namespaceService.findPublicAppNamespaceAllNamespaces(testPublicAppNamespace, firstPage);
+    PublicNamespacePage<Namespace> emptyPage =
+        namespaceService.findPublicAppNamespaceAllNamespaces(testPublicAppNamespace, secondPage);
+
+    assertEquals(List.of(parent), shortPage.namespaces());
+    assertTrue(shortPage.hasNextSourcePage());
+    assertTrue(emptyPage.namespaces().isEmpty());
+    assertTrue(emptyPage.hasNextSourcePage());
   }
 
 }

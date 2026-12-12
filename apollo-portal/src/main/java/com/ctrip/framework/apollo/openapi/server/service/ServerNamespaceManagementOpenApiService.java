@@ -20,6 +20,7 @@ import static com.ctrip.framework.apollo.common.utils.RequestPrecondition.checkM
 
 import com.ctrip.framework.apollo.common.dto.AppNamespaceDTO;
 import com.ctrip.framework.apollo.common.dto.NamespaceDTO;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.utils.BeanUtils;
@@ -279,6 +280,15 @@ public class ServerNamespaceManagementOpenApiService implements NamespaceOpenApi
       String publicNamespaceName, int page, int size) {
     return OpenApiModelConverters.fromNamespaceDTOs(namespaceService
         .getPublicAppNamespaceAllNamespaces(Env.valueOf(env), publicNamespaceName, page, size));
+  }
+
+  @Override
+  public PublicNamespacePage<OpenNamespaceDTO> getPublicAppNamespacePage(String env,
+      String publicNamespaceName, int page, int size) {
+    PublicNamespacePage<NamespaceDTO> source = namespaceService
+        .getPublicAppNamespacePage(Env.valueOf(env), publicNamespaceName, page, size);
+    return new PublicNamespacePage<>(OpenApiModelConverters.fromNamespaceDTOs(source.namespaces()),
+        source.hasNextSourcePage());
   }
 
   private OpenNamespaceDTO toOpenNamespace(NamespaceBO namespaceBO, boolean extendInfo) {

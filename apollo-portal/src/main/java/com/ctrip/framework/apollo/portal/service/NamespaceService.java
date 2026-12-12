@@ -21,6 +21,7 @@ import com.ctrip.framework.apollo.common.dto.ClusterDTO;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
 import com.ctrip.framework.apollo.common.dto.NamespaceDTO;
 import com.ctrip.framework.apollo.common.dto.PageDTO;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
@@ -244,6 +245,11 @@ public class NamespaceService {
   public List<NamespaceDTO> getPublicAppNamespaceAllNamespaces(Env env, String publicNamespaceName,
       int page, int size) {
     return namespaceAPI.getPublicAppNamespaceAllNamespaces(env, publicNamespaceName, page, size);
+  }
+
+  public PublicNamespacePage<NamespaceDTO> getPublicAppNamespacePage(Env env,
+      String publicNamespaceName, int page, int size) {
+    return namespaceAPI.getPublicAppNamespacePage(env, publicNamespaceName, page, size);
   }
 
   public NamespaceBO loadNamespaceBO(String appId, Env env, String clusterName,

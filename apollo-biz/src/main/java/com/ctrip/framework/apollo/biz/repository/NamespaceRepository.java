@@ -19,6 +19,7 @@ package com.ctrip.framework.apollo.biz.repository;
 import com.ctrip.framework.apollo.biz.entity.Namespace;
 
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -41,7 +42,7 @@ public interface NamespaceRepository extends JpaRepository<Namespace, Long> {
 
   List<Namespace> findByAppIdAndNamespaceNameOrderByIdAsc(String appId, String namespaceName);
 
-  List<Namespace> findByNamespaceName(String namespaceName, Pageable page);
+  Slice<Namespace> findByNamespaceName(String namespaceName, Pageable page);
 
   List<Namespace> findByIdIn(Set<Long> namespaceIds);
 

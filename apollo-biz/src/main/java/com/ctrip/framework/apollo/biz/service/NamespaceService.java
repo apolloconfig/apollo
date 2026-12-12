@@ -28,6 +28,7 @@ import com.ctrip.framework.apollo.biz.repository.NamespaceRepository;
 import com.ctrip.framework.apollo.biz.utils.ReleaseMessageKeyGenerator;
 import com.ctrip.framework.apollo.common.constants.GsonType;
 import com.ctrip.framework.apollo.common.constants.NamespaceBranchStatus;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
@@ -39,6 +40,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
@@ -172,7 +174,8 @@ public class NamespaceService {
     return namespace;
   }
 
-  public List<Namespace> findPublicAppNamespaceAllNamespaces(String namespaceName, Pageable page) {
+  public PublicNamespacePage<Namespace> findPublicAppNamespaceAllNamespaces(String namespaceName,
+      Pageable page) {
     AppNamespace publicAppNamespace = appNamespaceService.findPublicNamespaceByName(namespaceName);
 
     if (publicAppNamespace == null) {
@@ -180,9 +183,8 @@ public class NamespaceService {
           String.format("Public appNamespace not exists. NamespaceName = %s", namespaceName));
     }
 
-    List<Namespace> namespaces = namespaceRepository.findByNamespaceName(namespaceName, page);
-
-    return filterChildNamespace(namespaces);
+    Slice<Namespace> source = namespaceRepository.findByNamespaceName(namespaceName, page);
+    return new PublicNamespacePage<>(filterChildNamespace(source.getContent()), source.hasNext());
   }
 
   private List<Namespace> filterChildNamespace(List<Namespace> namespaces) {
