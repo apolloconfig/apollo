@@ -43,10 +43,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpStatusCodeException;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.zip.ZipInputStream;
 
@@ -102,6 +106,28 @@ public class ConfigsExportServiceTest extends AbstractUnitTest {
   @Test
   public void testAppConfigExportImportWithFillItemDetail() throws FileNotFoundException {
     testAppConfigExportImportScenario();
+  }
+
+  @Test
+  public void testAppConfigExportWritesUtf8() throws IOException {
+    App app = genApp("app1", "app1", "org1", "org2");
+    ClusterDTO cluster = genCluster("c1", "app1");
+    NamespaceBO namespace =
+        genNamespace(app, cluster, Lists.newArrayList(genItem("greeting", "你好")), "namespace1");
+
+    when(appService.load("app1")).thenReturn(app);
+    when(clusterService.loadCluster("app1", Env.DEV, "c1")).thenReturn(cluster);
+    when(namespaceService.findNamespaceBOs("app1", Env.DEV, "c1", true, false))
+        .thenReturn(Lists.newArrayList(namespace));
+
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    configsExportService.exportAppConfigByEnvAndCluster("app1", Env.DEV, "c1", out);
+
+    try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
+      Assert.assertNotNull(zip.getNextEntry());
+      String content = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+      Assert.assertTrue(content, content.contains("你好"));
+    }
   }
 
   private void testExportImportScenario(boolean fillItemDetail) throws FileNotFoundException {
