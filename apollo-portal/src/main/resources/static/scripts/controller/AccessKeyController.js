@@ -90,6 +90,7 @@ function AccessKeyController($scope, $location, $translate, toastr,
     }
 
     function initAdmins() {
+        $scope.admins = [];
         PermissionService.get_app_role_users($scope.pageContext.appId)
         .then(function (result) {
             $scope.appRoleUsers = result;
@@ -97,6 +98,15 @@ function AccessKeyController($scope, $location, $translate, toastr,
             $scope.appRoleUsers.masterUsers.forEach(function (user) {
                 $scope.admins.push(_.escape(user.userId));
             });
+        }, function (result) {
+            $scope.appRoleUsers = { masterUsers: [] };
+            $scope.admins = [];
+            if (!result || result.status !== 403) {
+                toastr.error(AppUtil.errorMsg(result),
+                    $translate.instant('App.AccessKey.GetRoleUsersError'));
+            }
+            // On 403 (non-members cannot read role users) the template falls back
+            // to a generic permission-denied message without administrator names.
         });
     }
 

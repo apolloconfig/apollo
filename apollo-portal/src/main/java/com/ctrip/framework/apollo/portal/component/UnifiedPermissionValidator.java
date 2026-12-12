@@ -92,6 +92,69 @@ public class UnifiedPermissionValidator implements PermissionValidator {
     return getDelegate().hasAssignRolePermission(appId);
   }
 
+  /**
+   * Whether the current identity may read the app's role users. Assign-role permission always
+   * allows it; a Portal session user who is a member of the app may also read them. Consumer and
+   * user-token identities keep the assign-role requirement. Unknown or anonymous identities are
+   * denied instead of failing with an {@link IllegalStateException} from the delegate lookup.
+   */
+  public boolean hasRoleUserReadPermission(String appId) {
+    String authType = UserIdentityContextHolder.getAuthType();
+    if (!UserIdentityConstants.USER.equals(authType)
+        && !UserIdentityConstants.USER_TOKEN.equals(authType)
+        && !UserIdentityConstants.CONSUMER.equals(authType)) {
+      return false;
+    }
+    if (hasAssignRolePermission(appId)) {
+      return true;
+    }
+    return UserIdentityConstants.USER.equals(authType)
+        && userPermissionValidator.isAppMember(appId);
+  }
+
+  /**
+   * Namespace/cluster scoped variant of {@link #hasRoleUserReadPermission(String)}. User access
+   * tokens are checked against their env/cluster/namespace scope; a Portal session user may read
+   * the role users of a namespace or cluster they can operate. Consumer identities keep the
+   * app-level assign-role requirement. Unknown or anonymous identities are denied instead of
+   * failing with an {@link IllegalStateException} from the delegate lookup. When no cluster is
+   * given, only namespace permissions in the env are consulted, so a cluster-only permission
+   * cannot grant access to arbitrary namespaces; the cluster fallback requires both an env and
+   * a cluster, otherwise it denies instead of throwing a 400 for a missing env.
+   */
+  public boolean hasRoleUserReadPermission(String appId, String env, String clusterName,
+      String namespaceName) {
+    String authType = UserIdentityContextHolder.getAuthType();
+    if (UserIdentityConstants.USER_TOKEN.equals(authType)) {
+      return userTokenPermissionValidator.hasAssignRolePermission(appId, env, clusterName,
+          namespaceName);
+    }
+    if (!UserIdentityConstants.USER.equals(authType)
+        && !UserIdentityConstants.CONSUMER.equals(authType)) {
+      return false;
+    }
+    if (hasAssignRolePermission(appId)) {
+      return true;
+    }
+    if (!UserIdentityConstants.USER.equals(authType)) {
+      return false;
+    }
+    if (namespaceName != null && env != null) {
+      if (clusterName != null) {
+        return userPermissionValidator.hasOperateNamespacePermission(appId, env, clusterName,
+            namespaceName);
+      }
+      return userPermissionValidator.hasOperateNamespacePermissionInEnv(appId, env, namespaceName);
+    }
+    if (namespaceName != null) {
+      return userPermissionValidator.hasOperateNamespacePermissionInAnyEnv(appId, namespaceName);
+    }
+    if (env == null || clusterName == null) {
+      return false;
+    }
+    return userPermissionValidator.hasOperateNamespacesInClusterPermission(appId, env, clusterName);
+  }
+
   @Override
   public boolean hasCreateNamespacePermission(String appId) {
     return getDelegate().hasCreateNamespacePermission(appId);

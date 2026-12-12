@@ -17,21 +17,27 @@
 package com.ctrip.framework.apollo.portal.component;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
 
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
+import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.portal.component.config.PortalConfig;
 import com.ctrip.framework.apollo.portal.constant.PermissionType;
 import com.ctrip.framework.apollo.portal.entity.bo.UserInfo;
 import com.ctrip.framework.apollo.portal.entity.po.Permission;
+import com.ctrip.framework.apollo.portal.entity.po.Role;
+import com.ctrip.framework.apollo.portal.environment.Env;
+import com.ctrip.framework.apollo.portal.util.RoleUtils;
 import com.ctrip.framework.apollo.portal.service.AppNamespaceService;
 import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.service.SystemRoleManagerService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
 import com.google.common.collect.Lists;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -272,6 +278,143 @@ class UserPermissionValidatorTest {
 
     // Test with "local" alias - should normalize to "LOCAL" and hide config
     assertThat(validator.shouldHideConfigToCurrentUser(APP_ID, "local", CLUSTER, NAMESPACE)).isTrue();
+  }
+
+  private Role role(String roleName) {
+    Role role = new Role();
+    role.setRoleName(roleName);
+    return role;
+  }
+
+  @Test
+  void isAppMember_userWithRoleInApp() {
+    when(rolePermissionService.findUserRoles(USER_ID)).thenReturn(Arrays.asList(
+        role(RoleUtils.buildModifyNamespaceRoleName("other-app", NAMESPACE)),
+        role(RoleUtils.buildModifyNamespaceRoleName(APP_ID, NAMESPACE))));
+
+    assertThat(validator.isAppMember(APP_ID)).isTrue();
+  }
+
+  @Test
+  void isAppMember_userWithOnlyOtherAppRoles() {
+    when(rolePermissionService.findUserRoles(USER_ID)).thenReturn(Collections
+        .singletonList(role(RoleUtils.buildModifyNamespaceRoleName("other-app", NAMESPACE))));
+
+    assertThat(validator.isAppMember(APP_ID)).isFalse();
+  }
+
+  @Test
+  void isAppMember_systemRoleDoesNotCountAsMembership() {
+    when(rolePermissionService.findUserRoles(USER_ID)).thenReturn(Collections
+        .singletonList(role(SystemRoleManagerService.CREATE_APPLICATION_ROLE_NAME)));
+
+    assertThat(validator.isAppMember(APP_ID)).isFalse();
+  }
+
+  @Test
+  void isAppMember_noRolesOrNullAppId() {
+    when(rolePermissionService.findUserRoles(USER_ID)).thenReturn(null);
+
+    assertThat(validator.isAppMember(APP_ID)).isFalse();
+    assertThat(validator.isAppMember(null)).isFalse();
+  }
+
+  @Test
+  void hasOperateNamespacePermissionInAnyEnv_envRoleHit() {
+    when(portalConfig.portalSupportedEnvs()).thenReturn(Arrays.asList(Env.DEV, Env.PRO));
+    List<Permission> expectedPermissions = Arrays.asList(
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")),
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "PRO")),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "PRO")));
+    when(rolePermissionService.hasAnyPermission(USER_ID, expectedPermissions)).thenReturn(true);
+
+    assertThat(validator.hasOperateNamespacePermissionInAnyEnv(APP_ID, NAMESPACE)).isTrue();
+  }
+
+  @Test
+  void hasOperateNamespacePermissionInEnv_envRoleHit() {
+    List<Permission> expectedPermissions = Arrays.asList(
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")));
+    when(rolePermissionService.hasAnyPermission(USER_ID, expectedPermissions)).thenReturn(true);
+
+    assertThat(validator.hasOperateNamespacePermissionInEnv(APP_ID, ENV, NAMESPACE)).isTrue();
+  }
+
+  @Test
+  void hasOperateNamespacePermissionInEnv_noPermission() {
+    List<Permission> expectedPermissions = Arrays.asList(
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")));
+    when(rolePermissionService.hasAnyPermission(USER_ID, expectedPermissions)).thenReturn(false);
+
+    assertThat(validator.hasOperateNamespacePermissionInEnv(APP_ID, ENV, NAMESPACE)).isFalse();
+  }
+
+  @Test
+  void hasOperateNamespacePermissionInEnv_envAliasNormalized() {
+    List<Permission> expectedPermissions = Arrays.asList(
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE)),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(APP_ID, NAMESPACE, "DEV")));
+    when(rolePermissionService.hasAnyPermission(USER_ID, expectedPermissions)).thenReturn(true);
+
+    assertThat(validator.hasOperateNamespacePermissionInEnv(APP_ID, "dev", NAMESPACE)).isTrue();
+  }
+
+  @Test
+  void hasOperateNamespacePermissionInEnv_invalidEnvThrows() {
+    assertThatThrownBy(
+        () -> validator.hasOperateNamespacePermissionInEnv(APP_ID, "NOT_AN_ENV", NAMESPACE))
+        .isInstanceOf(BadRequestException.class);
+  }
+
+  @Test
+  void hasOperateNamespacesInClusterPermission_clusterRoleHit() {
+    String clusterTargetId = RoleUtils.buildClusterTargetId(APP_ID, ENV, CLUSTER);
+    List<Permission> expectedPermissions =
+        Arrays.asList(new Permission(PermissionType.MODIFY_NAMESPACES_IN_CLUSTER, clusterTargetId),
+            new Permission(PermissionType.RELEASE_NAMESPACES_IN_CLUSTER, clusterTargetId));
+    when(rolePermissionService.hasAnyPermission(USER_ID, expectedPermissions)).thenReturn(true);
+
+    assertThat(validator.hasOperateNamespacesInClusterPermission(APP_ID, ENV, CLUSTER)).isTrue();
+  }
+
+  @Test
+  void hasOperateNamespacesInClusterPermission_noPermission() {
+    String clusterTargetId = RoleUtils.buildClusterTargetId(APP_ID, ENV, CLUSTER);
+    List<Permission> expectedPermissions =
+        Arrays.asList(new Permission(PermissionType.MODIFY_NAMESPACES_IN_CLUSTER, clusterTargetId),
+            new Permission(PermissionType.RELEASE_NAMESPACES_IN_CLUSTER, clusterTargetId));
+    when(rolePermissionService.hasAnyPermission(USER_ID, expectedPermissions)).thenReturn(false);
+
+    assertThat(validator.hasOperateNamespacesInClusterPermission(APP_ID, ENV, CLUSTER)).isFalse();
   }
 
 }

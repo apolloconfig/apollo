@@ -35,42 +35,51 @@ role_module.controller('NamespaceRoleController',
             $scope.modifyRoleSelectedEnv = "";
             $scope.releaseRoleSelectedEnv = "";
 
-            PermissionService.init_app_namespace_permission($scope.pageContext.appId, $scope.pageContext.namespaceName)
-                .then(function (result) {
-
-                }, function (result) {
-                    toastr.warning(AppUtil.errorMsg(result), $translate.instant('Namespace.Role.InitNamespacePermissionError'));
-                });
-
+            // Permission initialization and role-user queries require assign-role
+            // permission; check it first so users without it (who only see the
+            // no-permission panel) do not trigger authorization errors.
             PermissionService.has_assign_user_permission($scope.pageContext.appId)
                 .then(function (result) {
                     $scope.hasAssignUserPermission = result.hasPermission;
-                }, function (reslt) {
-
-                });
-
-            EnvService.find_all_envs()
-                .then(function (result) {
-                    $scope.envs = result;
-                    $scope.envRolesAssignedUsers = {};
-                    for (var iLoop = 0; iLoop < result.length; iLoop++) {
-                        var env = result[iLoop];
-                        PermissionService.get_namespace_env_role_users($scope.pageContext.appId, env, $scope.pageContext.namespaceName)
-                            .then(function (result) {
-                                $scope.envRolesAssignedUsers[result.env] = result;
-                            }, function (result) {
-                                toastr.error(AppUtil.errorMsg(result), $translate.instant('Namespace.Role.GetEnvGrantUserError', { env }));
-                            });
+                    if (!result.hasPermission) {
+                        return;
                     }
+                    initRoleUsers();
+                }, function (result) {
+
                 });
 
-            PermissionService.get_namespace_role_users($scope.pageContext.appId,
-                $scope.pageContext.namespaceName)
-                .then(function (result) {
-                    $scope.rolesAssignedUsers = result;
-                }, function (result) {
-                    toastr.error(AppUtil.errorMsg(result), $translate.instant('Namespace.Role.GetGrantUserError'));
-                });
+            function initRoleUsers() {
+                PermissionService.init_app_namespace_permission($scope.pageContext.appId, $scope.pageContext.namespaceName)
+                    .then(function (result) {
+
+                    }, function (result) {
+                        toastr.warning(AppUtil.errorMsg(result), $translate.instant('Namespace.Role.InitNamespacePermissionError'));
+                    });
+
+                EnvService.find_all_envs()
+                    .then(function (result) {
+                        $scope.envs = result;
+                        $scope.envRolesAssignedUsers = {};
+                        for (var iLoop = 0; iLoop < result.length; iLoop++) {
+                            var env = result[iLoop];
+                            PermissionService.get_namespace_env_role_users($scope.pageContext.appId, env, $scope.pageContext.namespaceName)
+                                .then(function (result) {
+                                    $scope.envRolesAssignedUsers[result.env] = result;
+                                }, function (result) {
+                                    toastr.error(AppUtil.errorMsg(result), $translate.instant('Namespace.Role.GetEnvGrantUserError', { env }));
+                                });
+                        }
+                    });
+
+                PermissionService.get_namespace_role_users($scope.pageContext.appId,
+                    $scope.pageContext.namespaceName)
+                    .then(function (result) {
+                        $scope.rolesAssignedUsers = result;
+                    }, function (result) {
+                        toastr.error(AppUtil.errorMsg(result), $translate.instant('Namespace.Role.GetGrantUserError'));
+                    });
+            }
 
             $scope.assignRoleToUser = function (roleType) {
                 if ("ReleaseNamespace" === roleType) {

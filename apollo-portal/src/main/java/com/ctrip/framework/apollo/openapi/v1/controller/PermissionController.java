@@ -130,14 +130,14 @@ public class PermissionController implements PermissionManagementApi {
 
   @Override
   public ResponseEntity<OpenAppRoleUserDTO> getAppRoles(String appId) {
-    requireAppRoleReadPermission(appId);
+    requireRoleUserReadPermission(appId);
     return ResponseEntity.ok(permissionOpenApiService.getAppRoles(appId));
   }
 
   @Override
   public ResponseEntity<OpenClusterNamespaceRoleUserDTO> getClusterNamespaceRoles(String appId,
       String env, String clusterName) {
-    requireAppRoleReadPermission(appId, env, clusterName, null);
+    requireRoleUserReadPermission(appId, env, clusterName, null);
     return ResponseEntity
         .ok(permissionOpenApiService.getClusterNamespaceRoles(appId, env, clusterName));
   }
@@ -151,7 +151,7 @@ public class PermissionController implements PermissionManagementApi {
   @Override
   public ResponseEntity<OpenEnvNamespaceRoleUserDTO> getNamespaceEnvRoleUsers(String appId,
       String env, String namespaceName) {
-    requireAppRoleReadPermission(appId, env, null, namespaceName);
+    requireRoleUserReadPermission(appId, env, null, namespaceName);
     return ResponseEntity
         .ok(permissionOpenApiService.getNamespaceEnvRoleUsers(appId, env, namespaceName));
   }
@@ -159,7 +159,7 @@ public class PermissionController implements PermissionManagementApi {
   @Override
   public ResponseEntity<OpenNamespaceRoleUserDTO> getNamespaceRoles(String appId,
       String namespaceName) {
-    requireAppRoleReadPermission(appId, null, null, namespaceName);
+    requireRoleUserReadPermission(appId, null, null, namespaceName);
     return ResponseEntity.ok(permissionOpenApiService.getNamespaceRoles(appId, namespaceName));
   }
 
@@ -211,7 +211,7 @@ public class PermissionController implements PermissionManagementApi {
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.initAppPermission")
   public ResponseEntity<Void> initAppPermission(String appId, String namespaceName,
       String operator) {
-    requirePortalUserOrAssignRolePermission(appId, null, null, namespaceName);
+    requireAssignRolePermission(appId, null, null, namespaceName);
     permissionOpenApiService.initAppPermission(appId, namespaceName,
         operatorResolver.resolve(operator));
     return ResponseEntity.ok().build();
@@ -221,7 +221,7 @@ public class PermissionController implements PermissionManagementApi {
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.initClusterNamespacePermission")
   public ResponseEntity<Void> initClusterNamespacePermission(String appId, String env,
       String clusterName, String operator) {
-    requirePortalUserOrAssignRolePermission(appId, env, clusterName, null);
+    requireAssignRolePermission(appId, env, clusterName, null);
     permissionOpenApiService.initClusterNamespacePermission(appId, env, clusterName,
         operatorResolver.resolve(operator));
     return ResponseEntity.ok().build();
@@ -290,34 +290,48 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   /**
-   * The permission-init operations are idempotent bootstrap hooks used by Portal UI, and the
-   * legacy WebAPI routes did not require assign-role permission from session users. Keep that
-   * behavior for Portal USER requests so role records can be initialized during app or namespace
-   * setup before normal role assignment.
-   *
-   * <p>OpenAPI CONSUMER token requests still use the public role-management surface, so they must
-   * prove app-scoped ASSIGN_ROLE permission and then provide a valid explicit operator through
-   * {@link OpenApiOperatorResolver}.
+   * Permission-init creates role records for an app, so it requires the same assign-role
+   * permission as the assign/remove role endpoints, for every identity type; user access tokens
+   * are additionally checked against their env/cluster/namespace scope. Role-user reads disclose
+   * role holders: assign-role permission always allows them, and a Portal session user who is a
+   * member of the app (or can operate the namespace/cluster) may also read them, while consumer
+   * and user-token identities keep the assign-role requirement (scoped for tokens). Unknown or
+   * anonymous identities are denied with a 403, never escalated to a 500 via the delegate lookup
+   * in {@code hasAssignRolePermission}. The has* permission probes intentionally keep their
+   * pre-existing authorization model (only user access tokens are restricted, to scoped
+   * assign-role permission for app probes and super admin for system probes); tightening them is
+   * tracked separately from this fix.
    */
-  private void requirePortalUserOrAssignRolePermission(String appId) {
-    requirePortalUserOrAssignRolePermission(appId, null, null, null);
-  }
-
-  private void requirePortalUserOrAssignRolePermission(String appId, String env, String clusterName,
+  private void requireAssignRolePermission(String appId, String env, String clusterName,
       String namespaceName) {
     String authType = UserIdentityContextHolder.getAuthType();
-    if (UserIdentityConstants.USER.equals(authType)) {
-      return;
+    boolean allowed;
+    if (UserIdentityConstants.USER_TOKEN.equals(authType)) {
+      allowed = unifiedPermissionValidator.hasAssignRolePermission(appId, env, clusterName,
+          namespaceName);
+    } else if (UserIdentityConstants.USER.equals(authType)
+        || UserIdentityConstants.CONSUMER.equals(authType)) {
+      allowed = unifiedPermissionValidator.hasAssignRolePermission(appId);
+    } else {
+      allowed = false;
     }
-    if (UserIdentityConstants.CONSUMER.equals(authType)
-        && unifiedPermissionValidator.hasAssignRolePermission(appId)) {
-      return;
+    if (!allowed) {
+      throw new AccessDeniedException("Assign role permission is required");
     }
-    if (UserIdentityConstants.USER_TOKEN.equals(authType) && unifiedPermissionValidator
-        .hasAssignRolePermission(appId, env, clusterName, namespaceName)) {
-      return;
+  }
+
+  private void requireRoleUserReadPermission(String appId) {
+    if (!unifiedPermissionValidator.hasRoleUserReadPermission(appId)) {
+      throw new AccessDeniedException("Assign role or app member permission is required");
     }
-    throw new AccessDeniedException("Assign role permission is required");
+  }
+
+  private void requireRoleUserReadPermission(String appId, String env, String clusterName,
+      String namespaceName) {
+    if (!unifiedPermissionValidator.hasRoleUserReadPermission(appId, env, clusterName,
+        namespaceName)) {
+      throw new AccessDeniedException("Assign role or app member permission is required");
+    }
   }
 
   private void requireAppRoleReadPermission(String appId) {

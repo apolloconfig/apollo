@@ -60,6 +60,19 @@ public abstract class AbstractPermissionValidator implements PermissionValidator
     return hasPermissions(requiredPermissions);
   }
 
+  /**
+   * Whether the current identity can operate (modify or release) namespaces in the cluster.
+   */
+  public boolean hasOperateNamespacesInClusterPermission(String appId, String env,
+      String clusterName) {
+    String normalizedEnv = normalizeEnv(env);
+    String targetId = RoleUtils.buildClusterTargetId(appId, normalizedEnv, clusterName);
+    List<Permission> requiredPermissions =
+        Arrays.asList(new Permission(PermissionType.MODIFY_NAMESPACES_IN_CLUSTER, targetId),
+            new Permission(PermissionType.RELEASE_NAMESPACES_IN_CLUSTER, targetId));
+    return hasPermissions(requiredPermissions);
+  }
+
   @Override
   public boolean hasAssignRolePermission(String appId) {
     List<Permission> requiredPermissions =

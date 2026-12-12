@@ -19,7 +19,10 @@ package com.ctrip.framework.apollo.portal.component;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
@@ -415,4 +418,198 @@ public class UnifiedPermissionValidatorTest {
     return new UnifiedPermissionValidator(userPermissionValidator, realUserTokenValidator,
         consumerPermissionValidator);
   }
+
+  @Test
+  public void hasRoleUserReadPermission_UserMemberWithoutAssign_AllowedAtAppLevel() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.isAppMember(appId)).thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserNonMemberWithoutAssign_DeniedAtAppLevel() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.isAppMember(appId)).thenReturn(false);
+
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserWithAssign_AllowedWithoutMembershipCheck() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+    verify(userPermissionValidator, never()).isAppMember(appId);
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserOperateNamespace_Allowed() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.hasOperateNamespacePermissionInEnv(appId, "DEV", "application"))
+        .thenReturn(true);
+
+    assertTrue(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+    verify(userPermissionValidator, never()).hasOperateNamespacePermission(appId, "DEV", "default",
+        "application");
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserOperateNamespace_ClusterSpecified_UsesClusterPermission() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.hasOperateNamespacePermission(appId, "DEV", "gray", "application"))
+        .thenReturn(true);
+
+    assertTrue(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", "gray", "application"));
+    verify(userPermissionValidator, never()).hasOperateNamespacePermissionInEnv(appId, "DEV",
+        "application");
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserClusterDefaultOnly_DeniedAtEnvNamespaceLevel() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    // A cluster-only permission on "default" must not widen env-namespace reads: the
+    // env-namespace branch must not consult the cluster permission at all, even if it
+    // would grant access. Lenient because the stub must stay unused for the test to pass.
+    lenient().when(userPermissionValidator.hasOperateNamespacePermission(appId, "DEV", "default",
+        "application")).thenReturn(true);
+    when(userPermissionValidator.hasOperateNamespacePermissionInEnv(appId, "DEV", "application"))
+        .thenReturn(false);
+
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+    verify(userPermissionValidator, never()).hasOperateNamespacePermission(appId, "DEV", "default",
+        "application");
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserOperateNamespaceInAnyEnv_Allowed() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.hasOperateNamespacePermissionInAnyEnv(appId, "application"))
+        .thenReturn(true);
+
+    assertTrue(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, null, null, "application"));
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserOperateNamespacesInCluster_Allowed() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.hasOperateNamespacesInClusterPermission(appId, "DEV", "default"))
+        .thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", "default", null));
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserNonMember_DeniedAtNamespaceLevel() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+    when(userPermissionValidator.hasOperateNamespacePermissionInEnv(appId, "DEV", "application"))
+        .thenReturn(false);
+
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+    verify(userPermissionValidator, never()).hasOperateNamespacePermission(appId, "DEV", "default",
+        "application");
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_AnonymousOrUnknown_DeniedWithoutException() {
+    String appId = "testAppId";
+
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.ANONYMOUS);
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", "default", null));
+
+    UserIdentityContextHolder.setAuthType(null);
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+
+    UserIdentityContextHolder.setAuthType("UNKNOWN");
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+
+    verify(userPermissionValidator, never()).isAppMember(appId);
+    verify(userPermissionValidator, never()).hasOperateNamespacePermissionInEnv(appId, "DEV",
+        "application");
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_MissingEnvOrCluster_DeniedWithoutException() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+
+    // Neither an env nor a namespace is given, so there is no cluster to check: deny
+    // instead of normalizing a null env (which would throw a 400).
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId, null, null, null));
+    verify(userPermissionValidator, never()).hasOperateNamespacesInClusterPermission(appId, null,
+        null);
+
+    // An env is missing even though a cluster is given: still nothing meaningful to check.
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId, null, "default", null));
+    verify(userPermissionValidator, never()).hasOperateNamespacesInClusterPermission(appId, null,
+        "default");
+
+    // A cluster is missing even though an env is given: same guard.
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, null));
+    verify(userPermissionValidator, never()).hasOperateNamespacesInClusterPermission(appId, "DEV",
+        null);
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_ConsumerWithoutAssign_NotWidenedByMembership() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(consumerPermissionValidator.hasAssignRolePermission(appId)).thenReturn(false);
+
+    assertFalse(unifiedPermissionValidator.hasRoleUserReadPermission(appId));
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+    verify(userPermissionValidator, never()).isAppMember(appId);
+    verify(userPermissionValidator, never()).hasOperateNamespacePermission(appId, "DEV", "default",
+        "application");
+  }
+
+  @Test
+  public void hasRoleUserReadPermission_UserToken_UsesScopedAssignPermission() {
+    String appId = "testAppId";
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+    when(userTokenPermissionValidator.hasAssignRolePermission(appId, "DEV", null, "application"))
+        .thenReturn(true);
+    when(userTokenPermissionValidator.hasAssignRolePermission(appId, "DEV", "default", null))
+        .thenReturn(false);
+
+    assertTrue(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", null, "application"));
+    assertFalse(
+        unifiedPermissionValidator.hasRoleUserReadPermission(appId, "DEV", "default", null));
+    verify(userPermissionValidator, never()).isAppMember(appId);
+  }
+
 }

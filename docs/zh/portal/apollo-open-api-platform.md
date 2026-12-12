@@ -138,8 +138,8 @@ Apollo 3.0.0 起用户管理与权限管理 Open API 的授权边界如下：
 
 * 使用 Consumer Token 调用用户管理接口时，需要该 Consumer 具备明确的 `ManageUsers` 权限。
 * 使用用户访问 Token 调用用户管理接口时，需要 Token 所属用户当前具备 `ManageUsers` 权限，并且 Token 操作范围包含 `user:manage`。对用户访问 Token，创建/更新其他用户以及启用/禁用需要所属用户为 Portal 超级管理员，并且 Token 操作范围包含 `system:admin`（同时仍需 `user:manage`）。若没有 `system:admin`，即使所属用户是超级管理员、Token 仅有 `user:manage`，也会被当作非超级管理员，只能创建/更新 Token 所属用户本人且必须保持用户为启用状态。具备 `ManageUsers` 的 Consumer Token 不受这些额外用户 Token 限制。
-* 使用 Consumer Token 调用权限管理时，Apollo 3.0.0 行为按接口区分：
-  * 角色查询（`GET .../role-users`）：任意已认证的 Consumer Token 可查询任意 `appId` 的角色用户；没有应用级 Consumer 权限校验，也不要求 `ASSIGN_ROLE`。这是当前运行时行为，并不表示读接口按应用授权隔离。
+* 使用 Consumer Token 调用权限管理时，行为按接口区分（角色查询在 Apollo 3.2.0 有变化，见下）：
+  * 角色查询（`GET .../role-users`）：自 Apollo 3.2.0 起，需要该 Consumer 对目标应用具备应用级分配角色权限（`ASSIGN_ROLE`）；权限初始化同样需要分配角色权限。Apollo 3.0.0-3.1.0 中，任意已认证的 Consumer Token 可查询任意 `appId` 的角色用户且不要求 `ASSIGN_ROLE`。依赖该行为的集成需要为其查询的应用授予 `ASSIGN_ROLE`；注意 Portal 中给 Consumer 授应用级权限的标准流程绑定的是 Master 角色，还包含 `CREATE_CLUSTER` 和 `CREATE_NAMESPACE`，不要仅为了恢复只读集成就授予该角色，除非能接受这些写权限。
   * Namespace / 环境 Namespace / 集群 Namespace 的授予与撤销：需要该 Consumer 对目标应用具备应用级分配角色权限（`ASSIGN_ROLE`）。鉴权在解析 `operator` 之前完成；`operator` 只用于标识写操作的审计操作人。
   * 应用级授予与撤销（`POST`/`DELETE /openapi/v1/apps/{appId}/roles/{roleType}`，含 `Master`）：Consumer Token 不支持（鉴权会抛出 `UnsupportedOperationException`，通常表现为 HTTP 500）；请改用通过 manage-app-master 鉴权的用户访问 Token（或 Portal 用户流程）。
 * 使用用户访问 Token 调用权限管理时，需要所属用户对目标应用有相应权限，并且 Token 操作范围包含 `app:manage-role`，同时满足对应的 AppId / 环境 / Namespace 资源范围。角色查询额外要求对应资源上的分配角色权限；应用级授予/撤销额外要求 manage-app-master 权限。
@@ -792,10 +792,10 @@ http://{portal_address}/openapi/v1/users?keyword=apollo&includeInactiveUsers=fal
 * `DELETE /openapi/v1/apps/{appId}/namespaces/{namespaceName}/roles/{roleType}`
 * `POST /openapi/v1/apps/{appId}/roles/{roleType}` 与 `DELETE /openapi/v1/apps/{appId}/roles/{roleType}`（应用级，含 `Master`）——Apollo 3.0.0 仅支持用户访问 Token；见下方授权说明
 
-Apollo 3.0.0 的授权行为：
+授权行为（Apollo 3.0.0 及以后；角色查询在 3.2.0 有变化，见下）：
 
 * Consumer Token：
-  * 角色查询（`GET .../role-users`）：任意已认证的 Consumer Token 可查询任意 `appId` 的角色用户；没有应用级 Consumer 权限校验，也不要求 `ASSIGN_ROLE`。这是当前运行时行为，并不表示读接口按应用授权隔离。
+  * 角色查询（`GET .../role-users`）：自 Apollo 3.2.0 起，需要该 Consumer 对目标应用具备应用级分配角色权限（`ASSIGN_ROLE`）；权限初始化同样需要分配角色权限。Apollo 3.0.0-3.1.0 中，任意已认证的 Consumer Token 可查询任意 `appId` 的角色用户且不要求 `ASSIGN_ROLE`。依赖该行为的集成需要为其查询的应用授予 `ASSIGN_ROLE`；注意 Portal 中给 Consumer 授应用级权限的标准流程绑定的是 Master 角色，还包含 `CREATE_CLUSTER` 和 `CREATE_NAMESPACE`，不要仅为了恢复只读集成就授予该角色，除非能接受这些写权限。
   * Namespace / 环境 Namespace / 集群 Namespace 的授予与撤销：需要对目标应用具备应用级分配角色权限（`ASSIGN_ROLE`）。鉴权在解析 `operator` 之前完成；`operator` 只用于标识写操作的审计操作人。
   * 应用级授予与撤销（`POST`/`DELETE /openapi/v1/apps/{appId}/roles/{roleType}`）：Consumer Token 不支持（鉴权会抛出 `UnsupportedOperationException`，通常表现为 HTTP 500）。
 * 用户访问 Token：需要所属用户对目标应用有相应权限，并包含 `app:manage-role` 操作范围及适用的资源范围。角色查询额外要求对应资源上的分配角色权限；应用级授予/撤销额外要求 manage-app-master 权限。

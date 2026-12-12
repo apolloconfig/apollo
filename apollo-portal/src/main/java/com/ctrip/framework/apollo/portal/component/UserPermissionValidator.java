@@ -18,11 +18,18 @@ package com.ctrip.framework.apollo.portal.component;
 
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.portal.component.config.PortalConfig;
+import com.ctrip.framework.apollo.portal.constant.PermissionType;
+import com.ctrip.framework.apollo.portal.entity.bo.UserInfo;
 import com.ctrip.framework.apollo.portal.entity.po.Permission;
+import com.ctrip.framework.apollo.portal.entity.po.Role;
+import com.ctrip.framework.apollo.portal.environment.Env;
 import com.ctrip.framework.apollo.portal.service.AppNamespaceService;
 import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.service.SystemRoleManagerService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import com.ctrip.framework.apollo.portal.util.RoleUtils;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.springframework.stereotype.Component;
 
@@ -110,6 +117,78 @@ public class UserPermissionValidator extends AbstractPermissionValidator
     // first
     return isSuperAdmin() || (hasAssignRolePermission(appId) && systemRoleManagerService
         .hasManageAppMasterPermission(userInfoHolder.getUser().getUserId(), appId));
+  }
+
+  /**
+   * Whether the current user holds any role in the given app, i.e. is a member of the app.
+   */
+  public boolean isAppMember(String appId) {
+    if (appId == null) {
+      return false;
+    }
+    UserInfo user = userInfoHolder.getUser();
+    if (user == null || user.getUserId() == null) {
+      return false;
+    }
+    List<Role> userRoles = rolePermissionService.findUserRoles(user.getUserId());
+    if (userRoles == null) {
+      return false;
+    }
+    for (Role role : userRoles) {
+      if (role != null && role.getRoleName() != null
+          && appId.equals(RoleUtils.extractAppIdFromRoleName(role.getRoleName()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether the current user can operate (modify or release) the namespace in any env, either via
+   * the env-independent namespace permission or via an env-specific one for a supported env. The
+   * env-specific target ids use the env name string, matching how the env roles are created (see
+   * DefaultRoleInitializationService, which passes env.toString()).
+   */
+  public boolean hasOperateNamespacePermissionInAnyEnv(String appId, String namespaceName) {
+    List<Permission> requiredPermissions = new ArrayList<>();
+    String targetId = RoleUtils.buildNamespaceTargetId(appId, namespaceName);
+    requiredPermissions.add(new Permission(PermissionType.MODIFY_NAMESPACE, targetId));
+    requiredPermissions.add(new Permission(PermissionType.RELEASE_NAMESPACE, targetId));
+    List<Env> envs = portalConfig.portalSupportedEnvs();
+    if (envs != null) {
+      for (Env env : envs) {
+        if (env == null) {
+          continue;
+        }
+        String envTargetId = RoleUtils.buildNamespaceTargetId(appId, namespaceName, env.toString());
+        requiredPermissions.add(new Permission(PermissionType.MODIFY_NAMESPACE, envTargetId));
+        requiredPermissions.add(new Permission(PermissionType.RELEASE_NAMESPACE, envTargetId));
+      }
+    }
+    return hasPermissions(requiredPermissions);
+  }
+
+  /**
+   * Whether the current user can operate (modify or release) the namespace in the given env,
+   * either via the env-independent namespace permission or via an env-specific one. Unlike
+   * {@link PermissionValidator#hasOperateNamespacePermission(String, String, String, String)},
+   * this does not consult any cluster permission: the env-namespace role-user endpoints pass no
+   * cluster, so a cluster-only permission (e.g. on the {@code default} cluster) must not grant
+   * access to arbitrary namespaces in the app.
+   */
+  public boolean hasOperateNamespacePermissionInEnv(String appId, String env,
+      String namespaceName) {
+    String normalizedEnv = normalizeEnv(env);
+    List<Permission> requiredPermissions = Arrays.asList(
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(appId, namespaceName)),
+        new Permission(PermissionType.MODIFY_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(appId, namespaceName, normalizedEnv)),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(appId, namespaceName)),
+        new Permission(PermissionType.RELEASE_NAMESPACE,
+            RoleUtils.buildNamespaceTargetId(appId, namespaceName, normalizedEnv)));
+    return hasPermissions(requiredPermissions);
   }
 
   @Override
