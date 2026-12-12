@@ -287,6 +287,10 @@ public class AuthConfiguration {
     public LdapTemplate ldapTemplate(ContextSource contextSource) {
       LdapTemplate ldapTemplate = new LdapTemplate(contextSource);
       ldapTemplate.setIgnorePartialResultException(true);
+      // LdapUserService bounds searches with countLimit; hitting that limit is the expected
+      // end of a page, not an error, so searches must not fail with
+      // SizeLimitExceededException when more entries match than the page needs.
+      ldapTemplate.setIgnoreSizeLimitExceededException(true);
       return ldapTemplate;
     }
   }
