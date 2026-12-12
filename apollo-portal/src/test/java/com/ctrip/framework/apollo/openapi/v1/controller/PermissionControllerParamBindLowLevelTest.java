@@ -16,6 +16,7 @@
  */
 package com.ctrip.framework.apollo.openapi.v1.controller;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -77,6 +78,8 @@ public class PermissionControllerParamBindLowLevelTest {
   public void setUp() {
     when(unifiedPermissionValidator.hasManageAppMasterPermission(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.hasAssignRolePermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasAssignRolePermission(anyString(), any(), any(), any()))
+        .thenReturn(true);
     UserInfo user = new UserInfo("portal-user");
     when(userInfoHolder.getUser()).thenReturn(user);
     when(userService.findByUserId("api-operator")).thenReturn(new UserInfo("api-operator"));

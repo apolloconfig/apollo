@@ -79,6 +79,8 @@ public class ClusterControllerParamBindLowLevelTest {
   @Before
   public void setUp() {
     when(unifiedPermissionValidator.hasCreateClusterPermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasCreateClusterPermission(anyString(), anyString(),
+        anyString())).thenReturn(true);
     when(unifiedPermissionValidator.isAppAdmin(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.isSuperAdmin()).thenReturn(true);
 

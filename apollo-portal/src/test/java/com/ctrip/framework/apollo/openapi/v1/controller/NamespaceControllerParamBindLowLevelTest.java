@@ -113,6 +113,12 @@ public class NamespaceControllerParamBindLowLevelTest {
   public void setUp() {
     when(unifiedPermissionValidator.hasCreateNamespacePermission(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.hasDeleteNamespacePermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasDeleteAppNamespacePermission(anyString(), anyString()))
+        .thenReturn(true);
+    when(unifiedPermissionValidator.hasDeleteNamespacePermission(anyString(), anyString(),
+        anyString(), anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasCreateNamespacePermission(anyString(), anyString(),
+        anyString(), any())).thenReturn(true);
     when(unifiedPermissionValidator.hasCreateAppNamespacePermission(anyString(), any()))
         .thenReturn(true);
     when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(anyString(), anyString(),
@@ -388,7 +394,8 @@ public class NamespaceControllerParamBindLowLevelTest {
 
   @Test
   public void checkAppNamespaceDeletionShouldRequireDeleteNamespacePermission() throws Exception {
-    when(unifiedPermissionValidator.hasDeleteNamespacePermission(APP_ID)).thenReturn(false);
+    when(unifiedPermissionValidator.hasDeleteAppNamespacePermission(APP_ID, NAMESPACE))
+        .thenReturn(false);
 
     mockMvc.perform(get(DELETION_CHECK_PATH, APP_ID, NAMESPACE))
         .andExpect(status().isForbidden());
@@ -398,7 +405,8 @@ public class NamespaceControllerParamBindLowLevelTest {
 
   @Test
   public void recoveryShouldRequireDeleteNamespacePermission() throws Exception {
-    when(unifiedPermissionValidator.hasDeleteNamespacePermission(APP_ID)).thenReturn(false);
+    when(unifiedPermissionValidator.hasDeleteAppNamespacePermission(APP_ID, NAMESPACE))
+        .thenReturn(false);
 
     mockMvc.perform(delete(APP_NAMESPACE_PATH, APP_ID, NAMESPACE).param("operator", "tester")
         .param("recovery", "true")).andExpect(status().isForbidden());

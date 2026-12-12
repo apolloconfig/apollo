@@ -18,6 +18,7 @@ package com.ctrip.framework.apollo.openapi.v1.controller;
 
 import com.ctrip.framework.apollo.audit.annotation.ApolloAuditLog;
 import com.ctrip.framework.apollo.audit.annotation.OpType;
+import com.ctrip.framework.apollo.common.entity.App;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.utils.InputValidator;
@@ -38,6 +39,7 @@ import com.ctrip.framework.apollo.portal.component.UnifiedPermissionValidator;
 import com.ctrip.framework.apollo.portal.component.UserIdentityContextHolder;
 import com.ctrip.framework.apollo.portal.constant.UserIdentityConstants;
 import com.ctrip.framework.apollo.portal.entity.bo.UserInfo;
+import com.ctrip.framework.apollo.portal.service.AppService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
 import com.ctrip.framework.apollo.portal.spi.UserService;
 import java.util.Collections;
@@ -61,14 +63,16 @@ public class NamespaceController
   private final UserInfoHolder userInfoHolder;
   private final UnifiedPermissionValidator unifiedPermissionValidator;
   private final NamespaceOpenApiService namespaceOpenApiService;
+  private final AppService appService;
 
   public NamespaceController(final UserService userService, final UserInfoHolder userInfoHolder,
       final UnifiedPermissionValidator unifiedPermissionValidator,
-      NamespaceOpenApiService namespaceOpenApiService) {
+      NamespaceOpenApiService namespaceOpenApiService, AppService appService) {
     this.userService = userService;
     this.userInfoHolder = userInfoHolder;
     this.unifiedPermissionValidator = unifiedPermissionValidator;
     this.namespaceOpenApiService = namespaceOpenApiService;
+    this.appService = appService;
   }
 
   @Override
@@ -124,7 +128,8 @@ public class NamespaceController
         .ok(namespaceOpenApiService.createAppNamespace(appId, appNamespace, resolvedOperator));
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasDeleteAppNamespacePermission(#appId, #namespaceName)")
   @Override
   public ResponseEntity<OpenAppNamespaceDeletionCheckDTO> checkAppNamespaceDeletion(String appId,
       String namespaceName) {
@@ -132,7 +137,8 @@ public class NamespaceController
         .ok(namespaceOpenApiService.checkAppNamespaceDeletion(appId, namespaceName));
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasDeleteAppNamespacePermission(#appId, #namespaceName)")
   @ApolloAuditLog(type = OpType.DELETE, name = "AppNamespace.delete")
   @Override
   public ResponseEntity<Void> deleteAppNamespace(String appId, String namespaceName,
@@ -200,7 +206,8 @@ public class NamespaceController
     return ResponseEntity.ok().build();
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId, #env, "
+      + "#clusterName, #namespaceName)")
   @ApolloAuditLog(type = OpType.DELETE, name = "Namespace.deleteLinkedNamespace")
   @Override
   public ResponseEntity<Void> deleteNamespace(String appId, String env, String clusterName,
@@ -244,7 +251,8 @@ public class NamespaceController
         .ok(namespaceOpenApiService.findMissingNamespaces(appId, env, clusterName));
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasCreateNamespacePermission(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasCreateNamespacePermission(#appId, #env, "
+      + "#clusterName, null)")
   @ApolloAuditLog(type = OpType.CREATE, name = "Namespace.createMissingNamespaces")
   @Override
   public ResponseEntity<Void> createMissingNamespaces(String appId, String env, String clusterName,
@@ -277,18 +285,59 @@ public class NamespaceController
   }
 
   public boolean canCreateAppNamespace(String appId, OpenAppNamespaceDTO appNamespace) {
-    if (!UserIdentityConstants.USER.equals(UserIdentityContextHolder.getAuthType())) {
+    if (UserIdentityConstants.CONSUMER.equals(UserIdentityContextHolder.getAuthType())) {
       return unifiedPermissionValidator.hasCreateNamespacePermission(appId);
     }
     if (appNamespace == null) {
-      return true;
+      return UserIdentityConstants.USER.equals(UserIdentityContextHolder.getAuthType())
+          || unifiedPermissionValidator.hasCreateNamespacePermission(appId);
     }
 
     AppNamespace permissionModel = new AppNamespace();
     permissionModel.setAppId(appNamespace.getAppId());
     permissionModel.setName(appNamespace.getName());
     permissionModel.setPublic(Boolean.TRUE.equals(appNamespace.getIsPublic()));
+    permissionModel.setFormat(appNamespace.getFormat());
+    if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
+      // Check the token scope against the name that will actually be persisted, not the
+      // raw request name (see resolveEffectiveAppNamespaceName). The other auth types
+      // ignore the name in this check, so resolving it only for user tokens keeps
+      // their behavior unchanged.
+      permissionModel.setName(resolveEffectiveAppNamespaceName(appId, appNamespace));
+    }
     return unifiedPermissionValidator.hasCreateAppNamespacePermission(appId, permissionModel);
+  }
+
+  /**
+   * Resolve the namespace name that
+   * {@code AppNamespaceService.createAppNamespaceInLocal} will persist for this create
+   * request: a public namespace gains the {@code <orgId>.} prefix (unless the request
+   * opts out via {@code appendNamespacePrefix=false}) and a non-properties namespace
+   * gains the {@code .<format>} suffix. A null or invalid format contributes no suffix;
+   * such a request is rejected by validation before anything is created.
+   */
+  private String resolveEffectiveAppNamespaceName(String appId, OpenAppNamespaceDTO appNamespace) {
+    String name = appNamespace.getName();
+    if (name == null) {
+      return null;
+    }
+    StringBuilder effectiveName = new StringBuilder();
+    if (Boolean.TRUE.equals(appNamespace.getIsPublic())
+        && !Boolean.FALSE.equals(appNamespace.getAppendNamespacePrefix())) {
+      // A missing app cannot be created at all (the service rejects it), so fall
+      // back to the raw name and let the later app-exists check report the error.
+      App app = appService.load(appId);
+      if (app != null) {
+        effectiveName.append(app.getOrgId()).append('.');
+      }
+    }
+    effectiveName.append(name);
+    String format = appNamespace.getFormat();
+    if (ConfigFileFormat.isValidFormat(format)
+        && ConfigFileFormat.fromString(format) != ConfigFileFormat.Properties) {
+      effectiveName.append('.').append(format);
+    }
+    return effectiveName.toString();
   }
 
   public boolean canCreateNamespaces(List<OpenCreateNamespaceDTO> namespaces) {

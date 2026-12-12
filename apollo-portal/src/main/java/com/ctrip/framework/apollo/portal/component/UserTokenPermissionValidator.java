@@ -81,8 +81,10 @@ public class UserTokenPermissionValidator implements PermissionValidator {
 
   @Override
   public boolean hasAssignRolePermission(String appId) {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasAssignRolePermission(appId)
-        && scope().allowsOperation(UserTokenOperation.APP_MANAGE_ROLE) && scope().allowsApp(appId);
+        && scope.allowsOperation(UserTokenOperation.APP_MANAGE_ROLE)
+        && scope.allowsAppLevelOperation(appId);
   }
 
   public boolean hasAssignRolePermission(String appId, String env, String clusterName,
@@ -93,15 +95,17 @@ public class UserTokenPermissionValidator implements PermissionValidator {
       return false;
     }
     if (env == null && clusterName == null && namespaceName == null) {
-      return scope.allowsApp(appId);
+      return scope.allowsAppLevelOperation(appId);
     }
     return scope.allowsNamespace(appId, env, clusterName, namespaceName);
   }
 
   @Override
   public boolean hasCreateNamespacePermission(String appId) {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasCreateNamespacePermission(appId)
-        && scope().allowsOperation(UserTokenOperation.NAMESPACE_CREATE) && scope().allowsApp(appId);
+        && scope.allowsOperation(UserTokenOperation.NAMESPACE_CREATE)
+        && scope.allowsAppLevelOperation(appId);
   }
 
   public boolean hasCreateNamespacePermission(String appId, String env, String clusterName,
@@ -123,8 +127,10 @@ public class UserTokenPermissionValidator implements PermissionValidator {
 
   @Override
   public boolean hasCreateClusterPermission(String appId) {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasCreateClusterPermission(appId)
-        && scope().allowsOperation(UserTokenOperation.CLUSTER_CREATE) && scope().allowsApp(appId);
+        && scope.allowsOperation(UserTokenOperation.CLUSTER_CREATE)
+        && scope.allowsAppLevelOperation(appId);
   }
 
   public boolean hasCreateClusterPermission(String appId, String env, String clusterName) {
@@ -136,8 +142,10 @@ public class UserTokenPermissionValidator implements PermissionValidator {
 
   @Override
   public boolean isSuperAdmin() {
+    UserTokenScope scope = scope();
     return userPermissionValidator.isSuperAdmin()
-        && scope().allowsOperation(UserTokenOperation.SYSTEM_ADMIN);
+        && scope.allowsOperation(UserTokenOperation.SYSTEM_ADMIN)
+        && scope.allowsSystemLevelOperation();
   }
 
   @Override
@@ -158,26 +166,109 @@ public class UserTokenPermissionValidator implements PermissionValidator {
 
   @Override
   public boolean hasCreateApplicationPermission() {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasCreateApplicationPermission()
-        && scope().allowsOperation(UserTokenOperation.APP_CREATE);
+        && scope.allowsOperation(UserTokenOperation.APP_CREATE)
+        && scope.allowsSystemLevelOperation();
   }
 
   @Override
   public boolean hasCreateApplicationPermission(String userId) {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasCreateApplicationPermission(userId)
-        && scope().allowsOperation(UserTokenOperation.APP_CREATE);
+        && scope.allowsOperation(UserTokenOperation.APP_CREATE)
+        && scope.allowsSystemLevelOperation();
+  }
+
+  /**
+   * Target-aware variant of {@link #hasCreateApplicationPermission()} for registering an existing
+   * app in one environment. Creating a brand-new app remains a system-level operation, but this
+   * operation only affects the named app in the named environment, so a token whose scope covers
+   * that whole app-env may perform it. A namespace scope entry must therefore cover every cluster
+   * and namespace in the environment (wildcard cluster and namespace names); an entry for one
+   * namespace is narrower than the target and does not suffice. The owner's create-application
+   * permission and the {@code app:create} operation are still required.
+   */
+  public boolean hasCreateApplicationInEnvPermission(String appId, String env) {
+    UserTokenScope scope = scope();
+    return userPermissionValidator.hasCreateApplicationPermission()
+        && scope.allowsOperation(UserTokenOperation.APP_CREATE)
+        && scope.allowsNamespace(appId, env, null, null);
+  }
+
+  /**
+   * Target-aware system-admin check for deleting one cluster. The global {@link #isSuperAdmin()}
+   * gate stays strict; here the target is a single cluster, so a token whose scope covers that
+   * whole cluster may delete it. A namespace scope entry must cover every namespace in the
+   * cluster (wildcard namespace name); an entry for one namespace in the cluster does not
+   * suffice. The owner must still be a super admin and the token must carry the
+   * {@code system:admin} operation.
+   */
+  public boolean hasDeleteClusterPermission(String appId, String env, String clusterName) {
+    UserTokenScope scope = scope();
+    return userPermissionValidator.isSuperAdmin()
+        && scope.allowsOperation(UserTokenOperation.SYSTEM_ADMIN)
+        && scope.allowsNamespace(appId, env, clusterName, null);
+  }
+
+  /**
+   * Updating an app is an app-level operation. It remains available through the
+   * {@code app:manage-role} path ({@link #hasAssignRolePermission(String)}), and a
+   * {@code system:admin} token may also perform it when its scope covers the whole app. An
+   * env-scoped or single-namespace-scoped token covers only part of the app and is denied on
+   * both paths.
+   */
+  public boolean hasUpdateApplicationPermission(String appId) {
+    return hasAssignRolePermission(appId) || hasSystemAdminPermissionForApp(appId);
+  }
+
+  /**
+   * Deleting an app is an app-level operation: a {@code system:admin} token may perform it only
+   * when its scope covers the whole app (see {@link #hasSystemAdminPermissionForApp(String)}).
+   */
+  public boolean hasDeleteApplicationPermission(String appId) {
+    return hasSystemAdminPermissionForApp(appId);
+  }
+
+  /**
+   * Whether a {@code system:admin} token may act on the whole named app: the owner must be a
+   * super admin, the token must carry the {@code system:admin} operation, and the scope must
+   * cover the app without an environment restriction (a namespace scope entry must match the
+   * app with wildcard env, cluster and namespace names). This does not relax the global
+   * {@link #isSuperAdmin()} gate.
+   */
+  private boolean hasSystemAdminPermissionForApp(String appId) {
+    UserTokenScope scope = scope();
+    return userPermissionValidator.isSuperAdmin()
+        && scope.allowsOperation(UserTokenOperation.SYSTEM_ADMIN)
+        && scope.allowsAppLevelOperation(appId);
   }
 
   @Override
   public boolean hasManageUsersPermission() {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasManageUsersPermission()
-        && scope().allowsOperation(UserTokenOperation.USER_MANAGE);
+        && scope.allowsOperation(UserTokenOperation.USER_MANAGE)
+        && scope.allowsSystemLevelOperation();
   }
 
   @Override
   public boolean hasDeleteNamespacePermission(String appId) {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasDeleteNamespacePermission(appId)
-        && scope().allowsOperation(UserTokenOperation.NAMESPACE_DELETE) && scope().allowsApp(appId);
+        && scope.allowsOperation(UserTokenOperation.NAMESPACE_DELETE)
+        && scope.allowsAppLevelOperation(appId);
+  }
+
+  /**
+   * Deleting an app namespace cascades across every environment and cluster, so the token scope
+   * must cover that namespace without an environment or cluster restriction.
+   */
+  public boolean hasDeleteAppNamespacePermission(String appId, String namespaceName) {
+    UserTokenScope scope = scope();
+    return userPermissionValidator.hasDeleteNamespacePermission(appId)
+        && scope.allowsOperation(UserTokenOperation.NAMESPACE_DELETE)
+        && scope.allowsNamespace(appId, null, null, namespaceName);
   }
 
   public boolean hasDeleteNamespacePermission(String appId, String env, String clusterName,
@@ -190,8 +281,10 @@ public class UserTokenPermissionValidator implements PermissionValidator {
 
   @Override
   public boolean hasManageAppMasterPermission(String appId) {
+    UserTokenScope scope = scope();
     return userPermissionValidator.hasManageAppMasterPermission(appId)
-        && scope().allowsOperation(UserTokenOperation.APP_MANAGE_ROLE) && scope().allowsApp(appId);
+        && scope.allowsOperation(UserTokenOperation.APP_MANAGE_ROLE)
+        && scope.allowsAppLevelOperation(appId);
   }
 
   public boolean hasAnyOperation(Collection<String> operations) {

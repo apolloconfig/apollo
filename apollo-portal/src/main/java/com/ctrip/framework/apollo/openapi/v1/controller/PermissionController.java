@@ -84,7 +84,8 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, #clusterName, null)")
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.assignClusterNamespaceRoleToUser")
   public ResponseEntity<Void> assignClusterNamespaceRoleToUser(String appId, String env,
       String clusterName, String roleType, String userId, String operator) {
@@ -95,7 +96,8 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, null, #namespaceName)")
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.assignNamespaceEnvRoleToUser")
   public ResponseEntity<Void> assignNamespaceEnvRoleToUser(String appId, String env,
       String namespaceName, String roleType, String userId, String operator) {
@@ -106,7 +108,8 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, null, null, #namespaceName)")
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.assignNamespaceRoleToUser")
   public ResponseEntity<Void> assignNamespaceRoleToUser(String appId, String namespaceName,
       String roleType, String userId, String operator) {
@@ -241,7 +244,8 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, #clusterName, null)")
   @ApolloAuditLog(type = OpType.DELETE, name = "Auth.removeClusterNamespaceRoleFromUser")
   public ResponseEntity<Void> removeClusterNamespaceRoleFromUser(String appId, String env,
       String clusterName, String roleType, String userId, String operator) {
@@ -262,7 +266,8 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, null, #namespaceName)")
   @ApolloAuditLog(type = OpType.DELETE, name = "Auth.removeNamespaceEnvRoleFromUser")
   public ResponseEntity<Void> removeNamespaceEnvRoleFromUser(String appId, String env,
       String namespaceName, String roleType, String userId, String operator) {
@@ -273,7 +278,8 @@ public class PermissionController implements PermissionManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, null, null, #namespaceName)")
   @ApolloAuditLog(type = OpType.DELETE, name = "Auth.removeNamespaceRoleFromUser")
   public ResponseEntity<Void> removeNamespaceRoleFromUser(String appId, String namespaceName,
       String roleType, String userId, String operator) {

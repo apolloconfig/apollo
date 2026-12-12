@@ -19,11 +19,20 @@ package com.ctrip.framework.apollo.portal.component;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.openapi.auth.ConsumerPermissionValidator;
 import com.ctrip.framework.apollo.portal.constant.UserIdentityConstants;
+import com.ctrip.framework.apollo.portal.entity.po.UserToken;
+import com.ctrip.framework.apollo.portal.entity.vo.usertoken.UserTokenOperation;
+import com.ctrip.framework.apollo.portal.entity.vo.usertoken.UserTokenScope;
+import com.ctrip.framework.apollo.portal.service.RolePermissionService;
+import com.ctrip.framework.apollo.portal.service.UserTokenService;
+import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import com.ctrip.framework.apollo.portal.util.UserTokenAuthUtil;
+import java.util.Collections;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -255,5 +264,155 @@ public class UnifiedPermissionValidatorTest {
     assertFalse(unifiedPermissionValidator.hasCreateApplicationPermission());
     assertTrue(unifiedPermissionValidator.hasCreateApplicationPermission(userId));
     assertFalse(unifiedPermissionValidator.hasManageUsersPermission());
+  }
+
+  @Test
+  public void isAppAdmin_UserTokenAuthType_EnvScopedTokenAllowedInAllowedEnvDeniedInOthers() {
+    // Regression test for the AccessKeyController gate: the old app-level
+    // isAppAdmin(appId) rejects every env-scoped token, so an env-scoped PAT could
+    // never reach the endpoint's own env-level check. The env-aware overload must
+    // allow the token inside its allowed environment and deny it outside.
+    UserTokenScope scope = new UserTokenScope();
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_MANAGE_ROLE));
+    scope.setAppIds(Collections.singleton("testAppId"));
+    scope.setEnvs(Collections.singleton("DEV"));
+    UnifiedPermissionValidator validatorWithRealUserTokenValidator =
+        unifiedWithRealUserTokenValidator(scope);
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+
+    assertFalse(validatorWithRealUserTokenValidator.isAppAdmin("testAppId"));
+    assertTrue(validatorWithRealUserTokenValidator.isAppAdmin("testAppId", "DEV"));
+    assertFalse(validatorWithRealUserTokenValidator.isAppAdmin("testAppId", "PROD"));
+  }
+
+  @Test
+  public void isAppAdmin_UserTokenAuthType_UnrestrictedTokenAllowed() {
+    UserTokenScope scope = new UserTokenScope();
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_MANAGE_ROLE));
+    scope.setAppIds(Collections.singleton("testAppId"));
+    UnifiedPermissionValidator validatorWithRealUserTokenValidator =
+        unifiedWithRealUserTokenValidator(scope);
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+
+    assertTrue(validatorWithRealUserTokenValidator.isAppAdmin("testAppId", "DEV"));
+    assertTrue(validatorWithRealUserTokenValidator.isAppAdmin("testAppId", "PROD"));
+  }
+
+  @Test
+  public void isAppAdmin_UserTokenAuthType_DeniedWithoutManageRoleOperation() {
+    UserTokenScope scope = new UserTokenScope();
+    scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_READ));
+    scope.setAppIds(Collections.singleton("testAppId"));
+    scope.setEnvs(Collections.singleton("DEV"));
+    UnifiedPermissionValidator validatorWithRealUserTokenValidator =
+        unifiedWithRealUserTokenValidator(scope);
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+
+    assertFalse(validatorWithRealUserTokenValidator.isAppAdmin("testAppId", "DEV"));
+  }
+
+  @Test
+  public void isAppAdmin_UserAuthType_DelegatesToUserValidator() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.isAppAdmin("testAppId")).thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.isAppAdmin("testAppId", "DEV"));
+  }
+
+  @Test
+  public void isAppAdmin_ConsumerAuthType_DelegatesToConsumerValidator() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(consumerPermissionValidator.isAppAdmin("testAppId")).thenReturn(false);
+
+    assertFalse(unifiedPermissionValidator.isAppAdmin("testAppId", "DEV"));
+  }
+
+  @Test
+  public void hasDeleteAppNamespacePermission_UserTokenAuthType_DelegatesToUserTokenValidator() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+    when(userTokenPermissionValidator.hasDeleteAppNamespacePermission("testAppId", "safe"))
+        .thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.hasDeleteAppNamespacePermission("testAppId", "safe"));
+  }
+
+  @Test
+  public void hasDeleteAppNamespacePermission_UserAuthType_DelegatesToUserValidator() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasDeleteNamespacePermission("testAppId")).thenReturn(false);
+
+    assertFalse(unifiedPermissionValidator.hasDeleteAppNamespacePermission("testAppId", "safe"));
+  }
+
+  @Test
+  public void hasDeleteAppNamespacePermission_ConsumerAuthType_DelegatesToConsumerValidator() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(consumerPermissionValidator.hasDeleteNamespacePermission("testAppId")).thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.hasDeleteAppNamespacePermission("testAppId", "safe"));
+  }
+
+  @Test
+  public void targetAwareMethods_UserTokenAuthType_DelegateToUserTokenValidator() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+    when(userTokenPermissionValidator.hasCreateApplicationInEnvPermission("testAppId", "DEV"))
+        .thenReturn(true);
+    when(userTokenPermissionValidator.hasDeleteClusterPermission("testAppId", "DEV", "blue"))
+        .thenReturn(true);
+    when(userTokenPermissionValidator.hasUpdateApplicationPermission("testAppId")).thenReturn(true);
+    when(userTokenPermissionValidator.hasDeleteApplicationPermission("testAppId"))
+        .thenReturn(false);
+
+    assertTrue(unifiedPermissionValidator.hasCreateApplicationInEnvPermission("testAppId", "DEV"));
+    assertTrue(unifiedPermissionValidator.hasDeleteClusterPermission("testAppId", "DEV", "blue"));
+    assertTrue(unifiedPermissionValidator.hasUpdateApplicationPermission("testAppId"));
+    assertFalse(unifiedPermissionValidator.hasDeleteApplicationPermission("testAppId"));
+  }
+
+  @Test
+  public void targetAwareMethods_UserAuthType_KeepLegacyChecks() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(userPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    when(userPermissionValidator.isAppAdmin("testAppId")).thenReturn(true);
+
+    assertTrue(unifiedPermissionValidator.hasCreateApplicationInEnvPermission("testAppId", "DEV"));
+    assertTrue(unifiedPermissionValidator.hasDeleteClusterPermission("testAppId", "DEV", "blue"));
+    assertTrue(unifiedPermissionValidator.hasUpdateApplicationPermission("testAppId"));
+    assertTrue(unifiedPermissionValidator.hasDeleteApplicationPermission("testAppId"));
+  }
+
+  @Test
+  public void targetAwareMethods_ConsumerAuthType_KeepLegacyChecks() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(consumerPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
+    when(consumerPermissionValidator.isAppAdmin("testAppId")).thenReturn(true);
+    when(consumerPermissionValidator.isSuperAdmin()).thenReturn(false);
+
+    assertTrue(unifiedPermissionValidator.hasCreateApplicationInEnvPermission("testAppId", "DEV"));
+    // Consumers keep the app-admin boundary for cluster deletion.
+    assertTrue(unifiedPermissionValidator.hasDeleteClusterPermission("testAppId", "DEV", "blue"));
+    assertTrue(unifiedPermissionValidator.hasUpdateApplicationPermission("testAppId"));
+    assertFalse(unifiedPermissionValidator.hasDeleteApplicationPermission("testAppId"));
+  }
+
+  /**
+   * Build a {@link UnifiedPermissionValidator} wired with a real
+   * {@link UserTokenPermissionValidator} (mocked leaves) so the env-aware
+   * {@code isAppAdmin(appId, env)} delegation is exercised end to end instead of
+   * against a stubbed validator.
+   */
+  private UnifiedPermissionValidator unifiedWithRealUserTokenValidator(UserTokenScope scope) {
+    UserToken userToken = new UserToken();
+    UserTokenService userTokenService = mock(UserTokenService.class);
+    UserTokenAuthUtil userTokenAuthUtil = mock(UserTokenAuthUtil.class);
+    when(userTokenAuthUtil.retrieveUserTokenFromCtx()).thenReturn(userToken);
+    when(userTokenService.parseScope(userToken)).thenReturn(scope);
+    when(userPermissionValidator.hasAssignRolePermission("testAppId")).thenReturn(true);
+    UserTokenPermissionValidator realUserTokenValidator =
+        new UserTokenPermissionValidator(userPermissionValidator, userTokenService,
+            userTokenAuthUtil, mock(RolePermissionService.class), mock(UserInfoHolder.class));
+    return new UnifiedPermissionValidator(userPermissionValidator, realUserTokenValidator,
+        consumerPermissionValidator);
   }
 }

@@ -68,6 +68,21 @@ public class UnifiedPermissionValidator implements PermissionValidator {
     return getDelegate().hasAssignRolePermission(appId);
   }
 
+  /**
+   * Env-aware variant of {@link PermissionValidator#isAppAdmin(String)} for endpoints
+   * that operate on a single environment (for example access key management). A user
+   * token restricted to one environment must not be rejected by the app-level gate
+   * before the endpoint's own env-level check runs, so user tokens are evaluated
+   * with the env-scoped assign-role permission; other auth types keep the app-level
+   * check.
+   */
+  public boolean isAppAdmin(String appId, String env) {
+    if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
+      return userTokenPermissionValidator.hasAssignRolePermission(appId, env, null, null);
+    }
+    return getDelegate().isAppAdmin(appId);
+  }
+
   public boolean hasAssignRolePermission(String appId, String env, String clusterName,
       String namespaceName) {
     if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
@@ -134,6 +149,58 @@ public class UnifiedPermissionValidator implements PermissionValidator {
     return getDelegate().hasCreateApplicationPermission(userId);
   }
 
+  /**
+   * Permission to register an existing app in one environment. User tokens are checked against
+   * the target app-env scope; other auth types keep the create-application check. Callers that
+   * distinguish auth types (for example the Portal user's app-admin recovery allowance) keep
+   * their own branches and only route user tokens here.
+   */
+  public boolean hasCreateApplicationInEnvPermission(String appId, String env) {
+    if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
+      return userTokenPermissionValidator.hasCreateApplicationInEnvPermission(appId, env);
+    }
+    return getDelegate().hasCreateApplicationPermission();
+  }
+
+  /**
+   * Permission to delete one cluster, preserving each auth type's existing boundary: Portal
+   * users need super-admin, consumers need app-admin, and user tokens need a super-admin owner,
+   * the {@code system:admin} operation, and a scope covering the whole target cluster.
+   */
+  public boolean hasDeleteClusterPermission(String appId, String env, String clusterName) {
+    String type = UserIdentityContextHolder.getAuthType();
+    if (UserIdentityConstants.USER_TOKEN.equals(type)) {
+      return userTokenPermissionValidator.hasDeleteClusterPermission(appId, env, clusterName);
+    }
+    if (UserIdentityConstants.CONSUMER.equals(type)) {
+      return getDelegate().isAppAdmin(appId);
+    }
+    return getDelegate().isSuperAdmin();
+  }
+
+  /**
+   * Permission to update one app. Other auth types keep the app-admin check; user tokens may use
+   * either the {@code app:manage-role} path or a {@code system:admin} token scoped to the whole
+   * app.
+   */
+  public boolean hasUpdateApplicationPermission(String appId) {
+    if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
+      return userTokenPermissionValidator.hasUpdateApplicationPermission(appId);
+    }
+    return getDelegate().isAppAdmin(appId);
+  }
+
+  /**
+   * Permission to delete one app. Other auth types keep the super-admin check; user tokens need
+   * a super-admin owner, the {@code system:admin} operation, and a scope covering the whole app.
+   */
+  public boolean hasDeleteApplicationPermission(String appId) {
+    if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
+      return userTokenPermissionValidator.hasDeleteApplicationPermission(appId);
+    }
+    return getDelegate().isSuperAdmin();
+  }
+
   @Override
   public boolean hasManageUsersPermission() {
     return getDelegate().hasManageUsersPermission();
@@ -149,6 +216,13 @@ public class UnifiedPermissionValidator implements PermissionValidator {
     if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
       return userTokenPermissionValidator.hasDeleteNamespacePermission(appId, env, clusterName,
           namespaceName);
+    }
+    return getDelegate().hasDeleteNamespacePermission(appId);
+  }
+
+  public boolean hasDeleteAppNamespacePermission(String appId, String namespaceName) {
+    if (UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())) {
+      return userTokenPermissionValidator.hasDeleteAppNamespacePermission(appId, namespaceName);
     }
     return getDelegate().hasDeleteNamespacePermission(appId);
   }

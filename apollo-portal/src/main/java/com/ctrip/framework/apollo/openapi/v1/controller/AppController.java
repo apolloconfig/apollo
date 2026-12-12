@@ -171,7 +171,7 @@ public class AppController implements AppManagementApi {
    * update app (new added)
    */
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasUpdateApplicationPermission(#appId)")
   @ApolloAuditLog(type = OpType.UPDATE, name = "App.update")
   public ResponseEntity<Void> updateApp(String appId, OpenAppDTO dto, String operator) {
     if (!Objects.equals(appId, dto.getAppId())) {
@@ -209,7 +209,7 @@ public class AppController implements AppManagementApi {
     if (app == null) {
       throw new BadRequestException("App is null");
     }
-    requireCreateAppInEnvPermission(app.getAppId());
+    requireCreateAppInEnvPermission(env, app.getAppId());
     String resolvedOperator = resolveOperator(operator);
     app.setDataChangeCreatedBy(resolvedOperator);
     app.setDataChangeLastModifiedBy(resolvedOperator);
@@ -222,7 +222,7 @@ public class AppController implements AppManagementApi {
    * Delete App (new added)
    */
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isSuperAdmin()")
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteApplicationPermission(#appId)")
   @ApolloAuditLog(type = OpType.RPC, name = "App.delete")
   public ResponseEntity<Void> deleteApp(String appId, String operator) {
     String resolvedOperator = resolveOperator(operator);
@@ -242,7 +242,7 @@ public class AppController implements AppManagementApi {
     return ResponseEntity.ok(appOpenApiService.findMissEnvs(appId));
   }
 
-  private void requireCreateAppInEnvPermission(String appId) {
+  private void requireCreateAppInEnvPermission(String env, String appId) {
     String authType = UserIdentityContextHolder.getAuthType();
     if (UserIdentityConstants.USER.equals(authType)) {
       // The legacy Portal WebAPI path for creating an app in a missing environment did not
@@ -261,7 +261,7 @@ public class AppController implements AppManagementApi {
       return;
     }
     if (UserIdentityConstants.USER_TOKEN.equals(authType)
-        && unifiedPermissionValidator.hasCreateApplicationPermission()) {
+        && unifiedPermissionValidator.hasCreateApplicationInEnvPermission(appId, env)) {
       return;
     }
     throw new AccessDeniedException("Create application permission is required");

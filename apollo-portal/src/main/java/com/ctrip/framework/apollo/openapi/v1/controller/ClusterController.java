@@ -59,7 +59,8 @@ public class ClusterController implements ClusterManagementApi {
     return ResponseEntity.ok(this.clusterOpenApiService.getCluster(appId, env, clusterName));
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasCreateClusterPermission(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasCreateClusterPermission(#appId, #env, "
+      + "#cluster?.name)")
   @ApolloAuditLog(type = OpType.CREATE, name = "Cluster.create")
   @Override
   public ResponseEntity<OpenClusterDTO> createCluster(String appId, String env,
@@ -94,14 +95,14 @@ public class ClusterController implements ClusterManagementApi {
   @Override
   public ResponseEntity<Void> deleteCluster(String env, String appId, String clusterName,
       String operator) {
-    requireDeleteClusterPermission(appId);
+    requireDeleteClusterPermission(env, appId, clusterName);
     String resolvedOperator = resolveOperator(operator);
 
     clusterOpenApiService.deleteCluster(env, appId, clusterName, resolvedOperator);
     return ResponseEntity.ok().build();
   }
 
-  private void requireDeleteClusterPermission(String appId) {
+  private void requireDeleteClusterPermission(String env, String appId, String clusterName) {
     String authType = UserIdentityContextHolder.getAuthType();
     if (UserIdentityConstants.USER.equals(authType)) {
       // Keep Portal UI behavior aligned with the legacy WebAPI delete path, which required
@@ -120,7 +121,9 @@ public class ClusterController implements ClusterManagementApi {
       throw new AccessDeniedException("App admin permission is required");
     }
     if (UserIdentityConstants.USER_TOKEN.equals(authType)) {
-      if (unifiedPermissionValidator.isSuperAdmin()) {
+      // A user token may delete a cluster inside its scope without holding global scope;
+      // the owner super-admin and system:admin operation prerequisites still apply.
+      if (unifiedPermissionValidator.hasDeleteClusterPermission(appId, env, clusterName)) {
         return;
       }
       throw new AccessDeniedException("Super admin permission is required");

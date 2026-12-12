@@ -80,7 +80,7 @@ public class AccessKeyControllerParamBindLowLevelTest {
 
   @BeforeEach
   public void setUp() {
-    when(unifiedPermissionValidator.isAppAdmin(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.isAppAdmin(anyString(), anyString())).thenReturn(true);
     user = new UserInfo();
     user.setUserId("portal-user");
     when(userInfoHolder.getUser()).thenReturn(user);
@@ -134,7 +134,7 @@ public class AccessKeyControllerParamBindLowLevelTest {
   @Test
   public void findAccessKeysShouldRejectUserTokenWithoutEnvScope() throws Exception {
     UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
-    when(unifiedPermissionValidator.isAppAdmin(APP_ID)).thenReturn(true);
+    when(unifiedPermissionValidator.isAppAdmin(APP_ID, ENV)).thenReturn(true);
     when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID, ENV, null, null))
         .thenReturn(false);
 
