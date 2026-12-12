@@ -61,6 +61,25 @@ jobs:
     - name: JDK 21
       if: matrix.jdk == '21'
       run: mvn -B clean compile -Dmaven.gitcommitid.skip=true
+    - name: Initialize Apollo databases on PostgreSQL 16 and 17
+      if: matrix.jdk == '17'
+      run: |
+        scripts/sql/validate-postgresql.sh 16
+        scripts/sql/validate-postgresql.sh 17 --repositories
+    - name: Exercise packaged Apollo services on PostgreSQL
+      if: matrix.jdk == '17'
+      run: |
+        version=$(sed -n 's/.*<revision>\([^<]*\)<\/revision>.*/\1/p' pom.xml)
+        scripts/sql/verify-postgresql-services.sh "$version"
+        scripts/sql/verify-postgresql-portal-session.sh "$version"
+    - name: Verify MySQL to PostgreSQL migration
+      if: matrix.jdk == '17'
+      run: |
+        python3 -m venv "$RUNNER_TEMP/apollo-migration"
+        source "$RUNNER_TEMP/apollo-migration/bin/activate"
+        python -m pip install PyMySQL 'psycopg[binary]'
+        scripts/sql/migration/mysql-to-postgresql/verify.sh
+        scripts/sql/migration/mysql-to-postgresql/verify.sh 1
     - name: Save Maven caches
       uses: ./.github/actions/save-maven-cache
       with:

@@ -5,6 +5,7 @@ Release Notes.
 Apollo 3.2.0
 
 ------------------
+* [Add opt-in PostgreSQL support for Apollo server databases and MySQL migration tooling](https://github.com/apolloconfig/apollo/pull/5751)
 
 ------------------
 All issues and pull requests are [here](https://github.com/apolloconfig/apollo/milestone/24?closed=1)

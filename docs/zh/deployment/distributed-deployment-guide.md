@@ -1646,3 +1646,7 @@ json
 > 大小写正确，否则将获取不到正确的配置，另可参考`config-service.cache.key.ignore-case`配置做兼容处理。
 
 > `config-service.incremental.change.enabled` 配置调整必须重启 config service 才能生效
+
+## PostgreSQL 预览
+
+PostgreSQL 建库和服务配置见 [PostgreSQL 主库部署](postgresql.md)。
