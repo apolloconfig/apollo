@@ -667,6 +667,39 @@ class ReleaseBranchInstanceControllerTest {
   }
 
   @Test
+  void canMergeBranchShouldDenyPortalUserWithModifyPermissionOnly() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasModifyNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(true);
+    when(unifiedPermissionValidator.hasReleaseNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(false);
+
+    assertThat(namespaceBranchController.canMergeBranch(APP_ID, ENV, CLUSTER, NAMESPACE)).isFalse();
+  }
+
+  @Test
+  void canMergeBranchShouldAllowPortalUserWithReleasePermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasModifyNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(false);
+    when(unifiedPermissionValidator.hasReleaseNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(true);
+
+    assertThat(namespaceBranchController.canMergeBranch(APP_ID, ENV, CLUSTER, NAMESPACE)).isTrue();
+  }
+
+  @Test
+  void canMergeBranchShouldDenyPortalUserWithoutModifyOrReleasePermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasModifyNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(false);
+    when(unifiedPermissionValidator.hasReleaseNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(false);
+
+    assertThat(namespaceBranchController.canMergeBranch(APP_ID, ENV, CLUSTER, NAMESPACE)).isFalse();
+  }
+
+  @Test
   void canUpdateBranchRulesShouldRequireUserTokenModifyPermission() {
     UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
     when(unifiedPermissionValidator.hasModifyNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))

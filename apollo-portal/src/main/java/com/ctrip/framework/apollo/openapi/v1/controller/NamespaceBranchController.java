@@ -192,11 +192,10 @@ public class NamespaceBranchController implements NamespaceBranchManagementApi {
   public boolean canMergeBranch(String appId, String env, String clusterName,
       String namespaceName) {
     String authType = UserIdentityContextHolder.getAuthType();
-    if (UserIdentityConstants.USER.equals(authType)) {
-      return unifiedPermissionValidator.hasModifyNamespacePermission(appId, env, clusterName,
-          namespaceName);
-    }
-    if (UserIdentityConstants.CONSUMER.equals(authType)
+    // Merging a gray-release branch publishes to the parent namespace, so every
+    // identity type must hold release permission, not just modify permission.
+    if (UserIdentityConstants.USER.equals(authType)
+        || UserIdentityConstants.CONSUMER.equals(authType)
         || UserIdentityConstants.USER_TOKEN.equals(authType)) {
       return unifiedPermissionValidator.hasReleaseNamespacePermission(appId, env, clusterName,
           namespaceName);
