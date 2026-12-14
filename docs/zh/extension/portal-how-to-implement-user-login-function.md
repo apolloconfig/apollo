@@ -634,10 +634,12 @@ class BuiltinAuthConfiguration {
 
 在已有 Portal 于内置认证和公司认证之间切换前，请确认：
 
-- 公司 `SecurityFilterChain` 必须放行 Apollo 的免认证 URL（包括 `/openapi/**`），不要把它们重定向到公司 SSO；这样有效的 OpenAPI 消费者 Token 请求才能到达 `ConsumerAuthenticationFilter`。启用 UserToken 时，应把 `UserTokenAuthenticationFilter` 放在用户名密码过滤器之前；当请求同时带有 Token 和已有会话时，保留 Token principal，公司 SSO 过滤器不要用会话用户覆盖它。
+- 公司 `SecurityFilterChain` 必须放行 Apollo 的免认证 URL（包括 `/openapi/**`），不要把它们重定向到公司 SSO；这样有效的 OpenAPI 消费者 Token 请求才能到达 `ConsumerAuthenticationFilter`。启用 UserToken 时，应把 `UserTokenAuthenticationFilter` 放在用户名密码过滤器之前；当 UserToken 请求同时带有已有 Portal 会话时，保留 Token principal，公司 SSO 过滤器不要用会话用户覆盖它。消费者 Token 客户端应避免携带 Portal 会话 Cookie：如果存在有效会话，`PortalUserSessionFilter` 会把请求标记为已认证，`ConsumerAuthenticationFilter` 会跳过消费者 Token 校验，于是请求会以会话用户的权限执行。
+- 如果选择不接入 `UserTokenAuthenticationFilter`，还应禁用 UserToken 的创建和轮换（例如拦截 `/openapi/v1/user-tokens` 下的管理接口），或在暴露这些操作时保留 Token 认证。否则 `PortalManagementController` 仍允许启用的公司用户创建无法在公司模式下通过认证的 Token。
 - 如果该安全链还配置了 JWT 资源服务器，对被 `UserTokenAuthenticationFilter.resolveUserToken` 识别为 UserToken 的 OpenAPI 请求跳过 JWT 转换/解析，与内置 OIDC 链保持一致；否则有效的 UserToken 可能在用户 Token 过滤器之前被拒绝。
 - 处理 `GET /user/logout` 时，需要让公司会话失效并清除 Spring Security 认证。Apollo 的 `DefaultLogoutHandler` 只会重定向到 `/`。
-- 与内置安全链的 CSRF 行为保持一致。内置链关闭了 CSRF；如果自定义链保留 CSRF，需要配置 Spring Security 以支持 Angular 的 `XSRF-TOKEN` Cookie 和 `X-XSRF-TOKEN` 请求头，并验证 `POST /openapi/v1/user-tokens` 等 Portal 写操作。
+- 与内置安全链的 CSRF 行为保持一致。内置链关闭了 CSRF；如果自定义链保留 CSRF，需要配置 Spring Security 以支持 Angular 的 `XSRF-TOKEN` Cookie 和 `X-XSRF-TOKEN` 请求头，并验证 `POST /openapi/v1/user-tokens` 等 Portal 写操作。像 `scripts/openapi/bash/openapi.sh` 这类只带 `Authorization` 请求头、没有 XSRF Cookie 的 Token API 客户端，在开启 CSRF 时写操作会收到 403。可以像内置链一样关闭 CSRF，或增加一条 CSRF 策略：对无状态 Token 请求放行，同时保留对会话 Cookie 写操作的防护，并验证两条路径。
+- 当浏览器通过 `/openapi/**` 访问且会话过期时，非 OIDC profile 下 `PortalUserSessionFilter` 会重定向到 `/signin`。由于 `/signin` 在 Apollo 的免认证 URL 列表中，需要让公司安全链接管 `/signin` 并重定向到公司 SSO，或自定义会话过期入口；否则会展示内置密码登录页，而当前公司认证配置并没有对应的表单登录处理器。
 - 角色、超级管理员状态和 UserToken 都以用户 ID 为键。请确保公司与内置认证的用户 ID 稳定且不冲突；对 ID 被重新映射的账号撤销 Token。
 - Portal 会话默认使用 JDBC 存储。切换 profile 前应使已有会话失效，或隔离会话存储，并验证另一 profile 签发的 Cookie 已不能继续访问。
 
