@@ -647,3 +647,14 @@ Built-in authentication: -Dspring.profiles.active=github,auth
 Enable only one mode at a time. Switching requires a restart; it is not a runtime hot switch.
 
 Before deployment, verify company login, logout, session expiration, calls to `/openapi/v1/*`, and built-in username/password login after switching back to `auth`. When upgrading Apollo, also review the startup scan scope, security chain, and dependency versions.
+
+#### 5. Production checks for the company SSO chain
+
+Before switching an existing Portal between built-in and company authentication, check the following:
+
+- The company `SecurityFilterChain` must permit Apollo's bypass URLs, including `/openapi/**`, instead of redirecting them to the company SSO. This lets valid OpenAPI consumer-token requests reach `ConsumerAuthenticationFilter`. If UserToken support is enabled, include `UserTokenAuthenticationFilter` before the username/password filter. When a request carries both a token and an existing session, preserve the token principal; the company SSO filter must not replace it with the session user.
+- If the chain also configures a JWT resource server, skip JWT conversion/resolution for OpenAPI requests recognized by `UserTokenAuthenticationFilter.resolveUserToken`, as the built-in OIDC chain does. Otherwise a valid UserToken can be rejected before the user-token filter.
+- Handle `GET /user/logout` by invalidating the company session and clearing the Spring Security authentication. Apollo's `DefaultLogoutHandler` only redirects to `/`.
+- Match the built-in chains' CSRF behavior. The built-in chains disable CSRF; if the custom chain keeps CSRF enabled, configure Spring Security for Angular's `XSRF-TOKEN` cookie and `X-XSRF-TOKEN` header, and verify Portal writes such as `POST /openapi/v1/user-tokens`.
+- Roles, super-admin status and UserTokens are keyed by user ID. Ensure company and built-in user IDs are stable and do not collide, and revoke tokens for accounts whose IDs are remapped.
+- Portal sessions use JDBC storage by default. Before switching profiles, invalidate existing sessions or isolate the session store, and verify that a cookie issued by the other profile no longer grants access.

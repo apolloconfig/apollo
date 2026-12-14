@@ -630,3 +630,14 @@ class BuiltinAuthConfiguration {
 
 上线前至少验证：公司登录、退出、会话过期、`/openapi/v1/*` 调用，以及切回 `auth` 后的账号密码登录。升级 Apollo 时，还应同步检查启动扫描范围、认证链和依赖版本。
 
+#### 5. 公司 SSO 安全链的生产检查
+
+在已有 Portal 于内置认证和公司认证之间切换前，请确认：
+
+- 公司 `SecurityFilterChain` 必须放行 Apollo 的免认证 URL（包括 `/openapi/**`），不要把它们重定向到公司 SSO；这样有效的 OpenAPI 消费者 Token 请求才能到达 `ConsumerAuthenticationFilter`。启用 UserToken 时，应把 `UserTokenAuthenticationFilter` 放在用户名密码过滤器之前；当请求同时带有 Token 和已有会话时，保留 Token principal，公司 SSO 过滤器不要用会话用户覆盖它。
+- 如果该安全链还配置了 JWT 资源服务器，对被 `UserTokenAuthenticationFilter.resolveUserToken` 识别为 UserToken 的 OpenAPI 请求跳过 JWT 转换/解析，与内置 OIDC 链保持一致；否则有效的 UserToken 可能在用户 Token 过滤器之前被拒绝。
+- 处理 `GET /user/logout` 时，需要让公司会话失效并清除 Spring Security 认证。Apollo 的 `DefaultLogoutHandler` 只会重定向到 `/`。
+- 与内置安全链的 CSRF 行为保持一致。内置链关闭了 CSRF；如果自定义链保留 CSRF，需要配置 Spring Security 以支持 Angular 的 `XSRF-TOKEN` Cookie 和 `X-XSRF-TOKEN` 请求头，并验证 `POST /openapi/v1/user-tokens` 等 Portal 写操作。
+- 角色、超级管理员状态和 UserToken 都以用户 ID 为键。请确保公司与内置认证的用户 ID 稳定且不冲突；对 ID 被重新映射的账号撤销 Token。
+- Portal 会话默认使用 JDBC 存储。切换 profile 前应使已有会话失效，或隔离会话存储，并验证另一 profile 签发的 Cookie 已不能继续访问。
+
