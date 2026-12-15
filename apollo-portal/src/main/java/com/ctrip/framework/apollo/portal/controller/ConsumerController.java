@@ -156,10 +156,11 @@ public class ConsumerController {
         if (Strings.isNullOrEmpty(env)) {
           continue;
         }
-        if (Env.UNKNOWN.equals(Env.transformEnv(env))) {
+        Env transformedEnv = Env.transformEnv(env);
+        if (Env.UNKNOWN.equals(transformedEnv)) {
           throw BadRequestException.invalidEnvFormat(env);
         }
-        envList.add(env);
+        envList.add(transformedEnv.getName());
       }
 
       List<ConsumerRole> consumeRoles = new ArrayList<>();

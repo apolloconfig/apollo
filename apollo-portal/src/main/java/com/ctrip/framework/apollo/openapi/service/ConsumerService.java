@@ -37,6 +37,7 @@ import com.ctrip.framework.apollo.portal.constant.RoleType;
 import com.ctrip.framework.apollo.portal.entity.bo.UserInfo;
 import com.ctrip.framework.apollo.portal.entity.po.Role;
 import com.ctrip.framework.apollo.portal.entity.vo.consumer.ConsumerInfo;
+import com.ctrip.framework.apollo.portal.environment.Env;
 import com.ctrip.framework.apollo.portal.repository.RoleRepository;
 import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.spi.UserService;
@@ -175,10 +176,18 @@ public class ConsumerService {
       throw new BadRequestException("Token is Illegal");
     }
 
-    Role namespaceModifyRole = rolePermissionService
-        .findRoleByRoleName(RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, env));
-    Role namespaceReleaseRole = rolePermissionService
-        .findRoleByRoleName(RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, env));
+    String normalizedEnv = env;
+    if (!Strings.isNullOrEmpty(env)) {
+      Env transformed = Env.transformEnv(env);
+      if (!Env.UNKNOWN.equals(transformed)) {
+        normalizedEnv = transformed.getName();
+      }
+    }
+
+    Role namespaceModifyRole = rolePermissionService.findRoleByRoleName(
+        RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, normalizedEnv));
+    Role namespaceReleaseRole = rolePermissionService.findRoleByRoleName(
+        RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, normalizedEnv));
 
     if (namespaceModifyRole == null || namespaceReleaseRole == null) {
       throw new BadRequestException(

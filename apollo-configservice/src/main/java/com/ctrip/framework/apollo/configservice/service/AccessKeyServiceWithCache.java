@@ -161,8 +161,9 @@ public class AccessKeyServiceWithCache implements InitializingBean, DisposableBe
   private void loadNewAndUpdatedAccessKeys() {
     boolean hasMore = true;
     Date currentTime = new Date();
-    Date cursorTime = lastTimeScanned.equals(new Date(0L)) ? lastTimeScanned
+    Date scanStartTime = lastTimeScanned.equals(new Date(0L)) ? lastTimeScanned
         : new Date(lastTimeScanned.getTime() - 1000);
+    Date cursorTime = scanStartTime;
     long cursorId = -1L;
 
     while (hasMore && !Thread.currentThread().isInterrupted()) {
@@ -183,6 +184,13 @@ public class AccessKeyServiceWithCache implements InitializingBean, DisposableBe
         cursorTime = last.getDataChangeLastModifiedTime();
         cursorId = last.getId();
       } else {
+        if (!accessKeyIdCache.isEmpty()) {
+          List<Long> deletedIds = accessKeyRepository
+              .findDeletedIdsByDataChangeLastModifiedTimeRange(scanStartTime, currentTime);
+          if (!CollectionUtils.isEmpty(deletedIds)) {
+            handleDeletedAccessKeys(Sets.newHashSet(deletedIds));
+          }
+        }
         lastTimeScanned = currentTime;
       }
     }

@@ -16,11 +16,16 @@
  */
 package com.ctrip.framework.apollo.biz.service;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 import com.ctrip.framework.apollo.biz.AbstractIntegrationTest;
 import com.ctrip.framework.apollo.biz.entity.AccessKey;
+import com.ctrip.framework.apollo.biz.repository.AccessKeyRepository;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import java.util.Date;
+import java.util.List;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -31,6 +36,8 @@ public class AccessKeyServiceTest extends AbstractIntegrationTest {
 
   @Autowired
   private AccessKeyService accessKeyService;
+  @Autowired
+  private AccessKeyRepository accessKeyRepository;
 
   @Test
   public void testCreate() {
@@ -53,6 +60,23 @@ public class AccessKeyServiceTest extends AbstractIntegrationTest {
       AccessKey entity = assembleAccessKey(appId, secret);
       accessKeyService.create(appId, entity);
     }
+  }
+
+  @Test
+  public void testBatchDeleteDisablesAndSoftDeletesCaseVariantKeys() {
+    AccessKey entity = assembleAccessKey("Billing", "billing-secret");
+    entity.setEnabled(true);
+    entity.setDataChangeCreatedBy("apollo");
+    AccessKey created = accessKeyService.create("Billing", entity);
+
+    Date start = new Date(System.currentTimeMillis() - 60_000L);
+    accessKeyService.batchDelete("billing", "apollo");
+    Date end = new Date(System.currentTimeMillis() + 60_000L);
+
+    assertTrue(accessKeyService.findByAppId("Billing").isEmpty());
+    List<Long> deletedIds =
+        accessKeyRepository.findDeletedIdsByDataChangeLastModifiedTimeRange(start, end);
+    assertEquals(List.of(created.getId()), deletedIds);
   }
 
   private AccessKey assembleAccessKey(String appId, String secret) {

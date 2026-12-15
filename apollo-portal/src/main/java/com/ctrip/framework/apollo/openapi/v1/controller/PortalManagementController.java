@@ -402,9 +402,9 @@ public class PortalManagementController implements PortalManagementApi {
         if (StringUtils.isEmpty(env)) {
           continue;
         }
-        parseEnv(env);
+        Env parsedEnv = parseEnv(env);
         consumerRoles.addAll(consumerService.assignNamespaceRoleToConsumer(token, appId,
-            namespaceName, env, currentUserId()));
+            namespaceName, parsedEnv.getName(), currentUserId()));
       }
       return ResponseEntity.ok(asObjects(consumerRoles));
     }

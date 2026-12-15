@@ -106,10 +106,8 @@ public class NamespaceBranchService {
         .findTopByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(appId, clusterName,
             namespaceName, branchName);
 
-    Release latestBranchRelease =
-        releaseService.findLatestActiveRelease(appId, branchName, namespaceName);
-
-    long latestBranchReleaseId = latestBranchRelease != null ? latestBranchRelease.getId() : 0;
+    long latestBranchReleaseId = resolveAndLockBranchReleaseId(appId, branchName, namespaceName,
+        newRules.getBranchStatus() == NamespaceBranchStatus.ACTIVE);
 
     newRules.setReleaseId(latestBranchReleaseId);
 
@@ -132,6 +130,22 @@ public class NamespaceBranchService {
           latestBranchReleaseId, latestBranchReleaseId, releaseOperation, releaseOperationContext,
           newRules.getDataChangeLastModifiedBy());
     }
+  }
+
+  private long resolveAndLockBranchReleaseId(String appId, String branchName, String namespaceName,
+      boolean lockRelease) {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      Release latestBranchRelease =
+          releaseService.findLatestActiveRelease(appId, branchName, namespaceName);
+      if (latestBranchRelease == null) {
+        return 0;
+      }
+      long releaseId = latestBranchRelease.getId();
+      if (!lockRelease || !releaseService.isBranchReleaseUnavailable(releaseId)) {
+        return releaseId;
+      }
+    }
+    throw new BadRequestException("Branch release is no longer available");
   }
 
   @Transactional

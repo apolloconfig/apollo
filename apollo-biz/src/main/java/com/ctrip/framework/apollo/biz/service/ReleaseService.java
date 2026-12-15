@@ -104,6 +104,10 @@ public class ReleaseService {
     return releaseRepository.findByIdAndIsAbandonedFalse(releaseId);
   }
 
+  public boolean isBranchReleaseUnavailable(long releaseId) {
+    return releaseRepository.anyRollbackReleaseUnavailable(Collections.singletonList(releaseId));
+  }
+
   public List<Release> findByReleaseIds(Set<Long> releaseIds) {
     Iterable<Release> releases = releaseRepository.findAllById(releaseIds);
     if (releases == null) {

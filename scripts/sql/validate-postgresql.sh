@@ -81,6 +81,19 @@ BEGIN
   INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('app-pub-2', 'TEST.common', true);
   DELETE FROM "AppNamespace" WHERE "AppId" IN ('app-ns-case', 'other-app', 'app-pub-1', 'app-pub-2');
 
+  IF to_regclass('"Cluster"') IS NOT NULL THEN
+    INSERT INTO "Cluster" ("AppId", "Name") VALUES ('Billing', 'East');
+    BEGIN
+      INSERT INTO "Cluster" ("AppId", "Name") VALUES ('Billing', 'east');
+      RAISE EXCEPTION 'Duplicate case-variant Cluster allowed';
+    EXCEPTION
+      WHEN unique_violation THEN NULL;
+    END;
+    UPDATE "Cluster" SET "IsDeleted" = true, "DeletedAt" = 1 WHERE "AppId" = 'Billing' AND "Name" = 'East';
+    INSERT INTO "Cluster" ("AppId", "Name") VALUES ('Billing', 'east');
+    DELETE FROM "Cluster" WHERE "AppId" = 'Billing';
+  END IF;
+
   IF to_regclass('"Namespace"') IS NOT NULL THEN
     INSERT INTO "Namespace" ("AppId", "ClusterName", "NamespaceName") VALUES ('Billing', 'Default', 'Flags');
     BEGIN

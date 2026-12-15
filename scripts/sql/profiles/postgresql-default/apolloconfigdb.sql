@@ -116,6 +116,7 @@ CREATE TABLE "Cluster" (
 CREATE UNIQUE INDEX "Cluster_UK_AppId_Name_DeletedAt" ON "Cluster" ("AppId","Name","DeletedAt");
 CREATE INDEX "Cluster_IX_ParentClusterId" ON "Cluster" ("ParentClusterId");
 CREATE INDEX "Cluster_DataChange_LastTime" ON "Cluster" ("DataChange_LastTime");
+CREATE UNIQUE INDEX "Cluster_UK_AppId_Name_Lower" ON "Cluster" (LOWER("AppId"), LOWER("Name")) WHERE "IsDeleted" = false;
 CREATE TRIGGER apollo_touch_last_time BEFORE UPDATE ON "Cluster" FOR EACH ROW EXECUTE FUNCTION apollo_touch_last_time();
 -- Dump of table commit
 -- ------------------------------------------------------------

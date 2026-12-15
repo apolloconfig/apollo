@@ -144,6 +144,43 @@ class PostgresqlReleaseCleanupTest {
   }
 
   @Test
+  void cleanupRechecksAfterWaitingForConcurrentGrayRuleUpdate() throws Exception {
+    TransactionTemplate separate = new TransactionTemplate(transactions);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    separate.executeWithoutResult(status -> jdbc.update("""
+        INSERT INTO "Release" ("Id", "ReleaseKey", "Configurations") VALUES
+        (908, 'cleanup-gray-race', '{}')
+        """));
+    try {
+      CompletableFuture<Integer> backend = new CompletableFuture<>();
+      CompletableFuture<Integer> cleanup = separate.execute(status -> {
+        assertFalse(releases.anyRollbackReleaseUnavailable(List.of(908L)));
+        CompletableFuture<Integer> result =
+            CompletableFuture.supplyAsync(() -> separate.execute(cleanupStatus -> {
+              backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+              return releases.deletePhysicallyIfUnreferencedByIdIn(List.of(908L));
+            }));
+        awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
+        jdbc.update("""
+            INSERT INTO "GrayReleaseRule" ("Id", "ReleaseId", "BranchStatus", "Rules")
+            VALUES (908, 908, 1, '[]')
+            """);
+        return result;
+      });
+      assertEquals(0, cleanup.get(10, TimeUnit.SECONDS));
+    } finally {
+      separate.executeWithoutResult(status -> {
+        jdbc.update("""
+            DELETE FROM "GrayReleaseRule" WHERE "Id" = 908
+            """);
+        jdbc.update("""
+            DELETE FROM "Release" WHERE "Id" = 908
+            """);
+      });
+    }
+  }
+
+  @Test
   void springInitializerKeepsPostgresqlFunctionBodyTogether() {
     jdbc.execute("CREATE SCHEMA apollo_initializer_test");
     jdbc.execute("SET LOCAL search_path TO apollo_initializer_test");
@@ -188,6 +225,23 @@ class PostgresqlReleaseCleanupTest {
     List<AccessKey> page3 = accessKeys.findPageByDataChangeLastModifiedTimeRange(
         last2.getDataChangeLastModifiedTime(), last2.getId(), endTime, PageRequest.of(0, 2));
     assertEquals(List.of(), page3);
+  }
+
+  @Test
+  void accessKeyDeletedIdsQueryFindsSoftDeletedRowsOnPostgresql() {
+    Timestamp insideWindow = Timestamp.valueOf("2026-01-02 00:00:01.000000");
+    jdbc.update(
+        """
+            INSERT INTO "AccessKey" ("Id", "AppId", "Secret", "IsEnabled", "IsDeleted", "DeletedAt", "DataChange_LastTime") VALUES
+            (921, 'ak-del', 's-active', true, false, 0, ?),
+            (922, 'ak-del', 's-deleted', false, true, 12345, ?)
+            """,
+        insideWindow, insideWindow);
+    Date start = Timestamp.valueOf("2026-01-02 00:00:00.000000");
+    Date end = Timestamp.valueOf("2026-01-02 00:00:02.000000");
+
+    assertEquals(List.of(922L),
+        accessKeys.findDeletedIdsByDataChangeLastModifiedTimeRange(start, end));
   }
 
   private void awaitCleanupLock(int backend) {

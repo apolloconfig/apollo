@@ -35,14 +35,17 @@ public class AdminService {
   private final AppNamespaceService appNamespaceService;
   private final ClusterService clusterService;
   private final NamespaceService namespaceService;
+  private final AccessKeyService accessKeyService;
 
   public AdminService(final AppService appService,
       final @Lazy AppNamespaceService appNamespaceService,
-      final @Lazy ClusterService clusterService, final @Lazy NamespaceService namespaceService) {
+      final @Lazy ClusterService clusterService, final @Lazy NamespaceService namespaceService,
+      final @Lazy AccessKeyService accessKeyService) {
     this.appService = appService;
     this.appNamespaceService = appNamespaceService;
     this.clusterService = clusterService;
     this.namespaceService = namespaceService;
+    this.accessKeyService = accessKeyService;
   }
 
   @Transactional
@@ -79,7 +82,10 @@ public class AdminService {
     // 2. delete appNamespace
     appNamespaceService.batchDelete(appId, operator);
 
-    // 3. delete app
+    // 3. revoke access keys before deleting app so case-variant reuse cannot inherit stale secrets
+    accessKeyService.batchDelete(appId, operator);
+
+    // 4. delete app
     appService.delete(app.getId(), operator);
   }
 }

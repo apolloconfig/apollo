@@ -98,4 +98,17 @@ public class AccessKeyService {
 
     auditService.audit(AccessKey.class.getSimpleName(), id, Audit.OP.DELETE, operator);
   }
+
+  @Transactional
+  public void batchDelete(String appId, String operator) {
+    List<AccessKey> accessKeys = accessKeyRepository.findByAppIdIgnoreCase(appId);
+    for (AccessKey accessKey : accessKeys) {
+      accessKey.setEnabled(false);
+      accessKey.setDeleted(Boolean.TRUE);
+      accessKey.setDataChangeLastModifiedBy(operator);
+      accessKeyRepository.save(accessKey);
+      auditService.audit(AccessKey.class.getSimpleName(), accessKey.getId(), Audit.OP.DELETE,
+          operator);
+    }
+  }
 }

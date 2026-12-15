@@ -129,6 +129,9 @@ public class ApolloPostgresqlConverterUtil {
           "CREATE UNIQUE INDEX \"AppNamespace_UK_AppId_Name_Lower\" ON \"AppNamespace\" (LOWER(\"AppId\"), LOWER(\"Name\")) WHERE \"IsDeleted\" = false;");
       indexes.add(
           "CREATE UNIQUE INDEX \"AppNamespace_UK_Public_Name_Lower\" ON \"AppNamespace\" (LOWER(\"Name\")) WHERE \"IsPublic\" = true AND \"IsDeleted\" = false;");
+    } else if ("\"Cluster\"".equals(tableName)) {
+      indexes.add(
+          "CREATE UNIQUE INDEX \"Cluster_UK_AppId_Name_Lower\" ON \"Cluster\" (LOWER(\"AppId\"), LOWER(\"Name\")) WHERE \"IsDeleted\" = false;");
     } else if ("\"Namespace\"".equals(tableName)) {
       indexes.add(
           "CREATE UNIQUE INDEX \"Namespace_UK_AppId_ClusterName_NamespaceName_Lower\" ON \"Namespace\" (LOWER(\"AppId\"), LOWER(\"ClusterName\"), LOWER(\"NamespaceName\")) WHERE \"IsDeleted\" = false;");

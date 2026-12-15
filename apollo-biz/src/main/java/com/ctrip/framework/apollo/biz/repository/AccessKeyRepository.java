@@ -25,13 +25,16 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-public interface AccessKeyRepository extends JpaRepository<AccessKey, Long> {
+public interface AccessKeyRepository
+    extends JpaRepository<AccessKey, Long>, AccessKeyRepositoryCustom {
 
   long countByAppId(String appId);
 
   AccessKey findOneByAppIdAndId(String appId, long id);
 
   List<AccessKey> findByAppId(String appId);
+
+  List<AccessKey> findByAppIdIgnoreCase(String appId);
 
   List<AccessKey> findFirst500ByDataChangeLastModifiedTimeGreaterThanOrderByDataChangeLastModifiedTimeAsc(
       Date date);

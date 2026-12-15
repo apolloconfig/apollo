@@ -46,13 +46,15 @@ public class AdminServiceUnitTest {
   private ClusterService clusterService;
   @Mock
   private NamespaceService namespaceService;
+  @Mock
+  private AccessKeyService accessKeyService;
 
   private AdminService adminService;
 
   @Before
   public void setUp() {
-    adminService =
-        new AdminService(appService, appNamespaceService, clusterService, namespaceService);
+    adminService = new AdminService(appService, appNamespaceService, clusterService,
+        namespaceService, accessKeyService);
   }
 
   @Test
@@ -74,6 +76,17 @@ public class AdminServiceUnitTest {
 
     App created = adminService.createNewApp(inputApp());
     assertSame(saved, created);
+  }
+
+  @Test
+  public void deleteApp_revokesAccessKeysBeforeDeletingApp() {
+    App app = savedApp();
+
+    adminService.deleteApp(app, OPERATOR);
+
+    verify(appNamespaceService).batchDelete(APP_ID, OPERATOR);
+    verify(accessKeyService).batchDelete(APP_ID, OPERATOR);
+    verify(appService).delete(1L, OPERATOR);
   }
 
   private App inputApp() {

@@ -323,6 +323,31 @@ public class AccessKeyServiceWithCacheTest {
     }
   }
 
+  @Test
+  public void testScanEvictsDeletedAccessKeyBeforeRebuild() throws Exception {
+    when(bizConfig.accessKeyCacheRebuildInterval()).thenReturn(60);
+    when(bizConfig.accessKeyCacheRebuildIntervalTimeUnit()).thenReturn(TimeUnit.MINUTES);
+    AccessKeyServiceWithCache service =
+        new AccessKeyServiceWithCache(accessKeyRepository, bizConfig);
+
+    AccessKey enabledKey =
+        assembleAccessKey(1L, "Billing", "secret-1", true, false, 1577808000000L);
+    AtomicBoolean deleted = new AtomicBoolean(false);
+    when(accessKeyRepository.findPageByDataChangeLastModifiedTimeRange(any(), anyLong(), any(),
+        any())).thenAnswer(invocation -> deleted.get() ? List.of() : List.of(enabledKey));
+    when(accessKeyRepository.findDeletedIdsByDataChangeLastModifiedTimeRange(any(), any()))
+        .thenAnswer(invocation -> deleted.get() ? List.of(1L) : List.of());
+
+    service.afterPropertiesSet();
+    try {
+      assertThat(service.getAvailableSecrets("billing")).containsExactly("secret-1");
+      deleted.set(true);
+      await().untilAsserted(() -> assertThat(service.getAvailableSecrets("billing")).isEmpty());
+    } finally {
+      service.destroy();
+    }
+  }
+
   public AccessKey assembleAccessKey(Long id, String appId, String secret, boolean enabled,
       boolean deleted, long dataChangeLastModifiedTime) {
     AccessKey accessKey = new AccessKey();
