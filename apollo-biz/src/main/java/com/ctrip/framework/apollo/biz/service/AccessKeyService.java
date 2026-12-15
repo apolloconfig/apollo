@@ -77,9 +77,11 @@ public class AccessKeyService {
 
   @Transactional
   public AccessKey update(String appId, AccessKey entity) {
-    App app = appRepository.findByAppIdForUpdate(appId);
-    if (app == null || app.isDeleted()) {
-      throw BadRequestException.appNotExists(appId);
+    if (entity.isEnabled()) {
+      App app = appRepository.findByAppIdForUpdate(appId);
+      if (app == null || app.isDeleted()) {
+        throw BadRequestException.appNotExists(appId);
+      }
     }
 
     long id = entity.getId();

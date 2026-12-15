@@ -17,6 +17,7 @@
 package com.ctrip.framework.apollo.biz.service;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -128,6 +129,37 @@ public class AccessKeyServiceTest extends AbstractIntegrationTest {
     assertEquals(1, surviving.size());
     assertEquals(savedLowerKey.getId(), surviving.get(0).getId());
     assertTrue(surviving.get(0).isEnabled());
+  }
+
+  @Test
+  public void testUpdateAllowsDisablingOrphanedKeyButRejectsEnabling() {
+    String appId = "orphanedApp";
+    App app = saveApp(appId);
+    AccessKey entity = assembleAccessKey(appId, "orphan-secret");
+    entity.setEnabled(true);
+    entity.setDataChangeCreatedBy("apollo");
+    AccessKey created = accessKeyService.create(appId, entity);
+
+    app.setDeleted(true);
+    appRepository.save(app);
+
+    AccessKey reEnable = new AccessKey();
+    reEnable.setId(created.getId());
+    reEnable.setMode(created.getMode());
+    reEnable.setEnabled(true);
+    reEnable.setDataChangeLastModifiedBy("apollo");
+    assertThrows(BadRequestException.class, () -> accessKeyService.update(appId, reEnable));
+
+    AccessKey disable = new AccessKey();
+    disable.setId(created.getId());
+    disable.setMode(created.getMode());
+    disable.setEnabled(false);
+    disable.setDataChangeLastModifiedBy("apollo");
+    AccessKey disabled = accessKeyService.update(appId, disable);
+    assertFalse(disabled.isEnabled());
+
+    accessKeyService.delete(appId, created.getId(), "apollo");
+    assertTrue(accessKeyService.findByAppId(appId).isEmpty());
   }
 
   private App saveApp(String appId) {
