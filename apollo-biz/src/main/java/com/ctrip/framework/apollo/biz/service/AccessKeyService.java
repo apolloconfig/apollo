@@ -19,8 +19,13 @@ package com.ctrip.framework.apollo.biz.service;
 import com.ctrip.framework.apollo.biz.entity.AccessKey;
 import com.ctrip.framework.apollo.biz.entity.Audit;
 import com.ctrip.framework.apollo.biz.repository.AccessKeyRepository;
+import com.ctrip.framework.apollo.biz.repository.AppRepository;
+import com.ctrip.framework.apollo.common.entity.App;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,10 +38,13 @@ public class AccessKeyService {
   private static final int ACCESSKEY_COUNT_LIMIT = 5;
 
   private final AccessKeyRepository accessKeyRepository;
+  private final AppRepository appRepository;
   private final AuditService auditService;
 
-  public AccessKeyService(AccessKeyRepository accessKeyRepository, AuditService auditService) {
+  public AccessKeyService(AccessKeyRepository accessKeyRepository, AppRepository appRepository,
+      AuditService auditService) {
     this.accessKeyRepository = accessKeyRepository;
+    this.appRepository = appRepository;
     this.auditService = auditService;
   }
 
@@ -46,6 +54,11 @@ public class AccessKeyService {
 
   @Transactional
   public AccessKey create(String appId, AccessKey entity) {
+    App app = appRepository.findByAppIdForUpdate(appId);
+    if (app == null || app.isDeleted()) {
+      throw BadRequestException.appNotExists(appId);
+    }
+
     long count = accessKeyRepository.countByAppId(appId);
     if (count >= ACCESSKEY_COUNT_LIMIT) {
       throw new BadRequestException("AccessKeys count limit exceeded");
@@ -64,6 +77,11 @@ public class AccessKeyService {
 
   @Transactional
   public AccessKey update(String appId, AccessKey entity) {
+    App app = appRepository.findByAppIdForUpdate(appId);
+    if (app == null || app.isDeleted()) {
+      throw BadRequestException.appNotExists(appId);
+    }
+
     long id = entity.getId();
     String operator = entity.getDataChangeLastModifiedBy();
 
@@ -101,8 +119,19 @@ public class AccessKeyService {
 
   @Transactional
   public void batchDelete(String appId, String operator) {
+    Set<String> otherLiveAppIds = new HashSet<>();
+    for (App liveApp : appRepository.findByAppIdIgnoreCase(appId)) {
+      if (!liveApp.isDeleted() && !Objects.equals(liveApp.getAppId(), appId)) {
+        otherLiveAppIds.add(liveApp.getAppId());
+      }
+    }
+
     List<AccessKey> accessKeys = accessKeyRepository.findByAppIdIgnoreCase(appId);
     for (AccessKey accessKey : accessKeys) {
+      if (!Objects.equals(accessKey.getAppId(), appId)
+          && otherLiveAppIds.contains(accessKey.getAppId())) {
+        continue;
+      }
       accessKey.setEnabled(false);
       accessKey.setDeleted(Boolean.TRUE);
       accessKey.setDataChangeLastModifiedBy(operator);

@@ -17,6 +17,9 @@
 package com.ctrip.framework.apollo.biz.service;
 
 import com.ctrip.framework.apollo.biz.entity.Cluster;
+import com.ctrip.framework.apollo.biz.message.MessageSender;
+import com.ctrip.framework.apollo.biz.message.Topics;
+import com.ctrip.framework.apollo.biz.utils.ReleaseMessageKeyGenerator;
 import com.ctrip.framework.apollo.common.entity.App;
 import com.ctrip.framework.apollo.core.ConfigConsts;
 import java.util.List;
@@ -35,17 +38,22 @@ public class AdminService {
   private final AppNamespaceService appNamespaceService;
   private final ClusterService clusterService;
   private final NamespaceService namespaceService;
+  private final ReleaseService releaseService;
   private final AccessKeyService accessKeyService;
+  private final MessageSender messageSender;
 
   public AdminService(final AppService appService,
       final @Lazy AppNamespaceService appNamespaceService,
       final @Lazy ClusterService clusterService, final @Lazy NamespaceService namespaceService,
-      final @Lazy AccessKeyService accessKeyService) {
+      final @Lazy ReleaseService releaseService, final @Lazy AccessKeyService accessKeyService,
+      final @Lazy MessageSender messageSender) {
     this.appService = appService;
     this.appNamespaceService = appNamespaceService;
     this.clusterService = clusterService;
     this.namespaceService = namespaceService;
+    this.releaseService = releaseService;
     this.accessKeyService = accessKeyService;
+    this.messageSender = messageSender;
   }
 
   @Transactional
@@ -66,7 +74,11 @@ public class AdminService {
 
   @Transactional
   public void deleteApp(App app, String operator) {
-    String appId = app.getAppId();
+    App managedApp = appService.findOneForUpdate(app.getId());
+    if (managedApp == null || managedApp.isDeleted()) {
+      return;
+    }
+    String appId = managedApp.getAppId();
 
     logger.info("{} is deleting App:{}", operator, appId);
 
@@ -79,13 +91,27 @@ public class AdminService {
       }
     }
 
-    // 2. delete appNamespace
+    // 2. delete any remaining releases (for example from previously deleted gray branches)
+    List<Object[]> remainingReleaseNamespaces =
+        releaseService.findDistinctClusterAndNamespaceByAppId(appId);
+    if (Objects.nonNull(remainingReleaseNamespaces) && !remainingReleaseNamespaces.isEmpty()) {
+      releaseService.batchDelete(appId, operator);
+      for (Object[] clusterAndNamespace : remainingReleaseNamespaces) {
+        String clusterName = (String) clusterAndNamespace[0];
+        String namespaceName = (String) clusterAndNamespace[1];
+        messageSender.sendMessage(
+            ReleaseMessageKeyGenerator.generate(appId, clusterName, namespaceName),
+            Topics.APOLLO_RELEASE_TOPIC);
+      }
+    }
+
+    // 3. delete appNamespace
     appNamespaceService.batchDelete(appId, operator);
 
-    // 3. revoke access keys before deleting app so case-variant reuse cannot inherit stale secrets
+    // 4. revoke access keys before deleting app so case-variant reuse cannot inherit stale secrets
     accessKeyService.batchDelete(appId, operator);
 
-    // 4. delete app
-    appService.delete(app.getId(), operator);
+    // 5. delete app
+    appService.delete(managedApp.getId(), operator);
   }
 }

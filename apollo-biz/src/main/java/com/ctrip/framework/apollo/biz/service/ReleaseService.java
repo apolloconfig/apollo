@@ -665,4 +665,13 @@ public class ReleaseService {
     return releaseRepository.batchDelete(appId, clusterName, namespaceName, operator);
   }
 
+  public List<Object[]> findDistinctClusterAndNamespaceByAppId(String appId) {
+    return releaseRepository.findDistinctClusterAndNamespaceByAppId(appId);
+  }
+
+  @Transactional
+  public int batchDelete(String appId, String operator) {
+    return releaseRepository.batchDeleteByAppId(appId, operator);
+  }
+
 }

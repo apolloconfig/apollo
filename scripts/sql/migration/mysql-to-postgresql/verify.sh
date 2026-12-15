@@ -67,7 +67,7 @@ import json
 import os
 import pymysql
 import psycopg
-from migrate import MigrationError, migrate
+from migrate import MigrationError, check_case_collisions, migrate
 
 def connect_mysql(database):
     return pymysql.connect(
@@ -93,6 +93,31 @@ with connect_mysql("ApolloConfigDB") as source:
             ("config-service.cache.key.ignore-case",),
         )
     source.commit()
+
+# Preflight must reject active case-variant duplicates (e.g. Cluster in utf8mb4_bin).
+with connect_mysql("ApolloConfigDB") as source:
+    with source.cursor() as cursor:
+        cursor.execute("""
+            CREATE TABLE `_VerifyCaseCluster` (
+                `Id` int unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                `Name` varchar(32) COLLATE utf8mb4_bin NOT NULL,
+                `AppId` varchar(64) COLLATE utf8mb4_bin NOT NULL,
+                `IsDeleted` bit(1) NOT NULL DEFAULT b'0'
+            )
+        """)
+        cursor.execute("""
+            INSERT INTO `_VerifyCaseCluster` (`Name`, `AppId`, `IsDeleted`) VALUES
+            ('default', 'case-app', b'0'), ('DEFAULT', 'case-app', b'0')
+        """)
+    try:
+        try:
+            check_case_collisions(source, {"Cluster": "_VerifyCaseCluster"})
+            raise AssertionError("Expected MigrationError on active Cluster case collision")
+        except MigrationError as error:
+            assert "Cluster" in str(error), str(error)
+    finally:
+        with source.cursor() as cursor:
+            cursor.execute("DROP TABLE `_VerifyCaseCluster`")
 
 # Preflight must reject non-null DATETIME columns when --source-timezone is omitted.
 with connect_mysql("ApolloPortalDB") as source, psycopg.connect(dbname="apolloportaldb") as target:

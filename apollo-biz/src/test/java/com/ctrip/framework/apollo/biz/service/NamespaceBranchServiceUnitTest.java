@@ -18,13 +18,18 @@ package com.ctrip.framework.apollo.biz.service;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.ctrip.framework.apollo.biz.entity.Cluster;
 import com.ctrip.framework.apollo.biz.entity.GrayReleaseRule;
 import com.ctrip.framework.apollo.biz.entity.Release;
 import com.ctrip.framework.apollo.biz.repository.GrayReleaseRuleRepository;
 import com.ctrip.framework.apollo.common.constants.NamespaceBranchStatus;
+import com.ctrip.framework.apollo.common.constants.ReleaseOperation;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import org.junit.Before;
 import org.junit.Test;
@@ -88,6 +93,44 @@ public class NamespaceBranchServiceUnitTest {
 
     assertThrows(BadRequestException.class,
         () -> service.updateBranchGrayRules(APP_ID, CLUSTER, NAMESPACE, BRANCH, activeRule()));
+  }
+
+  @Test
+  public void deleteBranchLocksRechecksAndReusesBranchReleaseId() {
+    Cluster parentCluster = new Cluster();
+    parentCluster.setId(10L);
+    parentCluster.setAppId(APP_ID);
+    parentCluster.setName(CLUSTER);
+
+    Cluster branchCluster = new Cluster();
+    branchCluster.setId(20L);
+    branchCluster.setAppId(APP_ID);
+    branchCluster.setName(BRANCH);
+    branchCluster.setParentClusterId(10L);
+
+    when(clusterService.findOne(APP_ID, BRANCH)).thenReturn(branchCluster);
+    when(clusterService.findOne(APP_ID, CLUSTER)).thenReturn(parentCluster);
+
+    Release stale = new Release();
+    stale.setId(101L);
+    Release current = new Release();
+    current.setId(102L);
+    when(releaseService.findLatestActiveRelease(APP_ID, BRANCH, NAMESPACE)).thenReturn(stale,
+        current);
+    when(releaseService.isBranchReleaseUnavailable(101L)).thenReturn(true);
+    when(releaseService.isBranchReleaseUnavailable(102L)).thenReturn(false);
+
+    service.deleteBranch(APP_ID, CLUSTER, NAMESPACE, BRANCH, NamespaceBranchStatus.DELETED,
+        "apollo");
+
+    verify(releaseService, times(2)).findLatestActiveRelease(APP_ID, BRANCH, NAMESPACE);
+    verify(releaseService).isBranchReleaseUnavailable(101L);
+    verify(releaseService).isBranchReleaseUnavailable(102L);
+    verify(grayReleaseRuleRepository)
+        .save(argThat(rule -> Long.valueOf(102L).equals(rule.getReleaseId())));
+    verify(releaseHistoryService).createReleaseHistory(eq(APP_ID), eq(CLUSTER), eq(NAMESPACE),
+        eq(BRANCH), eq(102L), eq(102L), eq(ReleaseOperation.ABANDON_GRAY_RELEASE), eq(null),
+        eq("apollo"));
   }
 
   private GrayReleaseRule activeRule() {

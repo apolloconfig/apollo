@@ -18,11 +18,14 @@ package com.ctrip.framework.apollo.biz.service;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import com.ctrip.framework.apollo.biz.AbstractIntegrationTest;
 import com.ctrip.framework.apollo.biz.entity.AccessKey;
 import com.ctrip.framework.apollo.biz.repository.AccessKeyRepository;
+import com.ctrip.framework.apollo.biz.repository.AppRepository;
+import com.ctrip.framework.apollo.common.entity.App;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import java.util.Date;
 import java.util.List;
@@ -38,10 +41,13 @@ public class AccessKeyServiceTest extends AbstractIntegrationTest {
   private AccessKeyService accessKeyService;
   @Autowired
   private AccessKeyRepository accessKeyRepository;
+  @Autowired
+  private AppRepository appRepository;
 
   @Test
   public void testCreate() {
     String appId = "someAppId";
+    saveApp(appId);
     String secret = "someSecret";
     AccessKey entity = assembleAccessKey(appId, secret);
 
@@ -50,24 +56,45 @@ public class AccessKeyServiceTest extends AbstractIntegrationTest {
     assertNotNull(accessKey);
   }
 
-  @Test(expected = BadRequestException.class)
+  @Test
   public void testCreateWithException() {
     String appId = "someAppId";
+    saveApp(appId);
     String secret = "someSecret";
     int maxCount = 5;
 
-    for (int i = 0; i <= maxCount; i++) {
+    for (int i = 0; i < maxCount; i++) {
       AccessKey entity = assembleAccessKey(appId, secret);
       accessKeyService.create(appId, entity);
     }
+
+    BadRequestException exception = assertThrows(BadRequestException.class,
+        () -> accessKeyService.create(appId, assembleAccessKey(appId, secret)));
+    assertEquals("AccessKeys count limit exceeded", exception.getMessage());
   }
 
   @Test
-  public void testBatchDeleteDisablesAndSoftDeletesCaseVariantKeys() {
+  public void testCreateRejectsMissingOrDeletedApp() {
+    assertThrows(BadRequestException.class,
+        () -> accessKeyService.create("missingApp", assembleAccessKey("missingApp", "s")));
+
+    App deleted = saveApp("deletedApp");
+    deleted.setDeleted(true);
+    appRepository.save(deleted);
+    assertThrows(BadRequestException.class,
+        () -> accessKeyService.create("deletedApp", assembleAccessKey("deletedApp", "s")));
+  }
+
+  @Test
+  public void testBatchDeleteDisablesAndSoftDeletesOrphanCaseVariantKeys() {
+    App app = saveApp("Billing");
     AccessKey entity = assembleAccessKey("Billing", "billing-secret");
     entity.setEnabled(true);
     entity.setDataChangeCreatedBy("apollo");
     AccessKey created = accessKeyService.create("Billing", entity);
+
+    app.setDeleted(true);
+    appRepository.save(app);
 
     Date start = new Date(System.currentTimeMillis() - 60_000L);
     accessKeyService.batchDelete("billing", "apollo");
@@ -77,6 +104,43 @@ public class AccessKeyServiceTest extends AbstractIntegrationTest {
     List<Long> deletedIds =
         accessKeyRepository.findDeletedIdsByDataChangeLastModifiedTimeRange(start, end);
     assertEquals(List.of(created.getId()), deletedIds);
+  }
+
+  @Test
+  public void testBatchDeletePreservesCaseVariantKeysOwnedByDistinctLiveApp() {
+    saveApp("Billing");
+    saveApp("billing");
+
+    AccessKey upperKey = assembleAccessKey("Billing", "upper-secret");
+    upperKey.setEnabled(true);
+    upperKey.setDataChangeCreatedBy("apollo");
+    accessKeyService.create("Billing", upperKey);
+
+    AccessKey lowerKey = assembleAccessKey("billing", "lower-secret");
+    lowerKey.setEnabled(true);
+    lowerKey.setDataChangeCreatedBy("apollo");
+    AccessKey savedLowerKey = accessKeyService.create("billing", lowerKey);
+
+    accessKeyService.batchDelete("Billing", "apollo");
+
+    assertTrue(accessKeyService.findByAppId("Billing").isEmpty());
+    List<AccessKey> surviving = accessKeyService.findByAppId("billing");
+    assertEquals(1, surviving.size());
+    assertEquals(savedLowerKey.getId(), surviving.get(0).getId());
+    assertTrue(surviving.get(0).isEnabled());
+  }
+
+  private App saveApp(String appId) {
+    App app = new App();
+    app.setAppId(appId);
+    app.setName(appId);
+    app.setOrgId("TEST");
+    app.setOrgName("Test");
+    app.setOwnerName("apollo");
+    app.setOwnerEmail("apollo@example.com");
+    app.setDataChangeCreatedBy("apollo");
+    app.setDataChangeLastModifiedBy("apollo");
+    return appRepository.save(app);
   }
 
   private AccessKey assembleAccessKey(String appId, String secret) {

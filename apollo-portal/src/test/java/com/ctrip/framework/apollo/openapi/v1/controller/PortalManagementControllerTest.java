@@ -721,22 +721,23 @@ public class PortalManagementControllerTest {
     assertThrows(AccessDeniedException.class, () -> controller.getPageSettings());
   }
 
-  @Test
-  public void assignRoleToConsumerShouldNormalizeLowercaseEnv() {
+  @ParameterizedTest
+  @ValueSource(strings = {"FWS", "dev"})
+  public void assignRoleToConsumerShouldPreserveRequestedEnvScope(String env) {
     when(userInfoHolder.getUser()).thenReturn(new UserInfo("operator"));
     NamespaceDTO body = new NamespaceDTO();
     body.setAppId("someApp");
     body.setNamespaceName("application");
     ConsumerRole role = new ConsumerRole();
-    when(consumerService.assignNamespaceRoleToConsumer("token-1", "someApp", "application", "DEV",
+    when(consumerService.assignNamespaceRoleToConsumer("token-1", "someApp", "application", env,
         "operator")).thenReturn(List.of(role));
 
     ResponseEntity<List<Object>> response =
-        controller.assignRoleToConsumer("token-1", "NamespaceRole", body, "dev");
+        controller.assignRoleToConsumer("token-1", "NamespaceRole", body, env);
 
     assertEquals(200, response.getStatusCode().value());
     assertEquals(1, response.getBody().size());
-    verify(consumerService).assignNamespaceRoleToConsumer("token-1", "someApp", "application", "DEV",
+    verify(consumerService).assignNamespaceRoleToConsumer("token-1", "someApp", "application", env,
         "operator");
   }
 }

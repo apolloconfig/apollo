@@ -59,6 +59,15 @@ public interface ReleaseRepository extends JpaRepository<Release, Long>, Release
       + "and namespaceName = ?3 and isDeleted = false")
   int batchDelete(String appId, String clusterName, String namespaceName, String operator);
 
+  @Query("SELECT DISTINCT r.clusterName, r.namespaceName FROM Release r WHERE r.appId = ?1")
+  List<Object[]> findDistinctClusterAndNamespaceByAppId(String appId);
+
+  @Modifying
+  @Query("update Release set isDeleted = true, "
+      + "deletedAt = :#{T(java.lang.System).currentTimeMillis()}, "
+      + "dataChangeLastModifiedBy = ?2 where appId = ?1 and isDeleted = false")
+  int batchDeleteByAppId(String appId, String operator);
+
 
   // For release history conversion program, need to delete after conversion it done
   List<Release> findByAppIdAndClusterNameAndNamespaceNameOrderByIdAsc(String appId,

@@ -82,6 +82,34 @@ def check_server_config(source, source_table):
             )
 
 
+CASE_UNIQUE_CHECKS = (
+    ("App", ("AppId",), "`IsDeleted` = 0"),
+    ("AppNamespace", ("AppId", "Name"), "`IsDeleted` = 0"),
+    ("AppNamespace", ("Name",), "`IsPublic` = 1 AND `IsDeleted` = 0"),
+    ("Cluster", ("AppId", "Name"), "`IsDeleted` = 0"),
+    ("Namespace", ("AppId", "ClusterName", "NamespaceName"), "`IsDeleted` = 0"),
+)
+
+
+def check_case_collisions(source, source_business):
+    with source.cursor() as cursor:
+        for table, columns, condition in CASE_UNIQUE_CHECKS:
+            source_table = source_business.get(table)
+            if not source_table:
+                continue
+            group_by = ", ".join(f"LOWER({mysql_identifier(col)})" for col in columns)
+            cursor.execute(
+                "SELECT 1 FROM "
+                + mysql_identifier(source_table)
+                + f" WHERE {condition} GROUP BY {group_by} HAVING COUNT(*) > 1 LIMIT 1"
+            )
+            if cursor.fetchone() is not None:
+                raise MigrationError(
+                    f"{table}: active rows collide case-insensitively on ({', '.join(columns)}); "
+                    "resolve duplicates before migrating to PostgreSQL"
+                )
+
+
 def normalized_row(row, types, is_datetime, source_tz):
     result = []
     for value, data_type, col_is_datetime in zip(row, types, is_datetime, strict=True):
@@ -209,6 +237,7 @@ def migrate(source, target, apply, source_timezone=None):
     if "ServerConfig" not in tables:
         raise MigrationError("Expected matching Apollo tables in both databases")
     check_server_config(source, source_business["ServerConfig"])
+    check_case_collisions(source, source_business)
     relations = sql.SQL(", ").join(map(sql.Identifier, tables))
     target.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT").format(relations))
     # The target must be initialized with the seedless installation script.

@@ -18,14 +18,19 @@ package com.ctrip.framework.apollo.biz.repository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import com.ctrip.framework.apollo.biz.BizTestConfiguration;
 import com.ctrip.framework.apollo.biz.entity.AccessKey;
+import com.ctrip.framework.apollo.biz.service.AccessKeyService;
+import com.ctrip.framework.apollo.common.entity.App;
+import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import java.sql.Timestamp;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -58,6 +63,10 @@ class PostgresqlReleaseCleanupTest {
   private ReleaseHistoryRepository history;
   @Autowired
   private AccessKeyRepository accessKeys;
+  @Autowired
+  private AccessKeyService accessKeyService;
+  @Autowired
+  private AppRepository apps;
   @Autowired
   private PlatformTransactionManager transactions;
 
@@ -175,6 +184,92 @@ class PostgresqlReleaseCleanupTest {
             """);
         jdbc.update("""
             DELETE FROM "Release" WHERE "Id" = 908
+            """);
+      });
+    }
+  }
+
+  @Test
+  void cleanupRechecksAfterWaitingForConcurrentBranchDeletion() throws Exception {
+    TransactionTemplate separate = new TransactionTemplate(transactions);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    separate.executeWithoutResult(status -> jdbc.update("""
+        INSERT INTO "Release" ("Id", "ReleaseKey", "Configurations") VALUES
+        (909, 'cleanup-branch-delete-race', '{}')
+        """));
+    try {
+      CompletableFuture<Integer> backend = new CompletableFuture<>();
+      CompletableFuture<Integer> cleanup = separate.execute(status -> {
+        assertFalse(releases.anyRollbackReleaseUnavailable(List.of(909L)));
+        CompletableFuture<Integer> result =
+            CompletableFuture.supplyAsync(() -> separate.execute(cleanupStatus -> {
+              backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+              return releases.deletePhysicallyIfUnreferencedByIdIn(List.of(909L));
+            }));
+        awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
+        jdbc.update(
+            """
+                INSERT INTO "ReleaseHistory" ("Id", "ReleaseId", "PreviousReleaseId", "Operation", "OperationContext")
+                VALUES (909, 909, 909, 4, '{}')
+                """);
+        return result;
+      });
+      assertEquals(0, cleanup.get(10, TimeUnit.SECONDS));
+    } finally {
+      separate.executeWithoutResult(status -> {
+        jdbc.update("""
+            DELETE FROM "ReleaseHistory" WHERE "Id" = 909
+            """);
+        jdbc.update("""
+            DELETE FROM "Release" WHERE "Id" = 909
+            """);
+      });
+    }
+  }
+
+  @Test
+  void accessKeyCreateWaitsForConcurrentAppDeletionAndFails() throws Exception {
+    TransactionTemplate separate = new TransactionTemplate(transactions);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    separate.executeWithoutResult(status -> jdbc.update("""
+        INSERT INTO "App" ("Id", "AppId", "Name", "OrgId", "OrgName", "OwnerName", "OwnerEmail")
+        VALUES (931, 'ak-delete-race', 'ak-delete-race', 'TEST', 'Test', 'apollo', 'a@b.com')
+        """));
+    try {
+      CompletableFuture<Integer> backend = new CompletableFuture<>();
+      CompletableFuture<AccessKey> createFuture = separate.execute(status -> {
+        App locked = apps.findByIdForUpdate(931L);
+        CompletableFuture<AccessKey> result =
+            CompletableFuture.supplyAsync(() -> separate.execute(createStatus -> {
+              backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+              AccessKey key = new AccessKey();
+              key.setSecret("race-secret");
+              key.setEnabled(true);
+              key.setDataChangeCreatedBy("apollo");
+              return accessKeyService.create("ak-delete-race", key);
+            }));
+        awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
+        locked.setDeleted(true);
+        apps.save(locked);
+        return result;
+      });
+
+      ExecutionException thrown = null;
+      try {
+        createFuture.get(10, TimeUnit.SECONDS);
+        fail("Expected AccessKeyService.create to fail after concurrent app deletion");
+      } catch (ExecutionException e) {
+        thrown = e;
+      }
+      assertInstanceOf(BadRequestException.class, thrown.getCause());
+      assertEquals(List.of(), accessKeyService.findByAppId("ak-delete-race"));
+    } finally {
+      separate.executeWithoutResult(status -> {
+        jdbc.update("""
+            DELETE FROM "AccessKey" WHERE "AppId" = 'ak-delete-race'
+            """);
+        jdbc.update("""
+            DELETE FROM "App" WHERE "Id" = 931
             """);
       });
     }

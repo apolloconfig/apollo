@@ -33,6 +33,8 @@ public interface RoleRepository extends JpaRepository<Role, Long> {
    */
   Role findTopByRoleName(String roleName);
 
+  List<Role> findByRoleNameIgnoreCase(String roleName);
+
   @Query("SELECT r.id from Role r where r.roleName like CONCAT('Master+', ?1) "
       + "OR r.roleName like CONCAT('ModifyNamespace+', ?1, '+%') "
       + "OR r.roleName like CONCAT('ReleaseNamespace+', ?1, '+%')  "
