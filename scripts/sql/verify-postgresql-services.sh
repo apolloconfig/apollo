@@ -106,22 +106,23 @@ read_notification_id() {
   python -c 'import json,sys; print(max(x["notificationId"] for x in json.load(sys.stdin) if x["namespaceName"] == "application"))'
 }
 
-# Use the ID visible to clients, which may lag the release-message table.
+# Use the ID visible to clients, and wait past ReleaseMessageScanner's 1s poll interval
+# so a delayed broadcast of the initial release does not wake our pending long poll.
 notification_id=$(poll_notifications -1 10 | read_notification_id)
 poll_pid=
 for _ in $(seq 1 5); do
   poll_notifications "$notification_id" 35 > "$work/notification.json" &
   candidate=$!
   pids+=("$candidate")
-  sleep 1
+  sleep 2
   if kill -0 "$candidate" 2>/dev/null; then
     poll_pid=$candidate
     break
   fi
   wait "$candidate"
   next_id=$(read_notification_id < "$work/notification.json")
-  if ((next_id <= notification_id)); then
-    printf 'Notification ID did not advance before the second publication\n' >&2
+  if ((next_id < notification_id)); then
+    printf 'Notification ID regressed before the second publication\n' >&2
     exit 1
   fi
   notification_id=$next_id
