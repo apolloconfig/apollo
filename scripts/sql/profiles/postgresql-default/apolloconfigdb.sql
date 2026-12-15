@@ -54,6 +54,7 @@ CREATE TABLE "App" (
 CREATE UNIQUE INDEX "App_UK_AppId_DeletedAt" ON "App" ("AppId","DeletedAt");
 CREATE INDEX "App_DataChange_LastTime" ON "App" ("DataChange_LastTime");
 CREATE INDEX "App_IX_Name" ON "App" ("Name");
+CREATE UNIQUE INDEX "App_UK_AppId_Lower" ON "App" (LOWER("AppId")) WHERE "IsDeleted" = false;
 CREATE TRIGGER apollo_touch_last_time BEFORE UPDATE ON "App" FOR EACH ROW EXECUTE FUNCTION apollo_touch_last_time();
 -- Dump of table appnamespace
 -- ------------------------------------------------------------
@@ -75,6 +76,8 @@ CREATE TABLE "AppNamespace" (
 CREATE UNIQUE INDEX "AppNamespace_UK_AppId_Name_DeletedAt" ON "AppNamespace" ("AppId","Name","DeletedAt");
 CREATE INDEX "AppNamespace_Name_AppId" ON "AppNamespace" ("Name","AppId");
 CREATE INDEX "AppNamespace_DataChange_LastTime" ON "AppNamespace" ("DataChange_LastTime");
+CREATE UNIQUE INDEX "AppNamespace_UK_AppId_Name_Lower" ON "AppNamespace" (LOWER("AppId"), LOWER("Name")) WHERE "IsDeleted" = false;
+CREATE UNIQUE INDEX "AppNamespace_UK_Public_Name_Lower" ON "AppNamespace" (LOWER("Name")) WHERE "IsPublic" = true AND "IsDeleted" = false;
 CREATE TRIGGER apollo_touch_last_time BEFORE UPDATE ON "AppNamespace" FOR EACH ROW EXECUTE FUNCTION apollo_touch_last_time();
 -- Dump of table audit
 -- ------------------------------------------------------------
@@ -233,6 +236,7 @@ CREATE TABLE "Namespace" (
 CREATE UNIQUE INDEX "Namespace_UK_AppId_ClusterName_NamespaceName_DeletedAt" ON "Namespace" ("AppId","ClusterName","NamespaceName","DeletedAt");
 CREATE INDEX "Namespace_DataChange_LastTime" ON "Namespace" ("DataChange_LastTime");
 CREATE INDEX "Namespace_IX_NamespaceName" ON "Namespace" ("NamespaceName");
+CREATE UNIQUE INDEX "Namespace_UK_AppId_ClusterName_NamespaceName_Lower" ON "Namespace" (LOWER("AppId"), LOWER("ClusterName"), LOWER("NamespaceName")) WHERE "IsDeleted" = false;
 CREATE TRIGGER apollo_touch_last_time BEFORE UPDATE ON "Namespace" FOR EACH ROW EXECUTE FUNCTION apollo_touch_last_time();
 -- Dump of table namespacelock
 -- ------------------------------------------------------------

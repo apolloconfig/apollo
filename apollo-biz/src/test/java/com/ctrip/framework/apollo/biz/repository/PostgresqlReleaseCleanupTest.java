@@ -21,6 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import com.ctrip.framework.apollo.biz.BizTestConfiguration;
+import com.ctrip.framework.apollo.biz.entity.AccessKey;
+import java.sql.Timestamp;
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
@@ -52,6 +56,8 @@ class PostgresqlReleaseCleanupTest {
   private ReleaseRepository releases;
   @Autowired
   private ReleaseHistoryRepository history;
+  @Autowired
+  private AccessKeyRepository accessKeys;
   @Autowired
   private PlatformTransactionManager transactions;
 
@@ -152,6 +158,36 @@ class PostgresqlReleaseCleanupTest {
     assertEquals("changed", jdbc.queryForObject("""
         SELECT "Value" FROM "ServerConfig" WHERE "Key" = 'namespace.lock.switch'
         """, String.class));
+  }
+
+  @Test
+  void accessKeyKeysetPaginationPreservesMicrosecondPrecision() {
+    Timestamp t1 = Timestamp.valueOf("2026-01-01 00:00:01.100123");
+    Timestamp t2 = Timestamp.valueOf("2026-01-01 00:00:01.100124");
+    Timestamp t3 = Timestamp.valueOf("2026-01-01 00:00:01.500000");
+    jdbc.update("""
+        INSERT INTO "AccessKey" ("Id", "AppId", "Secret", "IsEnabled", "DataChange_LastTime") VALUES
+        (911, 'ak-pg', 's1', true, ?),
+        (912, 'ak-pg', 's2', true, ?),
+        (913, 'ak-pg', 's3', true, ?),
+        (914, 'ak-pg', 's4', true, ?)
+        """, t1, t1, t2, t3);
+    Date startTime = Timestamp.valueOf("2026-01-01 00:00:01.000000");
+    Date endTime = Timestamp.valueOf("2026-01-01 00:00:02.000000");
+
+    List<AccessKey> page1 = accessKeys.findPageByDataChangeLastModifiedTimeRange(startTime, -1L,
+        endTime, PageRequest.of(0, 2));
+    assertEquals(List.of(911L, 912L), page1.stream().map(AccessKey::getId).toList());
+
+    AccessKey last1 = page1.get(page1.size() - 1);
+    List<AccessKey> page2 = accessKeys.findPageByDataChangeLastModifiedTimeRange(
+        last1.getDataChangeLastModifiedTime(), last1.getId(), endTime, PageRequest.of(0, 2));
+    assertEquals(List.of(913L, 914L), page2.stream().map(AccessKey::getId).toList());
+
+    AccessKey last2 = page2.get(page2.size() - 1);
+    List<AccessKey> page3 = accessKeys.findPageByDataChangeLastModifiedTimeRange(
+        last2.getDataChangeLastModifiedTime(), last2.getId(), endTime, PageRequest.of(0, 2));
+    assertEquals(List.of(), page3);
   }
 
   private void awaitCleanupLock(int backend) {

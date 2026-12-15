@@ -18,10 +18,13 @@
 """Copy a stopped Apollo MySQL database into an initialized PostgreSQL database."""
 
 import argparse
+import datetime
 import hashlib
 import os
 import pickle
+import re
 import sys
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import psycopg
 from psycopg import sql
@@ -40,15 +43,68 @@ def mysql_identifier(name):
     return "`" + name.replace("`", "``") + "`"
 
 
-def normalized_row(row, types):
+FIXED_OFFSET_RE = re.compile(r"^([+-])(\d{2}):(\d{2})$")
+
+
+def parse_timezone(name):
+    if name is None:
+        return None
+    if name.upper() == "Z":
+        return datetime.timezone.utc
+    match = FIXED_OFFSET_RE.match(name)
+    if match:
+        sign, hours_text, minutes_text = match.groups()
+        hours = int(hours_text)
+        minutes = int(minutes_text)
+        if hours > 23 or minutes > 59:
+            raise MigrationError("Invalid --source-timezone value")
+        delta = datetime.timedelta(hours=hours, minutes=minutes)
+        if sign == "-":
+            delta = -delta
+        return datetime.timezone(delta)
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise MigrationError("Invalid --source-timezone value") from None
+
+
+def check_server_config(source, source_table):
+    with source.cursor() as cursor:
+        cursor.execute(
+            "SELECT 1 FROM " + mysql_identifier(source_table)
+            + " WHERE `Key` = %s AND `IsDeleted` = 0 AND LOWER(TRIM(`Value`)) = 'true' LIMIT 1",
+            ("config-service.cache.key.ignore-case",),
+        )
+        if cursor.fetchone() is not None:
+            raise MigrationError(
+                "ServerConfig enables config-service.cache.key.ignore-case; "
+                "disable it (set to false) before migrating to PostgreSQL"
+            )
+
+
+def normalized_row(row, types, is_datetime, source_tz):
     result = []
-    for value, data_type in zip(row, types, strict=True):
+    for value, data_type, col_is_datetime in zip(row, types, is_datetime, strict=True):
         if value is not None and data_type == "boolean":
             if isinstance(value, bytes):
                 value = int.from_bytes(value, "big")
             if value not in (0, 1):
                 raise MigrationError("Invalid boolean")
             value = bool(value)
+        elif value is not None and col_is_datetime:
+            if source_tz is None:
+                raise MigrationError(
+                    "Source database contains DATETIME values; specify --source-timezone "
+                    "(source application time zone, e.g. UTC or Asia/Shanghai)"
+                )
+            try:
+                value = value.replace(tzinfo=source_tz).astimezone(
+                    datetime.timezone.utc
+                ).replace(tzinfo=None)
+            except OverflowError:
+                raise MigrationError(
+                    "DATETIME value out of range when converting to UTC"
+                ) from None
         result.append(value)
     return tuple(result)
 
@@ -59,15 +115,18 @@ def update_digest(digest, row):
     digest.update(data)
 
 
-def copy_table(source, target, source_table, table, columns):
+def copy_table(source, target, source_table, table, columns, source_tz=None):
     names = [column[0] for column in columns]
     types = [column[1] for column in columns]
     quoted = sql.Identifier(table)
     fields = sql.SQL(", ").join(map(sql.Identifier, names))
     with source.cursor() as cursor:
         cursor.execute("SHOW COLUMNS FROM " + mysql_identifier(source_table))
-        if {column[0] for column in cursor.fetchall()} != set(names):
+        column_rows = cursor.fetchall()
+        mysql_types = {column[0]: column[1].lower() for column in column_rows}
+        if set(mysql_types) != set(names):
             raise MigrationError("Source and target column names differ")
+        is_datetime = [mysql_types[name].startswith("datetime") for name in names]
         cursor.execute("SHOW INDEX FROM " + mysql_identifier(source_table) + " WHERE Key_name = 'PRIMARY'")
         key = [index[4] for index in sorted(cursor.fetchall(), key=lambda index: index[3])]
         cursor.execute("""
@@ -86,7 +145,7 @@ def copy_table(source, target, source_table, table, columns):
         with target.cursor().copy(sql.SQL("COPY apollo_import_stage ({}) FROM STDIN").format(fields)) as copy:
             while rows := cursor.fetchmany(BATCH_SIZE):
                 for row in rows:
-                    copy.write_row(normalized_row(row, types))
+                    copy.write_row(normalized_row(row, types, is_datetime, source_tz))
                 source_count += len(rows)
     target.execute(sql.SQL("INSERT INTO {} ({}) SELECT {} FROM apollo_import_stage").format(
         quoted, fields, fields))
@@ -115,7 +174,8 @@ def copy_table(source, target, source_table, table, columns):
     print(f"{table}: {source_count} rows verified", flush=True)
 
 
-def migrate(source, target, apply):
+def migrate(source, target, apply, source_timezone=None):
+    source_tz = parse_timezone(source_timezone)
     with source.cursor() as cursor:
         cursor.execute("SELECT @@character_set_database, @@collation_database, @@global.time_zone")
         charset, collation, timezone = cursor.fetchone()
@@ -148,6 +208,7 @@ def migrate(source, target, apply):
         source_business = {name: folded[name.lower()] for name in target_business}
     if "ServerConfig" not in tables:
         raise MigrationError("Expected matching Apollo tables in both databases")
+    check_server_config(source, source_business["ServerConfig"])
     relations = sql.SQL(", ").join(map(sql.Identifier, tables))
     target.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT").format(relations))
     # The target must be initialized with the seedless installation script.
@@ -160,7 +221,7 @@ def migrate(source, target, apply):
             print(f"{table}: runtime data skipped", flush=True)
             continue
         try:
-            copy_table(source, target, source_business[table], table, columns)
+            copy_table(source, target, source_business[table], table, columns, source_tz=source_tz)
         except Exception as error:
             detail = str(error) if isinstance(error, MigrationError) else type(error).__name__
             if isinstance(error, psycopg.Error) and error.sqlstate:
@@ -182,6 +243,12 @@ def main():
     parser.add_argument("--mysql-user", required=True)
     parser.add_argument("--mysql-database", required=True)
     parser.add_argument("--mysql-ca", required=True, help="CA certificate for MySQL TLS")
+    parser.add_argument(
+        "--source-timezone",
+        default=None,
+        help="IANA time zone (e.g. UTC, Asia/Shanghai) or fixed offset (e.g. +08:00) "
+             "used by the source Apollo application when writing MySQL DATETIME columns",
+    )
     args = parser.parse_args()
     try:
         with pymysql.connect(host=args.mysql_host, port=args.mysql_port, user=args.mysql_user,
@@ -190,7 +257,7 @@ def main():
                              ssl_ca=args.mysql_ca, ssl_verify_cert=True,
                              ssl_verify_identity=True) as source:
             with psycopg.connect() as target:
-                migrate(source, target, args.apply)
+                migrate(source, target, args.apply, source_timezone=args.source_timezone)
     except MigrationError as error:
         print(error, file=sys.stderr)
         return 1

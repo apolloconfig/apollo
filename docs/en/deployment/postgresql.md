@@ -4,7 +4,7 @@ The PostgreSQL installation scripts have been checked against PostgreSQL 16 and 
 
 Create separate databases for Config and Portal. Apply `scripts/sql/profiles/postgresql-default/apolloconfigdb.sql` to the Config database and `apolloportaldb.sql` from the same directory to the Portal database. Use the scripts from the same Apollo version as the server packages.
 
-In an extracted service package, the same scripts are under `sql/postgresql-default/`. The commands below use source checkout paths.
+In an extracted service package, the Config Service and Admin Service packages contain only `sql/postgresql-default/apolloconfigdb.sql`, and the Portal package contains only `sql/postgresql-default/apolloportaldb.sql`. The Assembly package bundles both scripts inside its JAR under `BOOT-INF/classes/META-INF/sql/profiles/postgresql-default/` (you can extract them with `jar xf` or use the matching source checkout). The commands below use source checkout paths.
 
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
@@ -19,4 +19,4 @@ Change the default `apollo` administrator password in **Administrator Tools → 
 
 For Assembly, set `SPRING_PROFILES_ACTIVE=github,database-discovery,auth,postgresql` and initialize both databases with `psql` first. Use `SPRING_CONFIG_DATASOURCE_URL` and `SPRING_PORTAL_DATASOURCE_URL` with their corresponding credentials. Set `SPRING_SQL_CONFIG_INIT_MODE=never` and `SPRING_SQL_PORTAL_INIT_MODE=never` so the service uses the preinstalled schemas.
 
-PostgreSQL uses its native text comparison and sorting behavior. During migration, verify representative application IDs, namespace lookups and configuration searches where the MySQL collation folded case or accents.
+PostgreSQL uses its native text comparison and sorting behavior. Keep `config-service.cache.key.ignore-case` disabled (`false`) in Config Service so mixed-case lookups match the stored identifiers. During migration, verify representative application IDs, namespace lookups and configuration searches where the MySQL collation folded case or accents.

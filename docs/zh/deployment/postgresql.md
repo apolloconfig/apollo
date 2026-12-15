@@ -4,7 +4,7 @@
 
 分别创建 Config 和 Portal 数据库。将 `scripts/sql/profiles/postgresql-default/apolloconfigdb.sql` 应用到 Config 库，同目录的 `apolloportaldb.sql` 应用到 Portal 库。SQL 脚本与应用部署包使用同一版本。
 
-解压服务安装包后，脚本位于 `sql/postgresql-default/`。下面的命令使用源码目录路径。
+解压服务安装包后，Config Service 和 Admin Service 安装包仅包含 `sql/postgresql-default/apolloconfigdb.sql`，Portal 安装包仅包含 `sql/postgresql-default/apolloportaldb.sql`。Assembly 安装包将两份脚本一并打包在 JAR 内的 `BOOT-INF/classes/META-INF/sql/profiles/postgresql-default/` 目录下（可通过 `jar xf` 提取，或直接使用对应版本的源码仓库）。下面的命令使用源码目录路径。
 
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
     psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
@@ -26,4 +26,4 @@ Config Service 和 Admin Service 使用 `SPRING_PROFILES_ACTIVE=github,database-
 3. 将 Config Service 与 Admin Service 一起切到目标 Config 库，再启动连接目标 Portal 库的 Portal。确认配置和权限数据、服务注册与客户端取值后开放业务写入。原 Portal 会话需要重新登录。
 4. 开放业务写入前，恢复原 MySQL 配置并重启服务即可回退。开放写入后，先停写并核对 PostgreSQL 新增变更，合并这些变更后再切回 MySQL。
 
-PostgreSQL 使用自身的文本比较和排序规则。若源 MySQL 排序规则忽略大小写或重音，切换前要用实际样本核对应用 ID、命名空间查找和配置搜索。
+PostgreSQL 使用自身的文本比较和排序规则。请保持 `config-service.cache.key.ignore-case` 为禁用状态（`false`），避免缓存加载将混合大小写标识转为小写后无法匹配库中记录。若源 MySQL 排序规则忽略大小写或重音，切换前要用实际样本核对应用 ID、命名空间查找和配置搜索。

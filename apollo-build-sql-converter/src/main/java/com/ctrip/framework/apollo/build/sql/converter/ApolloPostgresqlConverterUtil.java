@@ -106,6 +106,7 @@ public class ApolloPostgresqlConverterUtil {
         columns.add("  " + convertDefinition(definition.replaceFirst(",$", "")));
       }
     }
+    addCaseInsensitiveUniqueIndexes(tableName, indexes);
     String result = "CREATE TABLE " + tableName + " (\n" + String.join(",\n", columns) + "\n);\n"
         + String.join("\n", indexes);
     // Spring Session's JDBC queries use unquoted names.
@@ -117,6 +118,21 @@ public class ApolloPostgresqlConverterUtil {
           + " FOR EACH ROW EXECUTE FUNCTION apollo_touch_last_time();";
     }
     return result;
+  }
+
+  private static void addCaseInsensitiveUniqueIndexes(String tableName, List<String> indexes) {
+    if ("\"App\"".equals(tableName)) {
+      indexes.add(
+          "CREATE UNIQUE INDEX \"App_UK_AppId_Lower\" ON \"App\" (LOWER(\"AppId\")) WHERE \"IsDeleted\" = false;");
+    } else if ("\"AppNamespace\"".equals(tableName)) {
+      indexes.add(
+          "CREATE UNIQUE INDEX \"AppNamespace_UK_AppId_Name_Lower\" ON \"AppNamespace\" (LOWER(\"AppId\"), LOWER(\"Name\")) WHERE \"IsDeleted\" = false;");
+      indexes.add(
+          "CREATE UNIQUE INDEX \"AppNamespace_UK_Public_Name_Lower\" ON \"AppNamespace\" (LOWER(\"Name\")) WHERE \"IsPublic\" = true AND \"IsDeleted\" = false;");
+    } else if ("\"Namespace\"".equals(tableName)) {
+      indexes.add(
+          "CREATE UNIQUE INDEX \"Namespace_UK_AppId_ClusterName_NamespaceName_Lower\" ON \"Namespace\" (LOWER(\"AppId\"), LOWER(\"ClusterName\"), LOWER(\"NamespaceName\")) WHERE \"IsDeleted\" = false;");
+    }
   }
 
   private static String convertDefinition(String definition) {

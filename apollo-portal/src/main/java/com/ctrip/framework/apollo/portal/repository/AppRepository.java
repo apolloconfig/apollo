@@ -33,6 +33,8 @@ public interface AppRepository extends JpaRepository<App, Long> {
 
   App findByAppId(String appId);
 
+  App findFirstByAppIdIgnoreCase(String appId);
+
   List<App> findByOwnerName(String ownerName, Pageable page);
 
   List<App> findByAppIdIn(Set<String> appIds);

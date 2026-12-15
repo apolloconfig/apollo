@@ -48,6 +48,51 @@ BEGIN
   IF modified <= timestamp '2000-01-01' THEN
     RAISE EXCEPTION 'ServerConfig timestamp did not advance';
   END IF;
+
+  INSERT INTO "App" ("AppId") VALUES ('Billing');
+  BEGIN
+    INSERT INTO "App" ("AppId") VALUES ('billing');
+    RAISE EXCEPTION 'Duplicate case-variant active AppId allowed';
+  EXCEPTION
+    WHEN unique_violation THEN NULL;
+  END;
+  UPDATE "App" SET "IsDeleted" = true, "DeletedAt" = 1 WHERE "AppId" = 'Billing';
+  INSERT INTO "App" ("AppId") VALUES ('billing');
+  DELETE FROM "App" WHERE "AppId" IN ('Billing', 'billing');
+
+  INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('app-ns-case', 'Flags', false);
+  BEGIN
+    INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('app-ns-case', 'flags', false);
+    RAISE EXCEPTION 'Duplicate case-variant private AppNamespace allowed';
+  EXCEPTION
+    WHEN unique_violation THEN NULL;
+  END;
+  INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('other-app', 'flags', false);
+
+  INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('app-pub-1', 'TEST.Common', true);
+  BEGIN
+    INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('app-pub-2', 'TEST.common', true);
+    RAISE EXCEPTION 'Duplicate case-variant public AppNamespace across apps allowed';
+  EXCEPTION
+    WHEN unique_violation THEN NULL;
+  END;
+  UPDATE "AppNamespace" SET "IsDeleted" = true, "DeletedAt" = 1
+    WHERE "AppId" = 'app-pub-1' AND "Name" = 'TEST.Common';
+  INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES ('app-pub-2', 'TEST.common', true);
+  DELETE FROM "AppNamespace" WHERE "AppId" IN ('app-ns-case', 'other-app', 'app-pub-1', 'app-pub-2');
+
+  IF to_regclass('"Namespace"') IS NOT NULL THEN
+    INSERT INTO "Namespace" ("AppId", "ClusterName", "NamespaceName") VALUES ('Billing', 'Default', 'Flags');
+    BEGIN
+      INSERT INTO "Namespace" ("AppId", "ClusterName", "NamespaceName") VALUES ('billing', 'default', 'flags');
+      RAISE EXCEPTION 'Duplicate case-variant Namespace allowed';
+    EXCEPTION
+      WHEN unique_violation THEN NULL;
+    END;
+    UPDATE "Namespace" SET "IsDeleted" = true, "DeletedAt" = 1 WHERE "AppId" = 'Billing';
+    INSERT INTO "Namespace" ("AppId", "ClusterName", "NamespaceName") VALUES ('billing', 'default', 'flags');
+    DELETE FROM "Namespace" WHERE LOWER("AppId") = 'billing';
+  END IF;
 END;
 $$;
 SQL

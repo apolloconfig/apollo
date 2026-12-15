@@ -45,6 +45,7 @@ docker exec -i -e MYSQL_PWD=apollo-test "$mysql" mysql --default-character-set=u
 INSERT INTO `Release` (Id, ReleaseKey, Configurations) VALUES (42, 'old', '{}'), (43, 'current', JSON_OBJECT('value', REPEAT('蓝é', 6000)));
 INSERT INTO ReleaseHistory (ReleaseId, PreviousReleaseId, OperationContext) VALUES (43, 42, '{}');
 INSERT INTO GrayReleaseRule (ReleaseId, Rules) VALUES (43, '[]');
+INSERT INTO ServerConfig (`Key`, Cluster, `Value`, Comment) VALUES ('config-service.cache.key.ignore-case', 'default', 'true', 'test');
 ALTER TABLE ReleaseMessage AUTO_INCREMENT = 199;
 SET SESSION information_schema_stats_expiry = 86400;
 SELECT AUTO_INCREMENT FROM information_schema.TABLES
@@ -55,22 +56,56 @@ ROLLBACK;
 SQL
 docker exec -i -e MYSQL_PWD=apollo-test "$mysql" mysql -uroot ApolloPortalDB <<'SQL'
 INSERT INTO Consumer (Id, Name) VALUES (21, 'fixture');
-INSERT INTO ConsumerToken (ConsumerId, Token) VALUES (21, 'fixture-migration-token');
+INSERT INTO ConsumerToken (ConsumerId, Token, Expires) VALUES (21, 'fixture-migration-token', '2026-12-15 18:00:00');
+INSERT INTO UserToken (UserId, Name, TokenPrefix, TokenHash, RateLimit, Expires, LastUsedTime, RevokedAt)
+VALUES ('apollo', 'fixture', 'ap_fixture', 'hash-fixture', 0, '2026-12-15 18:00:00', '2026-12-15 17:30:00', '2026-12-15 17:45:00');
 INSERT INTO Permission (PermissionType, TargetId) VALUES ('ModifyNamespace', 'fixture+application');
 SQL
 PYTHONDONTWRITEBYTECODE=1 python - <<'PY'
+import datetime
 import json
 import os
 import pymysql
 import psycopg
-from migrate import migrate
+from migrate import MigrationError, migrate
+
+def connect_mysql(database):
+    return pymysql.connect(
+        host="127.0.0.1",
+        port=int(os.environ["APOLLO_TEST_MYSQL_PORT"]),
+        user="root",
+        password="apollo-test",
+        database=database,
+    )
+
+# Preflight must reject config-service.cache.key.ignore-case=true.
+with connect_mysql("ApolloConfigDB") as source, psycopg.connect(dbname="apolloconfigdb") as target:
+    try:
+        migrate(source, target, False)
+        raise AssertionError("Expected MigrationError when ignore-case is enabled")
+    except MigrationError as error:
+        assert "config-service.cache.key.ignore-case" in str(error), str(error)
+
+with connect_mysql("ApolloConfigDB") as source:
+    with source.cursor() as cursor:
+        cursor.execute(
+            "UPDATE ServerConfig SET `Value` = 'false' WHERE `Key` = %s",
+            ("config-service.cache.key.ignore-case",),
+        )
+    source.commit()
+
+# Preflight must reject non-null DATETIME columns when --source-timezone is omitted.
+with connect_mysql("ApolloPortalDB") as source, psycopg.connect(dbname="apolloportaldb") as target:
+    try:
+        migrate(source, target, False)
+        raise AssertionError("Expected MigrationError when source_timezone is omitted")
+    except MigrationError as error:
+        assert "--source-timezone" in str(error), str(error)
 
 for database in ("ApolloConfigDB", "ApolloPortalDB"):
     for apply in (False, True):
-        with pymysql.connect(host="127.0.0.1", port=int(os.environ["APOLLO_TEST_MYSQL_PORT"]),
-                             user="root", password="apollo-test", database=database) as source:
-            with psycopg.connect(dbname=database.lower()) as target:
-                migrate(source, target, apply)
+        with connect_mysql(database) as source, psycopg.connect(dbname=database.lower()) as target:
+            migrate(source, target, apply, source_timezone="Asia/Shanghai")
 with psycopg.connect(dbname="apolloconfigdb") as target:
     config = target.execute('SELECT "Configurations" FROM "Release" WHERE "Id" = 43').fetchone()[0]
     assert json.loads(config)["value"] == "蓝é" * 6000
@@ -86,8 +121,15 @@ with psycopg.connect(dbname="apolloportaldb") as target:
     assert target.execute('SELECT "Username", "Authority" FROM "Authorities"').fetchone() == (
         "apollo", "ROLE_user")
     assert target.execute(
-        'SELECT "ConsumerId", "Token" FROM "ConsumerToken"').fetchone() == (
-        21, "fixture-migration-token")
+        'SELECT "ConsumerId", "Token", "Expires" FROM "ConsumerToken"').fetchone() == (
+        21, "fixture-migration-token", datetime.datetime(2026, 12, 15, 10, 0, 0))
+    assert target.execute(
+        'SELECT "TokenPrefix", "Expires", "LastUsedTime", "RevokedAt" FROM "UserToken"').fetchone() == (
+        "ap_fixture",
+        datetime.datetime(2026, 12, 15, 10, 0, 0),
+        datetime.datetime(2026, 12, 15, 9, 30, 0),
+        datetime.datetime(2026, 12, 15, 9, 45, 0),
+    )
     assert target.execute('SELECT "TargetId" FROM "Permission"').fetchone() == (
         "fixture+application",)
 PY
