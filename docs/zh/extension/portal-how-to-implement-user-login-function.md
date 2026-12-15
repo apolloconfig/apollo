@@ -615,7 +615,7 @@ class BuiltinAuthConfiguration {
 
 在自己的启动入口中显式导入这两个配置类。公司认证相关的 Bean 和 Filter 也应受同样的互斥 profile 条件限制。
 
-公司 SSO 校验成功后，必须在 `PortalUserSessionFilter` 执行前建立已认证的 Spring Security `SecurityContext`，并确保后续请求能够恢复该状态。只把用户信息写进自己的 `ThreadLocal` 不足以完成接入。如果还需要 UserToken，自定义安全链应接入 `UserTokenAuthenticationFilter`，不要排除独立的 `AuthFilterConfiguration`。
+公司 SSO 校验成功后，必须在 `PortalUserSessionFilter` 执行前建立已认证的 Spring Security `SecurityContext`，并确保后续请求能够恢复该状态。只把用户信息写进自己的 `ThreadLocal` 不足以完成接入。如果自定义登录过滤器直接设置 `SecurityContextHolder` 而不是使用标准的认证过滤器，还应在重定向前调用 Spring Security 的会话认证策略以轮换 Session ID，并调用 `SecurityContextRepository.saveContext`；否则登录前的 Session ID 会继续使用，在 Spring Security 7 的默认配置下可能在重定向后丢失认证状态。如果还需要 UserToken，自定义安全链应接入 `UserTokenAuthenticationFilter`，不要排除独立的 `AuthFilterConfiguration`。
 
 启用 UserToken 时，`UserService.findByUserId` 必须把目录账号状态映射到 `UserInfo.enabled`：有效账号取值 `1`（字段默认值为 `0`）。未设置该值时 Portal 登录仍可能成功，但创建 Token 会以 `User is disabled` 失败。另外，仅使用 UserToken 的请求没有 SSO 会话，自定义 `UserInfoHolder` 必须从 Spring Security principal 解析 Token 所属用户，供权限检查使用（`UserTokenAuthenticationFilter` 设置的 `UserTokenAuthenticationToken` 的 principal 为用户 ID）。同一查找也用于 UserToken 认证，因此即使用户的目录账号仍有效，只要已失去 Portal 成员资格，也应拒绝其 Token；务必验证移除成员资格后已有 Token 无法继续使用。`UserInfo.email` 也必须非空：`AppService` 在创建/更新应用时会把该邮箱写入 owner，空值会导致应用写操作失败。`UserInfoHolder` 应通过 `getName()` 提供显示名，而不仅是用户 ID；否则审计记录会将操作者记为 `anonymous`。审计显示名还要限制在审计列长度内：默认 MySQL 的 `AuditLog.Operator` 为 64 字符，而 `Users.UserDisplayName` 允许 512 字符；对超长名称应截断或回退到短稳定 ID。移除前成员的目录映射之前，先撤销其 Create Application 和 Manage App Master 角色；`findByUserId` 返回 `null` 也会让 `ServerPermissionOpenApiService` 拒绝移除这些角色，因此应先清理角色，或保留 `enabled=0` 的记录直到清理完成。
 
@@ -643,11 +643,14 @@ class BuiltinAuthConfiguration {
 - 当浏览器通过 `/openapi/**` 访问且会话过期时，非 OIDC profile 下 `PortalUserSessionFilter` 会重定向到 `/signin`。由于 `/signin` 在 Apollo 的免认证 URL 列表中，需要让公司安全链接管 `/signin` 并重定向到公司 SSO，或自定义会话过期入口；否则会展示内置密码登录页，而当前公司认证配置并没有对应的表单登录处理器。对于 API/OpenAPI 请求，会话过期时应返回 401，而不是重定向到返回 200 HTML 的 SSO 登录页；否则 Angular 客户端可能在请求内跟随同源重定向，把未到达 Portal 的 POST（例如 Token 撤销）误判为成功。交互式登录应使用页面重载，并在重试后验证 Token 状态。
 - 角色、超级管理员状态和 UserToken 都以用户 ID 为键。请确保公司与内置认证的用户 ID 稳定且不冲突；对 ID 被重新映射的账号撤销 Token。切换前还应确认现有自动化使用的 operator ID 在两种模式下都能解析：消费者读请求可能成功，但写操作会因 `ItemController.resolveOperator` 通过当前 `UserService` 校验 operator 而失败。对 ID 被重新映射的账号撤销 Token 前，应先排空旧实例上的 Token 流量，并确认旧 Token 已被拒绝后再恢复流量；`UserTokenService.authenticate` 保存最近使用信息时不做版本校验，因此并发中的保存可能覆盖同时发生的撤销。映射后的用户 ID 还必须适配部署 schema 中所有存储该 ID 的表：`Users.Username` 和 `UserToken.UserId` 为 64 字符，而默认 MySQL schema 的 `Favorite.UserId` 只有 32 字符；请验证添加收藏等写操作。
 - Portal 会话默认使用 JDBC 存储。切换 profile 前应使已有会话失效，或隔离会话存储，并验证另一 profile 签发的 Cookie 已不能继续访问。会话持久化时，应使用 Spring Security 的 Jackson 模块支持的 `Authentication`/principal 类型（例如 principal 为字符串的 `UsernamePasswordAuthenticationToken`），或替换 `SpringSessionConfig` 的 `springSessionConversionService`，让其私有 mapper 注册自定义 principal 的 mix-in；只在应用自己的 mapper 上注册 mix-in 不会作用于 JDBC 会话序列化器。并验证第二个请求能够恢复该会话。启动应用的当前配置在两个 profile 下都应保留 `spring.session.store-type=jdbc`；否则应用级 `application.yml` 可能覆盖 Portal 的默认值，使 `SpringSessionConfig` 不启用 JDBC 转换配置。
+- Portal 默认的会话 Cookie 使用 `SameSite=Lax`（`server.servlet.session.cookie.same-site`）。跨站 POST 回调（例如 OIDC `form_post`）不会携带会话 Cookie，即使是处理登录的节点也可能丢失保存的登录状态。应使用受支持的 GET 回调，或将会话 Cookie 设为 `SameSite=None` 并配合 `Secure` 和适当的 CSRF 防护；请在浏览器中验证回调。
 
 #### 6. 用户管理、升级与 Token 切换
 
 - Portal 内置的用户管理接口（创建、更新、启用/禁用）要求 `UserService` 支持这些操作；内置实现是 `SpringSecurityUserService`。只读的公司 `UserService` 可以支持登录和搜索，但这些管理接口会拒绝操作。切换前应在公司目录中预置账号，或提供完整实现。
-- 切回 `auth` 前，移除仅用于目录查询的消费者 Token 上的 `ManageUsers` 授权。该授权保留在共享数据库中，且当消费者同时具有 `ManageUsers` 和有效 `operator` 时，`UserController` 允许其创建/更新本地用户或启用账号，而不需要超级管理员校验。
+- 切回 `auth` 前，审计仅用于目录查询的消费者 Token。Portal 的 View Permissions 对话框和 `ConsumerService.revokeConsumerRole` 只覆盖应用和命名空间角色，因此消费者的 `allowManageUsers` 系统角色可能被隐藏；请直接检查 `allowManageUsers`，如果不再需要该授权，应停用该消费者或重新创建不带该授权的消费者。消费者同时具有 `ManageUsers` 和有效 `operator` 时，可以通过 `UserController` 创建/更新本地用户或启用账号，而不需要超级管理员校验；移除授权后依赖该消费者的目录查询可能返回 403，因此请先迁移这些查询。
+- 切回 `auth` 前还应审查仅为目录查询签发的 UserToken。当 owner 仍保留 `ManageUsers` 时，携带系统级 `user:manage` 操作的 Token 可以通过 `UserController` 修改 owner 的本地密码，而不需要 `system:admin`；应撤销仅用于查询的 Token，包括不受范围限制的 Token。
+- 切换前，请确认每个 profile 下至少有一位可信管理员能够登录。如果 `superAdmin` 只包含预置的 `apollo` ID，而公司 SSO 中没有映射到该 ID 的用户，切换到 `company` 后所有管理员工具（包括编辑 `superAdmin`）都会被锁死。
 - 无论从哪个方向切换，都应先核对两个身份存储中的禁用状态，并撤销任一存储中被禁用的账号所持有的 Token；否则在某一种模式下有效的 Token 可能在切换后被继续使用。还应移除被禁用用户的应用/命名空间角色，或在配置发布邮件中过滤收件人：`ConfigPublishEmailBuilder` 通过 `findByUserIds` 解析角色收件人时并不检查 `enabled`，保留角色的被禁用用户仍可能收到配置 Diff；请验证收件人列表。
 - 升级已有 Portal 数据库（例如从 2.4 到 3.0）时，在验证 UserToken 前先执行对应版本的 Portal 数据库 schema 迁移；否则登录可能成功，但创建 Token 会因缺少 `UserToken` 等表而失败。
 - JDBC 会话在多个 Portal 实例间共享。跨 Spring Boot 大版本升级后，需要验证所有节点都能恢复 SSO 回调状态和会话，而不仅是处理登录的那台节点；具体修复请参见对应版本的发布说明。
