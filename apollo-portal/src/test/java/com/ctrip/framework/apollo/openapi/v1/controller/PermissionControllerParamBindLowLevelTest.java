@@ -16,6 +16,7 @@
  */
 package com.ctrip.framework.apollo.openapi.v1.controller;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -77,6 +78,8 @@ public class PermissionControllerParamBindLowLevelTest {
   public void setUp() {
     when(unifiedPermissionValidator.hasManageAppMasterPermission(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.hasAssignRolePermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasAssignRolePermission(anyString(), any(), any(), any()))
+        .thenReturn(true);
     UserInfo user = new UserInfo("portal-user");
     when(userInfoHolder.getUser()).thenReturn(user);
     when(userService.findByUserId("api-operator")).thenReturn(new UserInfo("api-operator"));
@@ -120,15 +123,27 @@ public class PermissionControllerParamBindLowLevelTest {
   }
 
   @Test
-  public void initAppPermissionShouldUseCurrentPortalUser() throws Exception {
+  public void initAppPermissionShouldRejectPortalUserWithoutAssignRolePermission()
+      throws Exception {
     UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
     when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(false);
+
+    mockMvc.perform(post("/openapi/v1/apps/{appId}/namespaces/{namespaceName}/permission-init",
+        APP_ID, NAMESPACE)).andExpect(status().isForbidden());
+
+    verify(unifiedPermissionValidator).hasAssignRolePermission(APP_ID);
+    verify(permissionOpenApiService, never()).initAppPermission(anyString(), anyString(),
+        anyString());
+  }
+
+  @Test
+  public void initAppPermissionShouldAllowAuthorizedPortalUser() throws Exception {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
 
     mockMvc.perform(post("/openapi/v1/apps/{appId}/namespaces/{namespaceName}/permission-init",
         APP_ID, NAMESPACE)).andExpect(status().isOk());
 
     verify(permissionOpenApiService).initAppPermission(APP_ID, NAMESPACE, "portal-user");
-    verify(unifiedPermissionValidator, never()).hasAssignRolePermission(APP_ID);
   }
 
   @Test
@@ -153,17 +168,18 @@ public class PermissionControllerParamBindLowLevelTest {
   }
 
   @Test
-  public void initClusterNamespacePermissionShouldUseCurrentPortalUser() throws Exception {
+  public void initClusterNamespacePermissionShouldRejectPortalUserWithoutAssignRolePermission()
+      throws Exception {
     UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
     when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(false);
 
     mockMvc.perform(post(
         "/openapi/v1/apps/{appId}/envs/{env}/clusters/{clusterName}/namespaces/permission-init",
-        APP_ID, "DEV", "default")).andExpect(status().isOk());
+        APP_ID, "DEV", "default")).andExpect(status().isForbidden());
 
-    verify(permissionOpenApiService).initClusterNamespacePermission(APP_ID, "DEV", "default",
-        "portal-user");
-    verify(unifiedPermissionValidator, never()).hasAssignRolePermission(APP_ID);
+    verify(unifiedPermissionValidator).hasAssignRolePermission(APP_ID);
+    verify(permissionOpenApiService, never()).initClusterNamespacePermission(anyString(),
+        anyString(), anyString(), anyString());
   }
 
   @Test

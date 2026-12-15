@@ -17,26 +17,34 @@
 package com.ctrip.framework.apollo.portal.controller;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.ctrip.framework.apollo.common.dto.GrayReleaseRuleDTO;
 import com.ctrip.framework.apollo.portal.component.UnifiedPermissionValidator;
 import com.ctrip.framework.apollo.portal.component.config.PortalConfig;
+import com.ctrip.framework.apollo.portal.entity.model.NamespaceReleaseModel;
 import com.ctrip.framework.apollo.portal.environment.Env;
 import com.ctrip.framework.apollo.portal.service.NamespaceBranchService;
 import com.ctrip.framework.apollo.portal.service.ReleaseService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import java.lang.reflect.Method;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.expression.spel.standard.SpelExpressionParser;
+import org.springframework.expression.spel.support.StandardEvaluationContext;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.prepost.PreAuthorize;
 
 @RunWith(MockitoJUnitRunner.class)
 public class NamespaceBranchControllerTest {
@@ -94,5 +102,35 @@ public class NamespaceBranchControllerTest {
 
     assertSame(rules,
         namespaceBranchController.getBranchGrayRules(APP_ID, ENV, CLUSTER, NAMESPACE, BRANCH));
+  }
+
+  @Test
+  public void mergeShouldRequireReleasePermission() throws Exception {
+    // Merging a gray-release branch publishes to the parent namespace, so a
+    // modify-only user must be denied even though they can edit the branch.
+    assertFalse(evaluateMergePermission(true, false));
+    assertTrue(evaluateMergePermission(false, true));
+    assertFalse(evaluateMergePermission(false, false));
+  }
+
+  private boolean evaluateMergePermission(boolean hasModifyPermission, boolean hasReleasePermission)
+      throws Exception {
+    lenient().when(
+        unifiedPermissionValidator.hasModifyNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(hasModifyPermission);
+    lenient().when(
+        unifiedPermissionValidator.hasReleaseNamespacePermission(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(hasReleasePermission);
+    Method merge = NamespaceBranchController.class.getMethod("merge", String.class, String.class,
+        String.class, String.class, String.class, boolean.class, NamespaceReleaseModel.class);
+    String expression = merge.getAnnotation(PreAuthorize.class).value();
+    StandardEvaluationContext context = new StandardEvaluationContext();
+    context.setBeanResolver((evaluationContext, beanName) -> unifiedPermissionValidator);
+    context.setVariable("appId", APP_ID);
+    context.setVariable("env", ENV);
+    context.setVariable("clusterName", CLUSTER);
+    context.setVariable("namespaceName", NAMESPACE);
+    return Boolean.TRUE
+        .equals(new SpelExpressionParser().parseExpression(expression).getValue(context));
   }
 }

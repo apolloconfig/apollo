@@ -77,6 +77,7 @@ public class PermissionController {
     this.unifiedPermissionValidator = unifiedPermissionValidator;
   }
 
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
   @PostMapping("/apps/{appId}/initPermission")
   public ResponseEntity<Void> initAppPermission(@PathVariable String appId,
       @RequestBody String namespaceName) {
@@ -85,6 +86,7 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
   @PostMapping("/apps/{appId}/envs/{env}/clusters/{clusterName}/initNsPermission")
   public ResponseEntity<Void> initClusterNamespacePermission(@PathVariable String appId,
       @PathVariable String env, @PathVariable String clusterName) {
@@ -156,6 +158,8 @@ public class PermissionController {
   }
 
 
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasRoleUserReadPermission(#appId, #env, null, #namespaceName)")
   @GetMapping("/apps/{appId}/envs/{env}/namespaces/{namespaceName}/role_users")
   public NamespaceEnvRolesAssignedUsers getNamespaceEnvRoles(@PathVariable String appId,
       @PathVariable String env, @PathVariable String namespaceName) {
@@ -178,7 +182,8 @@ public class PermissionController {
     return assignedUsers;
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, null, #namespaceName)")
   @PostMapping("/apps/{appId}/envs/{env}/namespaces/{namespaceName}/roles/{roleType}")
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.assignNamespaceEnvRoleToUser")
   public ResponseEntity<Void> assignNamespaceEnvRoleToUser(@PathVariable String appId,
@@ -202,7 +207,8 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, null, #namespaceName)")
   @DeleteMapping("/apps/{appId}/envs/{env}/namespaces/{namespaceName}/roles/{roleType}")
   @ApolloAuditLog(type = OpType.DELETE, name = "Auth.removeNamespaceEnvRoleFromUser")
   public ResponseEntity<Void> removeNamespaceEnvRoleFromUser(@PathVariable String appId,
@@ -220,6 +226,8 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasRoleUserReadPermission(#appId, #env, #clusterName, null)")
   @GetMapping("/apps/{appId}/envs/{env}/clusters/{clusterName}/ns_role_users")
   public ClusterNamespaceRolesAssignedUsers getClusterNamespaceRoles(@PathVariable String appId,
       @PathVariable String env, @PathVariable String clusterName) {
@@ -242,7 +250,8 @@ public class PermissionController {
     return assignedUsers;
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, #clusterName, null)")
   @PostMapping("/apps/{appId}/envs/{env}/clusters/{clusterName}/ns_roles/{roleType}")
   public ResponseEntity<Void> assignClusterNamespaceRoleToUser(@PathVariable String appId,
       @PathVariable String env, @PathVariable String clusterName, @PathVariable String roleType,
@@ -265,7 +274,8 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, #env, #clusterName, null)")
   @DeleteMapping("/apps/{appId}/envs/{env}/clusters/{clusterName}/ns_roles/{roleType}")
   public ResponseEntity<Void> removeClusterNamespaceRoleFromUser(@PathVariable String appId,
       @PathVariable String env, @PathVariable String clusterName, @PathVariable String roleType,
@@ -282,6 +292,8 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasRoleUserReadPermission(#appId, null, null, #namespaceName)")
   @GetMapping("/apps/{appId}/namespaces/{namespaceName}/role_users")
   public NamespaceRolesAssignedUsers getNamespaceRoles(@PathVariable String appId,
       @PathVariable String namespaceName) {
@@ -301,7 +313,8 @@ public class PermissionController {
     return assignedUsers;
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, null, null, #namespaceName)")
   @PostMapping("/apps/{appId}/namespaces/{namespaceName}/roles/{roleType}")
   @ApolloAuditLog(type = OpType.CREATE, name = "Auth.assignNamespaceRoleToUser")
   public ResponseEntity<Void> assignNamespaceRoleToUser(@PathVariable String appId,
@@ -322,7 +335,8 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasAssignRolePermission(#appId, null, null, #namespaceName)")
   @DeleteMapping("/apps/{appId}/namespaces/{namespaceName}/roles/{roleType}")
   @ApolloAuditLog(type = OpType.DELETE, name = "Auth.removeNamespaceRoleFromUser")
   public ResponseEntity<Void> removeNamespaceRoleFromUser(@PathVariable String appId,
@@ -339,6 +353,7 @@ public class PermissionController {
     return ResponseEntity.ok().build();
   }
 
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasRoleUserReadPermission(#appId)")
   @GetMapping("/apps/{appId}/role_users")
   public AppRolesAssignedUsers getAppRoles(@PathVariable String appId) {
     AppRolesAssignedUsers users = new AppRolesAssignedUsers();

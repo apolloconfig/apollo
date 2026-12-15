@@ -146,6 +146,10 @@ public class AppControllerTest {
         .thenReturn(true);
     when(unifiedPermissionValidator.isAppAdmin(Mockito.anyString())).thenReturn(true);
     when(unifiedPermissionValidator.isSuperAdmin()).thenReturn(true);
+    when(unifiedPermissionValidator.hasUpdateApplicationPermission(Mockito.anyString()))
+        .thenReturn(true);
+    when(unifiedPermissionValidator.hasDeleteApplicationPermission(Mockito.anyString()))
+        .thenReturn(true);
     when(unifiedPermissionValidator.hasReadApplicationPermission(Mockito.anyString()))
         .thenReturn(true);
 

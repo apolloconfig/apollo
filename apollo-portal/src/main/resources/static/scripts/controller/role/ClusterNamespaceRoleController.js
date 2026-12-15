@@ -33,27 +33,36 @@ role_module.controller('ClusterNamespaceRoleController',
         $scope.releaseRoleWidgetId = 'releaseRoleWidgetId';
         $scope.modifyRoleWidgetId = 'modifyRoleWidgetId';
 
-        PermissionService.init_cluster_ns_permission($scope.pageContext.appId, $scope.pageContext.env, $scope.pageContext.clusterName)
-        .then(function (result) {
-
-        }, function (result) {
-          toastr.warning(AppUtil.errorMsg(result), $translate.instant('Cluster.Role.InitClusterPermissionError'));
-        });
-
+        // Permission initialization and role-user queries require assign-role
+        // permission; check it first so users without it (who only see the
+        // no-permission panel) do not trigger authorization errors.
         PermissionService.has_assign_user_permission($scope.pageContext.appId)
         .then(function (result) {
           $scope.hasAssignUserPermission = result.hasPermission;
+          if (!result.hasPermission) {
+            return;
+          }
+          initRoleUsers();
         }, function (result) {
 
         });
 
-        PermissionService.get_cluster_ns_role_users($scope.pageContext.appId,
-            $scope.pageContext.env, $scope.pageContext.clusterName)
-        .then(function (result) {
-          $scope.rolesAssignedUsers = result;
-        }, function (result) {
-          toastr.error(AppUtil.errorMsg(result), $translate.instant('Cluster.Role.GetGrantUserError'));
-        });
+        function initRoleUsers() {
+          PermissionService.init_cluster_ns_permission($scope.pageContext.appId, $scope.pageContext.env, $scope.pageContext.clusterName)
+          .then(function (result) {
+
+          }, function (result) {
+            toastr.warning(AppUtil.errorMsg(result), $translate.instant('Cluster.Role.InitClusterPermissionError'));
+          });
+
+          PermissionService.get_cluster_ns_role_users($scope.pageContext.appId,
+              $scope.pageContext.env, $scope.pageContext.clusterName)
+          .then(function (result) {
+            $scope.rolesAssignedUsers = result;
+          }, function (result) {
+            toastr.error(AppUtil.errorMsg(result), $translate.instant('Cluster.Role.GetGrantUserError'));
+          });
+        }
 
         $scope.assignRoleToUser = function (roleType) {
           if ("ReleaseNamespacesInCluster" === roleType) {

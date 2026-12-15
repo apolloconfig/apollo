@@ -78,7 +78,8 @@ public class ClusterControllerTest {
 
   @Before
   public void setUpSecurityMocks() {
-    when(unifiedPermissionValidator.hasCreateClusterPermission(Mockito.anyString())).thenReturn(
+    when(unifiedPermissionValidator.hasCreateClusterPermission(Mockito.anyString(),
+        Mockito.anyString(), Mockito.anyString())).thenReturn(
         true);
     when(unifiedPermissionValidator.isAppAdmin(Mockito.anyString())).thenReturn(true);
     when(unifiedPermissionValidator.isSuperAdmin()).thenReturn(true);

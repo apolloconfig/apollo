@@ -54,14 +54,23 @@ public class UserTokenScope {
     if (denyAll) {
       return false;
     }
-    return appIds == null || appIds.isEmpty() || appIds.contains(appId);
+    // A null or empty candidate must never match a restriction entry: besides being
+    // wrong, contains(null) throws a NullPointerException on null-hostile Set
+    // implementations such as Set.of(...).
+    return appIds == null || appIds.isEmpty()
+        || (!Strings.isNullOrEmpty(appId) && appIds.contains(appId));
   }
 
   public boolean allowsEnv(String env) {
     if (denyAll) {
       return false;
     }
-    return envs == null || envs.isEmpty() || envs.contains(normalizeEnv(env));
+    if (envs == null || envs.isEmpty()) {
+      return true;
+    }
+    // See allowsApp: a null or empty candidate must never match a restriction entry.
+    String normalizedEnv = normalizeEnv(env);
+    return !Strings.isNullOrEmpty(normalizedEnv) && envs.contains(normalizedEnv);
   }
 
   public boolean allowsNamespace(String appId, String env, String clusterName,
@@ -82,6 +91,56 @@ public class UserTokenScope {
       }
     }
     return false;
+  }
+
+  /**
+   * Whether this scope permits an operation that acts on the whole app (for example deleting an
+   * app namespace across all environments, or granting the app-level Master role). Such an
+   * operation cannot be confined to a single environment or namespace, so a token restricted by
+   * {@code envs} or by {@code namespaces} must not perform it, unless a namespace scope entry
+   * already covers the whole app.
+   */
+  public boolean allowsAppLevelOperation(String appId) {
+    if (!allowsApp(appId) || (envs != null && !envs.isEmpty())) {
+      return false;
+    }
+    if (namespaces == null || namespaces.isEmpty()) {
+      return true;
+    }
+    for (UserTokenNamespaceScope namespaceScope : namespaces) {
+      if (matches(namespaceScope.getAppId(), appId) && isWildcard(namespaceScope.getEnv())
+          && isWildcard(namespaceScope.getClusterName())
+          && isWildcard(namespaceScope.getNamespaceName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether this scope permits a system-level operation (for example super-admin actions). A
+   * token restricted by {@code appIds}, {@code envs} or by {@code namespaces} must not perform
+   * it, unless a namespace scope entry is unrestricted in every dimension.
+   */
+  public boolean allowsSystemLevelOperation() {
+    if (denyAll || (appIds != null && !appIds.isEmpty()) || (envs != null && !envs.isEmpty())) {
+      return false;
+    }
+    if (namespaces == null || namespaces.isEmpty()) {
+      return true;
+    }
+    for (UserTokenNamespaceScope namespaceScope : namespaces) {
+      if (isWildcard(namespaceScope.getAppId()) && isWildcard(namespaceScope.getEnv())
+          && isWildcard(namespaceScope.getClusterName())
+          && isWildcard(namespaceScope.getNamespaceName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private boolean isWildcard(String expected) {
+    return Strings.isNullOrEmpty(expected) || "*".equals(expected);
   }
 
   private boolean matches(String expected, String actual) {

@@ -27,6 +27,7 @@ import com.google.common.collect.Sets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -35,13 +36,20 @@ import javax.naming.directory.Attributes;
 import javax.naming.ldap.LdapName;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.ldap.core.AttributesMapper;
 import org.springframework.ldap.core.ContextMapper;
 import org.springframework.ldap.core.DirContextAdapter;
 import org.springframework.ldap.core.LdapTemplate;
+import org.springframework.ldap.filter.AndFilter;
+import org.springframework.ldap.filter.HardcodedFilter;
 import org.springframework.ldap.query.ContainerCriteria;
+import org.springframework.ldap.query.LdapQuery;
+import org.springframework.ldap.query.LdapQueryBuilder;
 import org.springframework.ldap.query.SearchScope;
+import org.springframework.ldap.support.LdapEncoder;
 import org.springframework.ldap.support.LdapUtils;
 import org.springframework.util.CollectionUtils;
 
@@ -56,6 +64,33 @@ import org.springframework.util.CollectionUtils;
  * @date 18-8-9 下午4:42
  */
 public class LdapUserService implements UserService {
+
+  private static final Logger logger = LoggerFactory.getLogger(LdapUserService.class);
+
+  /**
+   * Server-side cap on the caller-supplied limit. The Portal user selectors request limit=100
+   * and both search endpoints default to 10, so 100 does not affect any in-tree caller; API
+   * consumers that need more can page with offset. Without a cap, any authenticated user could
+   * export the whole directory (including inactive accounts) in one request by passing a huge
+   * limit.
+   */
+  static final int MAX_LIMIT = 100;
+
+  /**
+   * Deepest offset+limit window a search may reach. Bounding the window also bounds how many
+   * entries the LDAP server transfers to the Portal per request: a huge offset must not make
+   * the server return the whole directory only for the Portal to slice it away. Searches that
+   * need to go deeper should narrow the keyword instead.
+   */
+  static final int MAX_SEARCH_WINDOW = 10000;
+
+  /**
+   * Longest keyword accepted. Login ids and display names are far shorter than this, so a
+   * longer keyword cannot match a real prefix; returning empty instead of building an
+   * unbounded filter also bounds the escaped filter size (each character can expand to three
+   * when escaped). Applies to the LDAP-filter branch and the group-search branch alike.
+   */
+  static final int MAX_KEYWORD_LENGTH = 256;
 
   private final LdapTemplate ldapTemplate;
 
@@ -274,24 +309,112 @@ public class LdapUserService implements UserService {
   @Override
   public List<UserInfo> searchUsers(String keyword, int offset, int limit,
       boolean includeInactiveUsers) {
-    List<UserInfo> users = new ArrayList<>();
+    if (limit <= 0) {
+      return Collections.emptyList();
+    }
+    int normalizedOffset = Math.max(offset, 0);
+    if (normalizedOffset >= MAX_SEARCH_WINDOW) {
+      return Collections.emptyList();
+    }
+    if (keyword != null && keyword.length() > MAX_KEYWORD_LENGTH) {
+      return Collections.emptyList();
+    }
+    // Clamp rather than reject: an oversized limit still returns the first capped page, and
+    // offset+limit is clamped to the search window so the fetch stays bounded.
+    int effectiveLimit = Math.min(Math.min(limit, MAX_LIMIT), MAX_SEARCH_WINDOW - normalizedOffset);
     if (StringUtils.isNotBlank(groupSearch)) {
-      List<UserInfo> userListByGroup = searchUserInfoByGroup(groupBase, groupSearch, keyword, null);
-      users.addAll(userListByGroup);
-      return users.stream().collect(collectingAndThen(toCollection(() -> new TreeSet<>((o1, o2) -> {
-        if (o1.getUserId().equals(o2.getUserId())) {
-          return 0;
-        }
-        return -1;
-      })), ArrayList::new));
+      List<UserInfo> users = searchUserInfoByGroup(groupBase, groupSearch, keyword, null).stream()
+          .filter(user -> user != null && user.getUserId() != null)
+          .collect(collectingAndThen(
+              toCollection(() -> new TreeSet<>(Comparator.comparing(UserInfo::getUserId))),
+              ArrayList::new));
+      if (users.size() >= MAX_SEARCH_WINDOW) {
+        logger.warn("LDAP group user search matched at least {} users; results beyond the "
+            + "search window are not reachable, narrow the keyword", MAX_SEARCH_WINDOW);
+      }
+      return filterSortAndPage(users, normalizedOffset, effectiveLimit, includeInactiveUsers);
     }
-    ContainerCriteria criteria = ldapQueryCriteria();
+    AndFilter filter = new AndFilter();
+    filter.and(ldapQueryCriteria().filter());
     if (!Strings.isNullOrEmpty(keyword)) {
-      criteria.and(query().where(loginIdAttrName).like(keyword + "*").or(userDisplayNameAttrName)
-          .like(keyword + "*"));
+      // The keyword is a literal prefix: LdapEncoder.filterEncode escapes the LDAP filter
+      // metacharacters (RFC 4515) so a keyword such as "*" or "*0*" cannot widen the search.
+      // LikeFilter cannot be used here because it treats every '*' in its value as a wildcard
+      // and would re-escape the backslashes introduced by escaping, so the prefix filter is
+      // built explicitly. The attribute names come from server configuration, not from the
+      // caller.
+      String escapedKeyword = LdapEncoder.filterEncode(keyword);
+      filter.and(new HardcodedFilter("(|(" + loginIdAttrName + "=" + escapedKeyword + "*)("
+          + userDisplayNameAttrName + "=" + escapedKeyword + "*))"));
     }
-    users = ldapTemplate.search(criteria, ldapUserInfoMapper);
-    return users;
+    LdapQueryBuilder queryBuilder = query().searchScope(SearchScope.SUBTREE);
+    // Inactive filtering happens after mapping because the account-status semantics (disabled
+    // values, userAccountControl bit) cannot be expressed as a generic LDAP filter. When such
+    // filtering is needed, fetching only offset+limit entries first could under-return a page
+    // full of disabled accounts, so matches are fetched up to the search window and filtered
+    // before paging. Otherwise the LDAP search itself is bounded with countLimit. Either way
+    // the number of entries transferred per request is bounded; a keyword matching more than
+    // the window may under-return and should be narrowed.
+    boolean filterInactive = !includeInactiveUsers && !Strings.isNullOrEmpty(accountStatusAttrName);
+    if (filterInactive) {
+      queryBuilder.countLimit(MAX_SEARCH_WINDOW);
+    } else {
+      queryBuilder.countLimit(normalizedOffset + effectiveLimit);
+    }
+    LdapQuery ldapQuery = queryBuilder.filter(filter);
+    List<UserInfo> users = ldapTemplate.search(ldapQuery, ldapUserInfoMapper);
+    if (filterInactive) {
+      if (users.size() >= MAX_SEARCH_WINDOW) {
+        logger.warn(
+            "LDAP user search matched at least {} users before inactive filtering; "
+                + "results beyond the search window are not reachable, narrow the keyword",
+            MAX_SEARCH_WINDOW);
+      }
+      return filterSortAndPage(users, normalizedOffset, effectiveLimit, includeInactiveUsers);
+    }
+    // LDAP defines no result order, and the fetched window is the server's arbitrary first
+    // offset+limit entries in storage order, not in userId order. Slice first, then sort only
+    // the sliced page for stable display: sorting the whole fetched window before slicing
+    // would return the lexicographically largest entries of the prefix on every page,
+    // duplicating earlier entries and dropping smaller ones on later pages. This still cannot
+    // make deep pages globally exact (the window itself is arbitrary), only stable within
+    // each page.
+    List<UserInfo> paged = page(users, normalizedOffset, effectiveLimit);
+    if (!paged.isEmpty()) {
+      sortByUserId(paged);
+    }
+    return paged;
+  }
+
+  private List<UserInfo> filterSortAndPage(List<UserInfo> users, int offset, int limit,
+      boolean includeInactiveUsers) {
+    List<UserInfo> filtered = new ArrayList<>();
+    for (UserInfo user : users) {
+      if (user == null) {
+        continue;
+      }
+      if (!includeInactiveUsers && user.getEnabled() == DISABLED
+          && !Strings.isNullOrEmpty(accountStatusAttrName)) {
+        continue;
+      }
+      filtered.add(user);
+    }
+    // LDAP defines no result order; sort so offset/limit pages are stable.
+    sortByUserId(filtered);
+    return page(filtered, offset, limit);
+  }
+
+  private static void sortByUserId(List<UserInfo> users) {
+    users.sort(
+        Comparator.comparing(UserInfo::getUserId, Comparator.nullsLast(Comparator.naturalOrder())));
+  }
+
+  private List<UserInfo> page(List<UserInfo> users, int offset, int limit) {
+    if (offset >= users.size()) {
+      return Collections.emptyList();
+    }
+    int end = (int) Math.min((long) offset + limit, users.size());
+    return new ArrayList<>(users.subList(offset, end));
   }
 
   @Override

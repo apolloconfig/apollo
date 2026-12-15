@@ -46,6 +46,82 @@ public class InputValidatorTest {
     checkAppNamespaceName("..xml", false);
   }
 
+  @Test
+  public void testClusterNameSemanticsUnchanged() throws Exception {
+    checkClusterName("myApp", true);
+    checkClusterName("app-1_test.v2", true);
+    checkClusterName("a", true);
+    checkClusterName("a.", true);
+    checkClusterName("a..b", true);
+    checkClusterName("-a", true);
+    checkClusterName("_a", true);
+    checkClusterName("9a", true);
+    checkClusterName("..", false);
+    checkClusterName(".abc", false);
+    checkClusterName("a!", false);
+    checkClusterName("!", false);
+    checkClusterName("a b", false);
+    checkClusterName("a/b", false);
+  }
+
+  @Test
+  public void testAppNamespaceSemanticsUnchanged() throws Exception {
+    checkAppNamespaceName("application", true);
+    checkAppNamespaceName("app-1_test.v2", true);
+    checkAppNamespaceName("a.jsonx", true);
+    checkAppNamespaceName("properties", true);
+    checkAppNamespaceName(".abc", false);
+    checkAppNamespaceName("a!", false);
+    checkAppNamespaceName("a.properties", false);
+  }
+
+  @Test
+  public void testLongNonMatchingInputIsRejectedQuickly() throws Exception {
+    // Warm up class loading and JIT so the timing below measures matching.
+    checkClusterName("warmup!", false);
+    checkAppNamespaceName("warmup.json", false);
+
+    // A long run of valid characters followed by an illegal one used to
+    // backtrack quadratically (tens of seconds at this length). The bound is
+    // deliberately loose: linear matching finishes in milliseconds.
+    String evilClusterName = repeat('a', 50000) + "!";
+    long start = System.nanoTime();
+    assertFalse(InputValidator.isValidClusterNamespace(evilClusterName));
+    assertElapsedBelowMillis(start, 5000);
+
+    String evilAppNamespace = repeat('a', 50000) + ".json";
+    start = System.nanoTime();
+    assertFalse(InputValidator.isValidAppNamespace(evilAppNamespace));
+    assertElapsedBelowMillis(start, 5000);
+
+    // The @Pattern DTOs use the same constant, so they inherit the fix.
+    start = System.nanoTime();
+    assertFalse(java.util.regex.Pattern.compile(InputValidator.CLUSTER_NAMESPACE_VALIDATOR)
+        .matcher(evilClusterName).matches());
+    assertElapsedBelowMillis(start, 5000);
+  }
+
+  @Test
+  public void testLongValidInputStillAccepted() throws Exception {
+    assertTrue(InputValidator.isValidClusterNamespace(repeat('a', 100000)));
+    assertTrue(InputValidator.isValidClusterNamespace(repeat('a', 50000) + ".-_"));
+    assertTrue(InputValidator.isValidAppNamespace(repeat('a', 100000)));
+  }
+
+  private void assertElapsedBelowMillis(long startNanos, long boundMillis) {
+    long elapsedMillis = (System.nanoTime() - startNanos) / 1000000;
+    assertTrue("validation took " + elapsedMillis + "ms, expected below " + boundMillis + "ms",
+        elapsedMillis < boundMillis);
+  }
+
+  private String repeat(char c, int count) {
+    StringBuilder builder = new StringBuilder(count);
+    for (int i = 0; i < count; i++) {
+      builder.append(c);
+    }
+    return builder.toString();
+  }
+
   private void checkClusterName(String name, boolean valid) {
     assertEquals(valid, InputValidator.isValidClusterNamespace(name));
   }

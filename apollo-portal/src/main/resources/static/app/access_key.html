@@ -131,7 +131,8 @@
 
                 <section class="context" ng-show="!hasAssignUserPermission">
                     <div class="panel-body text-center">
-                        <h4 translate="App.AccessKey.NoPermissionTips" translate-value-users="{{admins.join(',')}}"></h4>
+                        <h4 ng-show="admins && admins.length" translate="App.AccessKey.NoPermissionTips" translate-value-users="{{admins.join(',')}}"></h4>
+                        <h4 ng-show="!admins || !admins.length" translate="App.AccessKey.NoPermissionTipsGeneric"></h4>
                     </div>
                 </section>
 

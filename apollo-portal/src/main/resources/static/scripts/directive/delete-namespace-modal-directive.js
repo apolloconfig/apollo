@@ -94,6 +94,17 @@ function deleteNamespaceModalDirective($window, $q, $translate, toastr, AppUtil,
                             } else {
                                 d.resolve();
                             }
+                        }, function (result) {
+                            if (result && result.status === 403) {
+                                // Non-members cannot read role users, so administrator
+                                // names are unavailable; show the generic message.
+                                toastr.error($translate.instant('Config.DeleteNamespaceNoPermissionFailedTipsGeneric'),
+                                    $translate.instant('Config.DeleteNamespaceNoPermissionFailedTitle'));
+                            } else {
+                                toastr.error(AppUtil.errorMsg(result),
+                                    $translate.instant('Config.DeleteNamespaceNoPermissionFailedTitle'));
+                            }
+                            d.reject();
                         });
                 });
 

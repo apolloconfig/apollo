@@ -31,7 +31,9 @@ import com.ctrip.framework.apollo.portal.service.UserTokenService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
 import com.ctrip.framework.apollo.portal.util.RoleUtils;
 import com.ctrip.framework.apollo.portal.util.UserTokenAuthUtil;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -145,6 +147,18 @@ class UserTokenPermissionValidatorTest {
   }
 
   @Test
+  void hasAssignRolePermissionReturnsTrueWhenEnvScopeAllows() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_MANAGE_ROLE));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+    when(userPermissionValidator.hasAssignRolePermission("app")).thenReturn(true);
+
+    // The env-scoped assign-role check is what the env-aware isAppAdmin gate delegates
+    // to, so an env-scoped token must pass it inside its allowed environment.
+    assertTrue(validator.hasAssignRolePermission("app", "DEV", null, null));
+  }
+
+  @Test
   void hasAssignRolePermissionReturnsFalseWhenNamespaceScopeDenies() {
     scope.setOperations(Collections.singleton(UserTokenOperation.APP_MANAGE_ROLE));
     scope.setNamespaces(
@@ -190,6 +204,356 @@ class UserTokenPermissionValidatorTest {
     when(userPermissionValidator.hasCreateClusterPermission("app")).thenReturn(true);
 
     assertTrue(validator.hasCreateClusterPermission("app", "DEV", "default"));
+  }
+
+  @Test
+  void appLevelPermissionsDeniedWhenNamespaceAndEnvScoped() {
+    allowOwnerAppLevelPermissions();
+    allowOwnerCreateAndSuperAdminPermissions();
+    scopeToSingleNamespace();
+
+    assertFalse(validator.hasDeleteNamespacePermission("app"));
+    assertFalse(validator.hasManageAppMasterPermission("app"));
+    assertFalse(validator.hasAssignRolePermission("app"));
+    assertFalse(validator.hasCreateNamespacePermission("app"));
+    assertFalse(validator.hasCreateClusterPermission("app"));
+    assertFalse(validator.isSuperAdmin());
+  }
+
+  @Test
+  void appLevelPermissionsDeniedWhenOnlyEnvScoped() {
+    allowOwnerAppLevelPermissions();
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+
+    assertFalse(validator.hasDeleteNamespacePermission("app"));
+    assertFalse(validator.hasManageAppMasterPermission("app"));
+    assertFalse(validator.hasAssignRolePermission("app"));
+  }
+
+  @Test
+  void appLevelPermissionsDeniedWhenOnlyNamespaceScoped() {
+    allowOwnerAppLevelPermissions();
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "DEV", "default", "safe")));
+
+    assertFalse(validator.hasDeleteNamespacePermission("app"));
+    assertFalse(validator.hasManageAppMasterPermission("app"));
+    assertFalse(validator.hasAssignRolePermission("app"));
+  }
+
+  @Test
+  void appLevelPermissionsAllowedWhenNamespaceAndEnvUnrestricted() {
+    allowOwnerAppLevelPermissions();
+    allowOwnerCreateAndSuperAdminPermissions();
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+
+    assertTrue(validator.hasDeleteNamespacePermission("app"));
+    assertTrue(validator.hasManageAppMasterPermission("app"));
+    assertTrue(validator.hasAssignRolePermission("app"));
+    assertTrue(validator.hasCreateNamespacePermission("app"));
+    assertTrue(validator.hasCreateClusterPermission("app"));
+    // App-level operations within the appIds scope are unaffected, but a token restricted to
+    // one app must not pass system-level gates.
+    assertFalse(validator.isSuperAdmin());
+    assertFalse(validator.hasDeleteNamespacePermission("other-app"));
+    assertFalse(validator.hasManageAppMasterPermission("other-app"));
+  }
+
+  @Test
+  void appLevelPermissionsAllowedWhenNamespaceScopeCoversWholeApp() {
+    allowOwnerAppLevelPermissions();
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "*", "*", "*")));
+
+    assertTrue(validator.hasDeleteNamespacePermission("app"));
+    assertTrue(validator.hasManageAppMasterPermission("app"));
+    assertTrue(validator.hasAssignRolePermission("app"));
+    // A scope limited to one app is still not a system-level scope.
+    assertFalse(validator.isSuperAdmin());
+  }
+
+  @Test
+  void systemLevelPermissionsDeniedWhenOnlyAppIdScoped() {
+    allowOwnerSystemLevelPermissions();
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+
+    assertFalse(validator.isSuperAdmin());
+    assertFalse(validator.hasCreateApplicationPermission());
+    assertFalse(validator.hasCreateApplicationPermission("token-user"));
+    assertFalse(validator.hasManageUsersPermission());
+  }
+
+  @Test
+  void systemLevelPermissionsAllowedWhenUnrestricted() {
+    allowOwnerSystemLevelPermissions();
+    allowAllOperations();
+
+    assertTrue(validator.isSuperAdmin());
+    assertTrue(validator.hasCreateApplicationPermission());
+    assertTrue(validator.hasCreateApplicationPermission("token-user"));
+    assertTrue(validator.hasManageUsersPermission());
+  }
+
+  @Test
+  void systemLevelPermissionsDeniedWhenEnvOrNamespaceScoped() {
+    allowOwnerSystemLevelPermissions();
+    allowAllOperations();
+    scope.setEnvs(Collections.singleton("DEV"));
+
+    assertFalse(validator.isSuperAdmin());
+    assertFalse(validator.hasCreateApplicationPermission());
+    assertFalse(validator.hasCreateApplicationPermission("token-user"));
+    assertFalse(validator.hasManageUsersPermission());
+
+    scope.setEnvs(null);
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "DEV", "default", "safe")));
+
+    assertFalse(validator.isSuperAdmin());
+    assertFalse(validator.hasCreateApplicationPermission());
+    assertFalse(validator.hasCreateApplicationPermission("token-user"));
+    assertFalse(validator.hasManageUsersPermission());
+  }
+
+  @Test
+  void namespaceScopedTokenStillAllowedInScopeAndDeniedOutOfScope() {
+    scopeToSingleNamespace();
+    when(userPermissionValidator.hasDeleteNamespacePermission("app")).thenReturn(true);
+    when(userPermissionValidator.hasModifyNamespacePermission("app", "DEV", "default", "safe"))
+        .thenReturn(true);
+    when(userPermissionValidator.hasModifyNamespacePermission("app", "DEV", "default", "secret"))
+        .thenReturn(true);
+    when(userPermissionValidator.hasReleaseNamespacePermission("app", "DEV", "default", "safe"))
+        .thenReturn(true);
+    when(userPermissionValidator.hasReleaseNamespacePermission("app", "DEV", "default", "secret"))
+        .thenReturn(true);
+
+    assertTrue(validator.hasDeleteNamespacePermission("app", "DEV", "default", "safe"));
+    assertFalse(validator.hasDeleteNamespacePermission("app", "DEV", "default", "secret"));
+    assertFalse(validator.hasDeleteNamespacePermission("app", "PROD", "default", "safe"));
+    assertTrue(validator.hasModifyNamespacePermission("app", "DEV", "default", "safe"));
+    assertFalse(validator.hasModifyNamespacePermission("app", "DEV", "default", "secret"));
+    assertTrue(validator.hasReleaseNamespacePermission("app", "DEV", "default", "safe"));
+    assertFalse(validator.hasReleaseNamespacePermission("app", "DEV", "default", "secret"));
+  }
+
+  @Test
+  void deleteAppNamespaceDeniedForEnvOrNamespaceScopedToken() {
+    when(userPermissionValidator.hasDeleteNamespacePermission("app")).thenReturn(true);
+    scopeToSingleNamespace();
+
+    // Deleting an app namespace cascades across all environments, so a token scoped to
+    // DEV/default/safe must not delete even "safe", let alone an out-of-scope namespace.
+    assertFalse(validator.hasDeleteAppNamespacePermission("app", "safe"));
+    assertFalse(validator.hasDeleteAppNamespacePermission("app", "secret"));
+  }
+
+  @Test
+  void deleteAppNamespaceAllowedOnlyForNamespaceCoveredWithoutEnvRestriction() {
+    when(userPermissionValidator.hasDeleteNamespacePermission("app")).thenReturn(true);
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "*", "*", "safe")));
+
+    assertTrue(validator.hasDeleteAppNamespacePermission("app", "safe"));
+    assertFalse(validator.hasDeleteAppNamespacePermission("app", "secret"));
+  }
+
+  @Test
+  void deleteAppNamespaceAllowedWhenUnrestricted() {
+    when(userPermissionValidator.hasDeleteNamespacePermission("app")).thenReturn(true);
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+
+    assertTrue(validator.hasDeleteAppNamespacePermission("app", "safe"));
+    assertTrue(validator.hasDeleteAppNamespacePermission("app", "secret"));
+  }
+
+  @Test
+  void createApplicationInEnvAllowedForMatchingAppEnvScope() {
+    when(userPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_CREATE));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+
+    assertTrue(validator.hasCreateApplicationInEnvPermission("app", "DEV"));
+    assertFalse(validator.hasCreateApplicationInEnvPermission("other-app", "DEV"));
+    assertFalse(validator.hasCreateApplicationInEnvPermission("app", "PRO"));
+    // The global create-application gate remains strict for the same token.
+    assertFalse(validator.hasCreateApplicationPermission());
+  }
+
+  @Test
+  void createApplicationInEnvRequiresWholeAppEnvNamespaceCoverage() {
+    when(userPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_CREATE));
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "default", "safe")));
+
+    // One namespace is narrower than registering the whole app in the environment.
+    assertFalse(validator.hasCreateApplicationInEnvPermission("app", "DEV"));
+
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "DEV", "*", "*")));
+    assertTrue(validator.hasCreateApplicationInEnvPermission("app", "DEV"));
+
+    scope.setNamespaces(null);
+    assertTrue(validator.hasCreateApplicationInEnvPermission("app", "DEV"));
+  }
+
+  @Test
+  void createApplicationInEnvRequiresOwnerPermissionAndOperation() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_CREATE));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+    when(userPermissionValidator.hasCreateApplicationPermission()).thenReturn(false);
+    assertFalse(validator.hasCreateApplicationInEnvPermission("app", "DEV"));
+
+    when(userPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.SYSTEM_ADMIN));
+    assertFalse(validator.hasCreateApplicationInEnvPermission("app", "DEV"));
+  }
+
+  @Test
+  void deleteClusterAllowedForMatchingClusterScope() {
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.SYSTEM_ADMIN));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+
+    assertTrue(validator.hasDeleteClusterPermission("app", "DEV", "blue"));
+    assertFalse(validator.hasDeleteClusterPermission("other-app", "DEV", "blue"));
+    assertFalse(validator.hasDeleteClusterPermission("app", "PRO", "blue"));
+    // The global super-admin gate remains strict for the same token.
+    assertFalse(validator.isSuperAdmin());
+  }
+
+  @Test
+  void deleteClusterRequiresWholeClusterNamespaceCoverage() {
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.SYSTEM_ADMIN));
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "blue", "safe")));
+
+    // One namespace in the cluster is narrower than deleting the whole cluster.
+    assertFalse(validator.hasDeleteClusterPermission("app", "DEV", "blue"));
+
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "DEV", "blue", "*")));
+    assertTrue(validator.hasDeleteClusterPermission("app", "DEV", "blue"));
+    assertFalse(validator.hasDeleteClusterPermission("app", "DEV", "green"));
+
+    scope.setNamespaces(null);
+    assertTrue(validator.hasDeleteClusterPermission("app", "DEV", "blue"));
+  }
+
+  @Test
+  void deleteClusterRequiresSuperAdminOwnerAndSystemAdminOperation() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.SYSTEM_ADMIN));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(false);
+    assertFalse(validator.hasDeleteClusterPermission("app", "DEV", "blue"));
+
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.CLUSTER_CREATE));
+    assertFalse(validator.hasDeleteClusterPermission("app", "DEV", "blue"));
+  }
+
+  @Test
+  void updateAndDeleteApplicationAllowedForWholeAppSystemAdminScope() {
+    when(userPermissionValidator.hasAssignRolePermission("app")).thenReturn(true);
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.SYSTEM_ADMIN));
+    scope.setAppIds(Collections.singleton("app"));
+
+    assertTrue(validator.hasUpdateApplicationPermission("app"));
+    assertTrue(validator.hasDeleteApplicationPermission("app"));
+    assertFalse(validator.hasUpdateApplicationPermission("other-app"));
+    assertFalse(validator.hasDeleteApplicationPermission("other-app"));
+    // The global super-admin gate remains strict for the same token.
+    assertFalse(validator.isSuperAdmin());
+  }
+
+  @Test
+  void updateAndDeleteApplicationDeniedForEnvOrNamespaceScope() {
+    when(userPermissionValidator.hasAssignRolePermission("app")).thenReturn(true);
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    scope.setOperations(new HashSet<>(Arrays.asList(UserTokenOperation.SYSTEM_ADMIN,
+        UserTokenOperation.APP_MANAGE_ROLE)));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+
+    assertFalse(validator.hasUpdateApplicationPermission("app"));
+    assertFalse(validator.hasDeleteApplicationPermission("app"));
+
+    scope.setEnvs(null);
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "default", "safe")));
+    assertFalse(validator.hasUpdateApplicationPermission("app"));
+    assertFalse(validator.hasDeleteApplicationPermission("app"));
+
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "*", "*", "*")));
+    assertTrue(validator.hasUpdateApplicationPermission("app"));
+    assertTrue(validator.hasDeleteApplicationPermission("app"));
+  }
+
+  @Test
+  void updateApplicationStillAllowedThroughManageRolePath() {
+    when(userPermissionValidator.hasAssignRolePermission("app")).thenReturn(true);
+    scope.setOperations(Collections.singleton(UserTokenOperation.APP_MANAGE_ROLE));
+    scope.setAppIds(Collections.singleton("app"));
+
+    assertTrue(validator.hasUpdateApplicationPermission("app"));
+    // The manage-role operation does not grant app deletion.
+    assertFalse(validator.hasDeleteApplicationPermission("app"));
+  }
+
+  @Test
+  void deleteApplicationRequiresSuperAdminOwner() {
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(false);
+    scope.setOperations(Collections.singleton(UserTokenOperation.SYSTEM_ADMIN));
+    scope.setAppIds(Collections.singleton("app"));
+
+    assertFalse(validator.hasDeleteApplicationPermission("app"));
+  }
+
+  private void allowAllOperations() {
+    scope.setOperations(new HashSet<>(Arrays.asList(UserTokenOperation.CONFIG_MODIFY,
+        UserTokenOperation.CONFIG_RELEASE, UserTokenOperation.NAMESPACE_CREATE,
+        UserTokenOperation.NAMESPACE_DELETE, UserTokenOperation.CLUSTER_CREATE,
+        UserTokenOperation.APP_MANAGE_ROLE, UserTokenOperation.APP_CREATE,
+        UserTokenOperation.USER_MANAGE, UserTokenOperation.SYSTEM_ADMIN)));
+  }
+
+  private void scopeToSingleNamespace() {
+    allowAllOperations();
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setEnvs(Collections.singleton("DEV"));
+    scope.setNamespaces(Collections.singletonList(namespaceScope("app", "DEV", "default", "safe")));
+  }
+
+  private void allowOwnerAppLevelPermissions() {
+    when(userPermissionValidator.hasDeleteNamespacePermission("app")).thenReturn(true);
+    when(userPermissionValidator.hasManageAppMasterPermission("app")).thenReturn(true);
+    when(userPermissionValidator.hasAssignRolePermission("app")).thenReturn(true);
+  }
+
+  private void allowOwnerSystemLevelPermissions() {
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
+    when(userPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
+    when(userPermissionValidator.hasCreateApplicationPermission("token-user")).thenReturn(true);
+    when(userPermissionValidator.hasManageUsersPermission()).thenReturn(true);
+  }
+
+  private void allowOwnerCreateAndSuperAdminPermissions() {
+    when(userPermissionValidator.hasCreateNamespacePermission("app")).thenReturn(true);
+    when(userPermissionValidator.hasCreateClusterPermission("app")).thenReturn(true);
+    when(userPermissionValidator.isSuperAdmin()).thenReturn(true);
   }
 
   private UserTokenNamespaceScope namespaceScope(String appId, String env, String clusterName,

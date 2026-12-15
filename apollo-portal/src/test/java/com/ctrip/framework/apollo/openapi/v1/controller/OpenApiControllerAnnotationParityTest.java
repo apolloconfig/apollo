@@ -50,8 +50,11 @@ class OpenApiControllerAnnotationParityTest {
   void appPermissionAnnotationsShouldMatchLegacyController() throws Exception {
     assertNoPreAuthorize(AppController.class.getMethod("createAppInEnv", String.class,
         OpenAppDTO.class, String.class));
+    assertPreAuthorize(
+        AppController.class.getMethod("updateApp", String.class, OpenAppDTO.class, String.class),
+        "@unifiedPermissionValidator.hasUpdateApplicationPermission(#appId)");
     assertPreAuthorize(AppController.class.getMethod("deleteApp", String.class, String.class),
-        "@unifiedPermissionValidator.isSuperAdmin()");
+        "@unifiedPermissionValidator.hasDeleteApplicationPermission(#appId)");
   }
 
   @Test
@@ -67,7 +70,7 @@ class OpenApiControllerAnnotationParityTest {
     assertPreAuthorize(
         ClusterController.class.getMethod("createCluster", String.class, String.class,
             OpenClusterDTO.class),
-        "@unifiedPermissionValidator.hasCreateClusterPermission(#appId)");
+        "@unifiedPermissionValidator.hasCreateClusterPermission(#appId, #env, #cluster?.name)");
     assertNoPreAuthorize(ClusterController.class.getMethod("deleteCluster", String.class,
         String.class, String.class, String.class));
   }

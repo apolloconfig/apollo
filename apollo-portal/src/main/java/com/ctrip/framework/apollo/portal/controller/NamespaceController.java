@@ -187,7 +187,8 @@ public class NamespaceController {
     return ResponseEntity.ok().build();
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId, #env, "
+      + "#clusterName, #namespaceName)")
   @DeleteMapping("/apps/{appId}/envs/{env}/clusters/{clusterName}/linked-namespaces/{namespaceName:.+}")
   @ApolloAuditLog(type = OpType.DELETE, name = "Namespace.deleteLinkedNamespace")
   public ResponseEntity<Void> deleteLinkedNamespace(@PathVariable String appId,
@@ -215,7 +216,8 @@ public class NamespaceController {
     return namespaceService.getNamespaceUsageByAppId(appId, namespaceName);
   }
 
-  @PreAuthorize(value = "@unifiedPermissionValidator.hasDeleteNamespacePermission(#appId)")
+  @PreAuthorize(
+      value = "@unifiedPermissionValidator.hasDeleteAppNamespacePermission(#appId, #namespaceName)")
   @DeleteMapping("/apps/{appId}/appnamespaces/{namespaceName:.+}")
   @ApolloAuditLog(type = OpType.DELETE, name = "AppNamespace.delete")
   public ResponseEntity<Void> deleteAppNamespace(@PathVariable String appId,

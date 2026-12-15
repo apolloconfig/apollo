@@ -119,6 +119,8 @@ public class AppControllerParamBindLowLevelTest {
     when(unifiedPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
     when(unifiedPermissionValidator.isAppAdmin(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.isSuperAdmin()).thenReturn(true);
+    when(unifiedPermissionValidator.hasUpdateApplicationPermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasDeleteApplicationPermission(anyString())).thenReturn(true);
 
     UserInfo user = new UserInfo();
     user.setUserId("tester");
@@ -532,6 +534,7 @@ public class AppControllerParamBindLowLevelTest {
   public void deleteApp_shouldRejectAppAdminWithoutSuperAdmin() throws Exception {
     when(unifiedPermissionValidator.isSuperAdmin()).thenReturn(false);
     when(unifiedPermissionValidator.isAppAdmin("app-1")).thenReturn(true);
+    when(unifiedPermissionValidator.hasDeleteApplicationPermission("app-1")).thenReturn(false);
 
     mockMvc.perform(delete("/openapi/v1/apps/{appId}", "app-1").param("operator", "alice"))
         .andExpect(

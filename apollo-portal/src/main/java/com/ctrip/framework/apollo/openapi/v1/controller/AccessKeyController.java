@@ -49,7 +49,7 @@ public class AccessKeyController implements AccessKeyManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId, #env)")
   @ApolloAuditLog(type = OpType.CREATE, name = "AccessKey.create")
   public ResponseEntity<OpenAccessKeyDTO> createAccessKey(String appId, String env,
       String operator) {
@@ -59,7 +59,7 @@ public class AccessKeyController implements AccessKeyManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId, #env)")
   @ApolloAuditLog(type = OpType.DELETE, name = "AccessKey.delete")
   public ResponseEntity<Void> deleteAccessKey(String appId, String env, Long accessKeyId,
       String operator) {
@@ -70,7 +70,7 @@ public class AccessKeyController implements AccessKeyManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId, #env)")
   @ApolloAuditLog(type = OpType.UPDATE, name = "AccessKey.disable")
   public ResponseEntity<Void> disableAccessKey(String appId, String env, Long accessKeyId,
       String operator) {
@@ -81,7 +81,7 @@ public class AccessKeyController implements AccessKeyManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId, #env)")
   @ApolloAuditLog(type = OpType.UPDATE, name = "AccessKey.enable")
   public ResponseEntity<Void> enableAccessKey(String appId, String env, Long accessKeyId,
       Integer mode, String operator) {
@@ -92,7 +92,7 @@ public class AccessKeyController implements AccessKeyManagementApi {
   }
 
   @Override
-  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId)")
+  @PreAuthorize(value = "@unifiedPermissionValidator.isAppAdmin(#appId, #env)")
   public ResponseEntity<List<OpenAccessKeyDTO>> findAccessKeys(String appId, String env) {
     requireAccessKeyPermissionForUserToken(appId, env);
     return ResponseEntity.ok(accessKeyOpenApiService.findAccessKeys(appId, env));

@@ -193,12 +193,16 @@ public class ApolloOpenApiJavaClientCompatibilityTest {
 
     when(unifiedPermissionValidator.hasCreateApplicationPermission()).thenReturn(true);
     when(unifiedPermissionValidator.hasCreateClusterPermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasCreateClusterPermission(anyString(), anyString(),
+        anyString())).thenReturn(true);
     when(unifiedPermissionValidator.hasCreateNamespacePermission(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.hasModifyNamespacePermission(anyString(), anyString(),
         anyString(), anyString())).thenReturn(true);
     when(unifiedPermissionValidator.hasReleaseNamespacePermission(anyString(), anyString(),
         anyString(), anyString())).thenReturn(true);
     when(unifiedPermissionValidator.isAppAdmin(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasUpdateApplicationPermission(anyString())).thenReturn(true);
+    when(unifiedPermissionValidator.hasDeleteApplicationPermission(anyString())).thenReturn(true);
     when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(anyString(), anyString(),
         anyString(), anyString())).thenReturn(false);
     when(portalConfig.isEmergencyPublishAllowed(any())).thenReturn(true);

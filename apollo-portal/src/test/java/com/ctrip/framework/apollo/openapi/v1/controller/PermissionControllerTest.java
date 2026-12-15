@@ -18,6 +18,7 @@ package com.ctrip.framework.apollo.openapi.v1.controller;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -74,7 +75,7 @@ class PermissionControllerTest {
 
   @Test
   void getAppRolesShouldRejectUserTokenWithoutAppManageRole() {
-    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(false);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID)).thenReturn(false);
 
     assertThatThrownBy(() -> controller.getAppRoles(APP_ID))
         .isInstanceOf(AccessDeniedException.class);
@@ -84,7 +85,7 @@ class PermissionControllerTest {
 
   @Test
   void getAppRolesShouldAllowUserTokenWithAppManageRole() {
-    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(true);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID)).thenReturn(true);
     OpenAppRoleUserDTO response = new OpenAppRoleUserDTO();
     when(permissionOpenApiService.getAppRoles(APP_ID)).thenReturn(response);
 
@@ -106,7 +107,7 @@ class PermissionControllerTest {
 
   @Test
   void getNamespaceEnvRoleUsersShouldRejectUserTokenWithoutNamespaceScope() {
-    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID, ENV, null, NAMESPACE))
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, ENV, null, NAMESPACE))
         .thenReturn(false);
 
     assertThatThrownBy(() -> controller.getNamespaceEnvRoleUsers(APP_ID, ENV, NAMESPACE))
@@ -181,6 +182,103 @@ class PermissionControllerTest {
   }
 
   @Test
+  void roleUserReadsShouldRejectPortalUserWithoutAssignOrMemberPermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID)).thenReturn(false);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, ENV, CLUSTER, null))
+        .thenReturn(false);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, ENV, null, NAMESPACE))
+        .thenReturn(false);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, null, null, NAMESPACE))
+        .thenReturn(false);
+
+    assertThatThrownBy(() -> controller.getAppRoles(APP_ID))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThatThrownBy(() -> controller.getClusterNamespaceRoles(APP_ID, ENV, CLUSTER))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThatThrownBy(() -> controller.getNamespaceEnvRoleUsers(APP_ID, ENV, NAMESPACE))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThatThrownBy(() -> controller.getNamespaceRoles(APP_ID, NAMESPACE))
+        .isInstanceOf(AccessDeniedException.class);
+
+    verifyNoInteractions(permissionOpenApiService);
+  }
+
+  @Test
+  void roleUserReadsShouldAllowPortalUserWithAssignOrMemberPermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID)).thenReturn(true);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, ENV, CLUSTER, null))
+        .thenReturn(true);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, ENV, null, NAMESPACE))
+        .thenReturn(true);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID, null, null, NAMESPACE))
+        .thenReturn(true);
+    OpenAppRoleUserDTO response = new OpenAppRoleUserDTO();
+    when(permissionOpenApiService.getAppRoles(APP_ID)).thenReturn(response);
+
+    controller.getAppRoles(APP_ID);
+    controller.getClusterNamespaceRoles(APP_ID, ENV, CLUSTER);
+    controller.getNamespaceEnvRoleUsers(APP_ID, ENV, NAMESPACE);
+    controller.getNamespaceRoles(APP_ID, NAMESPACE);
+
+    verify(permissionOpenApiService).getAppRoles(APP_ID);
+    verify(permissionOpenApiService).getClusterNamespaceRoles(APP_ID, ENV, CLUSTER);
+    verify(permissionOpenApiService).getNamespaceEnvRoleUsers(APP_ID, ENV, NAMESPACE);
+    verify(permissionOpenApiService).getNamespaceRoles(APP_ID, NAMESPACE);
+  }
+
+  @Test
+  void permissionInitShouldRejectPortalUserWithoutAssignRolePermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(false);
+
+    assertThatThrownBy(() -> controller.initAppPermission(APP_ID, NAMESPACE, null))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThatThrownBy(() -> controller.initClusterNamespacePermission(APP_ID, ENV, CLUSTER, null))
+        .isInstanceOf(AccessDeniedException.class);
+
+    verifyNoInteractions(permissionOpenApiService);
+  }
+
+  @Test
+  void permissionInitShouldAllowPortalUserWithAssignRolePermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(true);
+    when(operatorResolver.resolve(null)).thenReturn("portal-user");
+
+    controller.initAppPermission(APP_ID, NAMESPACE, null);
+    controller.initClusterNamespacePermission(APP_ID, ENV, CLUSTER, null);
+
+    verify(permissionOpenApiService).initAppPermission(APP_ID, NAMESPACE, "portal-user");
+    verify(permissionOpenApiService).initClusterNamespacePermission(APP_ID, ENV, CLUSTER,
+        "portal-user");
+  }
+
+  @Test
+  void getAppRolesShouldRejectConsumerWithoutAssignRolePermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID)).thenReturn(false);
+
+    assertThatThrownBy(() -> controller.getAppRoles(APP_ID))
+        .isInstanceOf(AccessDeniedException.class);
+
+    verifyNoInteractions(permissionOpenApiService);
+  }
+
+  @Test
+  void getAppRolesShouldAllowConsumerWithAssignRolePermission() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(unifiedPermissionValidator.hasRoleUserReadPermission(APP_ID)).thenReturn(true);
+    OpenAppRoleUserDTO response = new OpenAppRoleUserDTO();
+    when(permissionOpenApiService.getAppRoles(APP_ID)).thenReturn(response);
+
+    controller.getAppRoles(APP_ID);
+
+    verify(permissionOpenApiService).getAppRoles(APP_ID);
+  }
+
+  @Test
   void isManageAppMasterPermissionEnabledShouldAllowUserTokenWithSystemAdmin() {
     when(unifiedPermissionValidator.isSuperAdmin()).thenReturn(true);
     when(permissionOpenApiService.isManageAppMasterPermissionEnabled())
@@ -190,4 +288,126 @@ class PermissionControllerTest {
 
     verify(permissionOpenApiService).isManageAppMasterPermissionEnabled();
   }
+
+  @Test
+  void hasAppPermissionShouldAllowUserTokenWithAssignRole() {
+    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID)).thenReturn(true);
+    when(permissionOpenApiService.hasAppPermission(APP_ID, "AssignRole", "apollo"))
+        .thenReturn(new OpenPermissionConditionDTO());
+
+    controller.hasAppPermission(APP_ID, "AssignRole", "apollo");
+
+    verify(permissionOpenApiService).hasAppPermission(APP_ID, "AssignRole", "apollo");
+  }
+
+  // The has* permission probes intentionally keep their pre-existing authorization model in
+  // this fix: only user access tokens are restricted. Portal users and consumer tokens may
+  // probe another user, as before; tightening the probes is tracked separately.
+  @Test
+  void permissionProbeShouldAllowPortalUserProbingOtherUser() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(permissionOpenApiService.hasAppPermission(APP_ID, "AssignRole", "other-user"))
+        .thenReturn(new OpenPermissionConditionDTO());
+
+    controller.hasAppPermission(APP_ID, "AssignRole", "other-user");
+
+    verify(permissionOpenApiService).hasAppPermission(APP_ID, "AssignRole", "other-user");
+  }
+
+  @Test
+  void permissionProbeShouldAllowConsumerWithoutAssignRole() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(permissionOpenApiService.hasAppPermission(APP_ID, "AssignRole", "other-user"))
+        .thenReturn(new OpenPermissionConditionDTO());
+    when(permissionOpenApiService.hasNamespacePermission(APP_ID, NAMESPACE, "ModifyNamespace",
+        "other-user")).thenReturn(new OpenPermissionConditionDTO());
+
+    controller.hasAppPermission(APP_ID, "AssignRole", "other-user");
+    controller.hasNamespacePermission(APP_ID, NAMESPACE, "ModifyNamespace", "other-user");
+
+    verify(permissionOpenApiService).hasAppPermission(APP_ID, "AssignRole", "other-user");
+    verify(permissionOpenApiService).hasNamespacePermission(APP_ID, NAMESPACE, "ModifyNamespace",
+        "other-user");
+  }
+
+  @Test
+  void systemPermissionProbeShouldAllowConsumer() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    when(permissionOpenApiService.hasRootPermission("other-user"))
+        .thenReturn(new OpenPermissionConditionDTO());
+    when(permissionOpenApiService.hasCreateApplicationPermission("other-user"))
+        .thenReturn(Collections.singletonMap("hasCreateApplicationPermission", false));
+
+    controller.hasRootPermission("other-user");
+    controller.hasCreateApplicationPermission("other-user");
+
+    verify(permissionOpenApiService).hasRootPermission("other-user");
+    verify(permissionOpenApiService).hasCreateApplicationPermission("other-user");
+  }
+
+  @Test
+  void systemPermissionProbeShouldAllowPortalUserProbingOtherUser() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    when(permissionOpenApiService.hasRootPermission("other-user"))
+        .thenReturn(new OpenPermissionConditionDTO());
+
+    controller.hasRootPermission("other-user");
+
+    verify(permissionOpenApiService).hasRootPermission("other-user");
+  }
+
+  @Test
+  void permissionInitShouldRejectAnonymousWithForbiddenInsteadOfServerError() {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.ANONYMOUS);
+    // Simulate the delegate lookup throwing for an unknown identity, as the real
+    // UnifiedPermissionValidator does; the controller must fail closed with a 403
+    // without ever consulting the validator.
+    lenient().when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID))
+        .thenThrow(new IllegalStateException("Unknown authentication type: ANONYMOUS"));
+
+    assertThatThrownBy(() -> controller.initAppPermission(APP_ID, NAMESPACE, null))
+        .isInstanceOf(AccessDeniedException.class);
+    assertThatThrownBy(() -> controller.initClusterNamespacePermission(APP_ID, ENV, CLUSTER, null))
+        .isInstanceOf(AccessDeniedException.class);
+
+    verifyNoInteractions(permissionOpenApiService);
+  }
+
+  @Test
+  void permissionInitShouldRejectNullAuthTypeWithForbiddenInsteadOfServerError() {
+    UserIdentityContextHolder.setAuthType(null);
+    lenient().when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID))
+        .thenThrow(new IllegalStateException("Unknown authentication type: null"));
+
+    assertThatThrownBy(() -> controller.initAppPermission(APP_ID, NAMESPACE, null))
+        .isInstanceOf(AccessDeniedException.class);
+
+    verifyNoInteractions(permissionOpenApiService);
+  }
+
+  @Test
+  void hasClusterNamespacePermissionShouldRejectUserTokenWithoutScopedAssignRole() {
+    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID, ENV, CLUSTER, null))
+        .thenReturn(false);
+
+    assertThatThrownBy(() -> controller.hasClusterNamespacePermission(APP_ID, ENV, CLUSTER,
+        "ModifyNamespace", "apollo")).isInstanceOf(AccessDeniedException.class);
+
+    verify(permissionOpenApiService, never()).hasClusterNamespacePermission(anyString(),
+        anyString(), anyString(), anyString(), anyString());
+  }
+
+  @Test
+  void hasClusterNamespacePermissionShouldAllowUserTokenWithScopedAssignRole() {
+    when(unifiedPermissionValidator.hasAssignRolePermission(APP_ID, ENV, CLUSTER, null))
+        .thenReturn(true);
+    when(permissionOpenApiService.hasClusterNamespacePermission(APP_ID, ENV, CLUSTER,
+        "ModifyNamespace", "apollo")).thenReturn(new OpenPermissionConditionDTO());
+
+    controller.hasClusterNamespacePermission(APP_ID, ENV, CLUSTER, "ModifyNamespace", "apollo");
+
+    verify(permissionOpenApiService).hasClusterNamespacePermission(APP_ID, ENV, CLUSTER,
+        "ModifyNamespace", "apollo");
+  }
+
 }
