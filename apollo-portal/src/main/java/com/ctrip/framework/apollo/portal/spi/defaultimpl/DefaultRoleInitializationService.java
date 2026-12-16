@@ -120,17 +120,18 @@ public class DefaultRoleInitializationService implements RoleInitializationServi
   @Override
   public void initNamespaceSpecificEnvRoles(String appId, String namespaceName, String env,
       String operator) {
+    String normalizedEnv = normalizeEnv(env);
     String modifyNamespaceEnvRoleName =
-        RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, env);
+        RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, normalizedEnv);
     if (rolePermissionService.findRoleByRoleName(modifyNamespaceEnvRoleName) == null) {
-      createNamespaceEnvRole(appId, namespaceName, PermissionType.MODIFY_NAMESPACE, env,
+      createNamespaceEnvRole(appId, namespaceName, PermissionType.MODIFY_NAMESPACE, normalizedEnv,
           modifyNamespaceEnvRoleName, operator);
     }
 
     String releaseNamespaceEnvRoleName =
-        RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, env);
+        RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, normalizedEnv);
     if (rolePermissionService.findRoleByRoleName(releaseNamespaceEnvRoleName) == null) {
-      createNamespaceEnvRole(appId, namespaceName, PermissionType.RELEASE_NAMESPACE, env,
+      createNamespaceEnvRole(appId, namespaceName, PermissionType.RELEASE_NAMESPACE, normalizedEnv,
           releaseNamespaceEnvRoleName, operator);
     }
   }
@@ -192,19 +193,26 @@ public class DefaultRoleInitializationService implements RoleInitializationServi
   @Override
   public void initClusterNamespaceRoles(String appId, String env, String clusterName,
       String operator) {
+    String normalizedEnv = normalizeEnv(env);
     String modifyNamespacesInClusterRoleName =
-        RoleUtils.buildModifyNamespacesInClusterRoleName(appId, env, clusterName);
+        RoleUtils.buildModifyNamespacesInClusterRoleName(appId, normalizedEnv, clusterName);
     if (rolePermissionService.findRoleByRoleName(modifyNamespacesInClusterRoleName) == null) {
-      createClusterRole(appId, env, clusterName, PermissionType.MODIFY_NAMESPACES_IN_CLUSTER,
-          modifyNamespacesInClusterRoleName, operator);
+      createClusterRole(appId, normalizedEnv, clusterName,
+          PermissionType.MODIFY_NAMESPACES_IN_CLUSTER, modifyNamespacesInClusterRoleName, operator);
     }
 
     String releaseNamespacesInClusterRoleName =
-        RoleUtils.buildReleaseNamespacesInClusterRoleName(appId, env, clusterName);
+        RoleUtils.buildReleaseNamespacesInClusterRoleName(appId, normalizedEnv, clusterName);
     if (rolePermissionService.findRoleByRoleName(releaseNamespacesInClusterRoleName) == null) {
-      createClusterRole(appId, env, clusterName, PermissionType.RELEASE_NAMESPACES_IN_CLUSTER,
-          releaseNamespacesInClusterRoleName, operator);
+      createClusterRole(appId, normalizedEnv, clusterName,
+          PermissionType.RELEASE_NAMESPACES_IN_CLUSTER, releaseNamespacesInClusterRoleName,
+          operator);
     }
+  }
+
+  private String normalizeEnv(String env) {
+    Env transformed = Env.transformEnv(env);
+    return Env.UNKNOWN.equals(transformed) ? env : transformed.getName();
   }
 
   private void createAppMasterRole(String appId, String operator) {

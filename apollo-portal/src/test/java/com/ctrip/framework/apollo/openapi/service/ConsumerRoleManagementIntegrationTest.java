@@ -258,6 +258,55 @@ class ConsumerRoleManagementIntegrationTest {
     assertTrue(remaining.stream().anyMatch(role -> otherEnv.equals(role.getEnv())));
   }
 
+  @Test
+  void assigningFwsBindsFwsRatherThanFatAndRevokingFwsLeavesFatIntact() {
+    String token = "other-consumer-token";
+    jdbcTemplate.update("INSERT INTO \"ConsumerToken\" (Id, ConsumerId, Token, Expires, RateLimit) "
+        + "VALUES (1001, 1001, ?, '2099-01-01 00:00:00', 0)", token);
+
+    consumerService.assignNamespaceRoleToConsumer(token, "role-test-app", "application", "FWS",
+        "operator");
+
+    assertEquals(2, count("SELECT COUNT(*) FROM \"ConsumerRole\" WHERE ConsumerId = 1001 "
+        + "AND RoleId IN (1011, 1012) AND IsDeleted = FALSE"));
+    assertEquals(0, count("SELECT COUNT(*) FROM \"ConsumerRole\" WHERE ConsumerId = 1001 "
+        + "AND RoleId IN (1009, 1010) AND IsDeleted = FALSE"));
+
+    consumerService.revokeConsumerRole(1001L, "NamespaceRole", "role-test-app", "application",
+        "FWS", "operator");
+
+    assertEquals(0, count("SELECT COUNT(*) FROM \"ConsumerRole\" WHERE ConsumerId = 1001 "
+        + "AND RoleId IN (1011, 1012) AND IsDeleted = FALSE"));
+  }
+
+  @Test
+  void assigningEnvUsesUniqueCaseFallbackAndPrefersExactMatchWhenCaseVariantsCoexist() {
+    String token = "other-consumer-token";
+    jdbcTemplate.update("INSERT INTO \"ConsumerToken\" (Id, ConsumerId, Token, Expires, RateLimit) "
+        + "VALUES (1001, 1001, ?, '2099-01-01 00:00:00', 0)", token);
+
+    // Only PRO pair exists: lowercase pro resolves to PRO
+    consumerService.assignNamespaceRoleToConsumer(token, "role-test-app", "application", "pro",
+        "operator");
+    assertEquals(2, count("SELECT COUNT(*) FROM \"ConsumerRole\" WHERE ConsumerId = 1001 "
+        + "AND RoleId IN (1005, 1006) AND IsDeleted = FALSE"));
+
+    // Create lowercase dev pair alongside existing DEV pair (1003, 1004)
+    jdbcTemplate.update("INSERT INTO \"Role\" (Id, RoleName) VALUES "
+        + "(1020, 'ModifyNamespace+role-test-app+application+dev'), "
+        + "(1021, 'ReleaseNamespace+role-test-app+application+dev')");
+
+    // Exact dev binds lowercase pair instead of DEV
+    consumerService.assignNamespaceRoleToConsumer(token, "role-test-app", "application", "dev",
+        "operator");
+    assertEquals(2, count("SELECT COUNT(*) FROM \"ConsumerRole\" WHERE ConsumerId = 1001 "
+        + "AND RoleId IN (1020, 1021) AND IsDeleted = FALSE"));
+
+    // Ambiguous Dev fails rather than picking an arbitrary case variant
+    assertThrows(BadRequestException.class, () -> consumerService
+        .assignNamespaceRoleToConsumer(token, "role-test-app", "application", "Dev", "operator"));
+  }
+
   private void insertNamespacePair(int firstId, String env) {
     for (int i = 0; i < 2; i++) {
       int roleId = firstId + i;

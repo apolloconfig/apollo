@@ -48,7 +48,7 @@ SHOW VARIABLES WHERE Variable_name = 'version';
 
 > 注2：如果希望使用Oracle的话，可以参考[vanpersl](https://github.com/vanpersl)在Apollo 0.8.0基础上开发的[Oracle适配代码](https://github.com/apolloconfig/apollo/compare/v0.8.0...vanpersl:db-oracle)，Oracle版本为10.2.0.1.0。
 
-> 注3：如果希望使用Postgres的话，可以参考[oaksharks](https://github.com/oaksharks)在Apollo 0.9.1基础上开发的[Pg适配代码](https://github.com/oaksharks/apollo/compare/ac10768ee2e11c488523ca0e845984f6f71499ac...oaksharks:pg)，Postgres的版本为9.3.20，也可以参考[xiao0yy](https://github.com/xiao0yy)在Apollo 0.10.2基础上开发的[Pg适配代码](https://github.com/apolloconfig/apollo/issues/1293)，Postgres的版本为9.5。
+> 注3：如果希望使用 PostgreSQL，请参考 [PostgreSQL 主库部署](postgresql.md)。针对旧版本 Apollo 的历史社区适配也可参考 [oaksharks 的 Pg 适配代码](https://github.com/oaksharks/apollo/compare/ac10768ee2e11c488523ca0e845984f6f71499ac...oaksharks:pg)（Apollo 0.9.1 / Postgres 9.3.20）与 [xiao0yy 的 Pg 适配讨论](https://github.com/apolloconfig/apollo/issues/1293)（Apollo 0.10.2 / Postgres 9.5）。
 
 ## 1.3 环境
 
@@ -1646,3 +1646,7 @@ json
 > 大小写正确，否则将获取不到正确的配置，另可参考`config-service.cache.key.ignore-case`配置做兼容处理。
 
 > `config-service.incremental.change.enabled` 配置调整必须重启 config service 才能生效
+
+## PostgreSQL 预览
+
+PostgreSQL 建库和服务配置见 [PostgreSQL 主库部署](postgresql.md)。

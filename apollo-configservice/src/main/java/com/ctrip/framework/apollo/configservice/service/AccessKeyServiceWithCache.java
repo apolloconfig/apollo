@@ -44,6 +44,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
@@ -54,6 +55,7 @@ import org.springframework.util.CollectionUtils;
 public class AccessKeyServiceWithCache implements InitializingBean, DisposableBean {
 
   private static Logger logger = LoggerFactory.getLogger(AccessKeyServiceWithCache.class);
+  private static final int ACCESS_KEY_SCAN_PAGE_SIZE = 500;
 
   private final AccessKeyRepository accessKeyRepository;
   private final BizConfig bizConfig;
@@ -159,37 +161,36 @@ public class AccessKeyServiceWithCache implements InitializingBean, DisposableBe
   private void loadNewAndUpdatedAccessKeys() {
     boolean hasMore = true;
     Date currentTime = new Date();
-
-    if (!lastTimeScanned.equals(new Date(0L))) {
-      // prevent time drift
-      lastTimeScanned = new Date(lastTimeScanned.getTime() - 1000);
-    }
+    Date scanStartTime = lastTimeScanned.equals(new Date(0L)) ? lastTimeScanned
+        : new Date(lastTimeScanned.getTime() - 1000);
+    Date cursorTime = scanStartTime;
+    long cursorId = -1L;
 
     while (hasMore && !Thread.currentThread().isInterrupted()) {
-      // current batch is 500
-      List<AccessKey> accessKeys = accessKeyRepository
-          .findFirst500ByDataChangeLastModifiedTimeGreaterThanEqualAndDataChangeLastModifiedTimeLessThanOrderByDataChangeLastModifiedTimeAsc(
-              lastTimeScanned, currentTime);
+      List<AccessKey> accessKeys = accessKeyRepository.findPageByDataChangeLastModifiedTimeRange(
+          cursorTime, cursorId, currentTime, PageRequest.of(0, ACCESS_KEY_SCAN_PAGE_SIZE));
 
       int scanned = accessKeys.size();
       mergeAccessKeys(accessKeys);
       if (scanned > 0) {
-        logger.info("Loaded {} new/updated Accesskey from startTime {}", scanned, lastTimeScanned);
+        logger.info("Loaded {} new/updated Accesskey from startTime {} after id {}", scanned,
+            cursorTime, cursorId);
       }
 
-      hasMore = scanned == 500;
-
-      // In order to avoid missing some records at the last time, we need to scan records at this
-      // time individually
+      hasMore = scanned == ACCESS_KEY_SCAN_PAGE_SIZE;
       if (hasMore) {
-        lastTimeScanned = accessKeys.get(scanned - 1).getDataChangeLastModifiedTime();
-        List<AccessKey> lastModifiedTimeAccessKeys =
-            accessKeyRepository.findByDataChangeLastModifiedTime(lastTimeScanned);
-        mergeAccessKeys(lastModifiedTimeAccessKeys);
-        logger.info("Loaded {} new/updated Accesskey at lastModifiedTime {}", scanned,
-            lastTimeScanned);
-        lastTimeScanned = new Date(lastTimeScanned.getTime() + 1000);
+        AccessKey last = accessKeys.get(scanned - 1);
+        // Preserve the entity's exact Timestamp/Date (including sub-millisecond precision).
+        cursorTime = last.getDataChangeLastModifiedTime();
+        cursorId = last.getId();
       } else {
+        if (!accessKeyIdCache.isEmpty()) {
+          List<Long> deletedIds = accessKeyRepository
+              .findDeletedIdsByDataChangeLastModifiedTimeRange(scanStartTime, currentTime);
+          if (!CollectionUtils.isEmpty(deletedIds)) {
+            handleDeletedAccessKeys(Sets.newHashSet(deletedIds));
+          }
+        }
         lastTimeScanned = currentTime;
       }
     }

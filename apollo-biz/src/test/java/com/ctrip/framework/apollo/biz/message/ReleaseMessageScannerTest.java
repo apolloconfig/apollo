@@ -25,7 +25,10 @@ import com.ctrip.framework.apollo.biz.AbstractUnitTest;
 import com.ctrip.framework.apollo.biz.entity.ReleaseMessage;
 import com.ctrip.framework.apollo.biz.repository.ReleaseMessageRepository;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.NavigableMap;
+import java.util.Set;
 import org.awaitility.Awaitility;
 import org.junit.Before;
 import org.junit.Test;
@@ -36,6 +39,8 @@ import java.util.concurrent.TimeUnit;
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 /**
@@ -178,6 +183,67 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
       assertSame(yetAnotherReleaseMessage, receivedMessage.get(3));
       assertSame(anotherMissingReleaseMessage, receivedMessage.get(4));
     });
+  }
+
+  @Test
+  public void testScanMessageBoundsLargeInitialGap() throws Exception {
+    long highId = 10_000_000L;
+    long inflightId = highId - 1;
+    ReleaseMessage highMessage = assembleReleaseMessage(highId, "high-id-message");
+    ReleaseMessage inflightMessage = assembleReleaseMessage(inflightId, "inflight-message");
+
+    ArrayList<ReleaseMessage> receivedMessages = Lists.newArrayList();
+    releaseMessageScanner.addMessageListener((message, channel) -> receivedMessages.add(message));
+
+    when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(0L))
+        .thenReturn(Lists.newArrayList(highMessage));
+    when(releaseMessageRepository.findAllById(any())).thenAnswer(invocation -> {
+      @SuppressWarnings("unchecked")
+      Set<Long> ids = Sets.newHashSet((Iterable<Long>) invocation.getArgument(0));
+      assertTrue(ids.size() <= ReleaseMessageScanner.MAX_MISSING_RELEASE_MESSAGE_COUNT);
+      if (ids.contains(inflightId)) {
+        return Lists.newArrayList(inflightMessage);
+      }
+      return Lists.newArrayList();
+    });
+
+    await().untilAsserted(() -> {
+      assertEquals(2, receivedMessages.size());
+      assertSame(highMessage, receivedMessages.get(0));
+      assertSame(inflightMessage, receivedMessages.get(1));
+    });
+
+    NavigableMap<Long, Integer> tracked = getMissingReleaseMessages();
+    assertEquals(ReleaseMessageScanner.MAX_MISSING_RELEASE_MESSAGE_COUNT - 1, tracked.size());
+    assertEquals(Long.valueOf(highId - ReleaseMessageScanner.MAX_MISSING_RELEASE_MESSAGE_COUNT),
+        tracked.firstKey());
+    assertEquals(Long.valueOf(inflightId - 1), tracked.lastKey());
+  }
+
+  @Test
+  public void testScanMessageBoundsCumulativeGaps() throws Exception {
+    ReleaseMessage first = assembleReleaseMessage(300L, "msg-300");
+    ReleaseMessage second = assembleReleaseMessage(650L, "msg-650");
+
+    ArrayList<ReleaseMessage> receivedMessages = Lists.newArrayList();
+    releaseMessageScanner.addMessageListener((message, channel) -> receivedMessages.add(message));
+
+    when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(0L))
+        .thenReturn(Lists.newArrayList(first, second));
+
+    await().untilAsserted(() -> assertEquals(2, receivedMessages.size()));
+
+    NavigableMap<Long, Integer> tracked = getMissingReleaseMessages();
+    assertEquals(ReleaseMessageScanner.MAX_MISSING_RELEASE_MESSAGE_COUNT, tracked.size());
+    assertEquals(Long.valueOf(149L), tracked.firstKey());
+    assertEquals(Long.valueOf(649L), tracked.lastKey());
+  }
+
+  @SuppressWarnings("unchecked")
+  private NavigableMap<Long, Integer> getMissingReleaseMessages() throws Exception {
+    Field field = ReleaseMessageScanner.class.getDeclaredField("missingReleaseMessages");
+    field.setAccessible(true);
+    return (NavigableMap<Long, Integer>) field.get(releaseMessageScanner);
   }
 
   private ReleaseMessage assembleReleaseMessage(long id, String message) {

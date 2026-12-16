@@ -19,6 +19,7 @@ package com.ctrip.framework.apollo.configservice.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -32,6 +33,8 @@ import com.google.common.collect.ListMultimap;
 import com.google.common.collect.Lists;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -48,6 +51,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.data.domain.Pageable;
 
 /**
  * @author nisiyong
@@ -95,10 +99,8 @@ public class AccessKeyServiceWithCacheTest {
     assertThat(accessKeyServiceWithCache.getAvailableSecrets(appId)).isEmpty();
 
     // Add access key, disable by default
-    when(accessKeyRepository
-        .findFirst500ByDataChangeLastModifiedTimeGreaterThanEqualAndDataChangeLastModifiedTimeLessThanOrderByDataChangeLastModifiedTimeAsc(
-            new Date(0L), new Date()))
-        .thenReturn(Lists.newArrayList(firstAccessKey, secondAccessKey));
+    when(accessKeyRepository.findPageByDataChangeLastModifiedTimeRange(any(), anyLong(), any(),
+        any())).thenReturn(Lists.newArrayList(firstAccessKey, secondAccessKey));
     when(accessKeyRepository.findAllById(anyList()))
         .thenReturn(Lists.newArrayList(firstAccessKey, secondAccessKey));
 
@@ -111,10 +113,8 @@ public class AccessKeyServiceWithCacheTest {
     String appId = "someAppId";
     AccessKey enabledKey = assembleAccessKey(1L, appId, "secret-1", true, false, 1577808000000L);
 
-    when(accessKeyRepository
-        .findFirst500ByDataChangeLastModifiedTimeGreaterThanEqualAndDataChangeLastModifiedTimeLessThanOrderByDataChangeLastModifiedTimeAsc(
-            any(), any()))
-        .thenReturn(Lists.newArrayList(enabledKey));
+    when(accessKeyRepository.findPageByDataChangeLastModifiedTimeRange(any(), anyLong(), any(),
+        any())).thenReturn(Lists.newArrayList(enabledKey));
     when(accessKeyRepository.findAllById(anyList())).thenReturn(Lists.newArrayList(enabledKey));
 
     accessKeyServiceWithCache.afterPropertiesSet();
@@ -276,6 +276,75 @@ public class AccessKeyServiceWithCacheTest {
       loggerField.set(null, originalLogger);
       pool.shutdownNow();
       assertThat(pool.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+    }
+  }
+
+  @Test
+  public void testPaginationDoesNotSkipKeysWithFractionalTimestamps() throws Exception {
+    long boundaryTs = 1577808001100L;
+    List<AccessKey> stored = new ArrayList<>();
+    for (long id = 1; id <= 498; id++) {
+      stored.add(assembleAccessKey(id, "batch-app-" + id, "secret-" + id, true, false,
+          1577808000000L + id));
+    }
+    stored.add(assembleAccessKey(499L, "boundary-app-499", "secret-499", true, false, boundaryTs));
+    stored.add(assembleAccessKey(500L, "boundary-app-500", "secret-500", true, false, boundaryTs));
+    stored.add(assembleAccessKey(501L, "same-ms-app", "secret-501", true, false, boundaryTs));
+    stored.add(
+        assembleAccessKey(502L, "sub-second-app", "secret-502", true, false, boundaryTs + 150L));
+
+    when(accessKeyRepository.findPageByDataChangeLastModifiedTimeRange(any(), anyLong(), any(),
+        any())).thenAnswer(invocation -> {
+          Date startTime = invocation.getArgument(0);
+          long startId = invocation.getArgument(1);
+          Date endTime = invocation.getArgument(2);
+          Pageable pageable = invocation.getArgument(3);
+          return stored.stream()
+              .filter(k -> k.getDataChangeLastModifiedTime().compareTo(startTime) >= 0
+                  && k.getDataChangeLastModifiedTime().compareTo(endTime) < 0
+                  && (k.getDataChangeLastModifiedTime().compareTo(startTime) > 0
+                      || k.getId() > startId))
+              .sorted(Comparator.comparing(AccessKey::getDataChangeLastModifiedTime)
+                  .thenComparingLong(AccessKey::getId))
+              .limit(pageable.getPageSize()).toList();
+        });
+    when(accessKeyRepository.findAllById(anyList())).thenReturn(stored);
+
+    accessKeyServiceWithCache.afterPropertiesSet();
+    try {
+      assertThat(accessKeyServiceWithCache.getAvailableSecrets("boundary-app-500"))
+          .containsExactly("secret-500");
+      assertThat(accessKeyServiceWithCache.getAvailableSecrets("same-ms-app"))
+          .containsExactly("secret-501");
+      assertThat(accessKeyServiceWithCache.getAvailableSecrets("sub-second-app"))
+          .containsExactly("secret-502");
+    } finally {
+      accessKeyServiceWithCache.destroy();
+    }
+  }
+
+  @Test
+  public void testScanEvictsDeletedAccessKeyBeforeRebuild() throws Exception {
+    when(bizConfig.accessKeyCacheRebuildInterval()).thenReturn(60);
+    when(bizConfig.accessKeyCacheRebuildIntervalTimeUnit()).thenReturn(TimeUnit.MINUTES);
+    AccessKeyServiceWithCache service =
+        new AccessKeyServiceWithCache(accessKeyRepository, bizConfig);
+
+    AccessKey enabledKey =
+        assembleAccessKey(1L, "Billing", "secret-1", true, false, 1577808000000L);
+    AtomicBoolean deleted = new AtomicBoolean(false);
+    when(accessKeyRepository.findPageByDataChangeLastModifiedTimeRange(any(), anyLong(), any(),
+        any())).thenAnswer(invocation -> deleted.get() ? List.of() : List.of(enabledKey));
+    when(accessKeyRepository.findDeletedIdsByDataChangeLastModifiedTimeRange(any(), any()))
+        .thenAnswer(invocation -> deleted.get() ? List.of(1L) : List.of());
+
+    service.afterPropertiesSet();
+    try {
+      assertThat(service.getAvailableSecrets("billing")).containsExactly("secret-1");
+      deleted.set(true);
+      await().untilAsserted(() -> assertThat(service.getAvailableSecrets("billing")).isEmpty());
+    } finally {
+      service.destroy();
     }
   }
 

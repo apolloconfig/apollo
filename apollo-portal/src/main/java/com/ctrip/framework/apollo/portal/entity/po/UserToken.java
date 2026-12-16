@@ -17,19 +17,25 @@
 package com.ctrip.framework.apollo.portal.entity.po;
 
 import com.ctrip.framework.apollo.common.entity.BaseEntity;
-import java.util.Date;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 import jakarta.validation.constraints.PositiveOrZero;
+import java.util.Date;
+import org.hibernate.annotations.DialectOverride;
 import org.hibernate.annotations.SQLDelete;
 import org.hibernate.annotations.SQLRestriction;
+import org.hibernate.dialect.PostgreSQLDialect;
 
 /**
  * Persistence model for portal-managed user access tokens.
  */
 @Entity
 @Table(name = "`UserToken`")
+@DialectOverride.SQLDelete(dialect = PostgreSQLDialect.class,
+    override = @SQLDelete(sql = "UPDATE \"UserToken\" SET \"IsDeleted\" = true, "
+        + "\"DeletedAt\" = ROUND(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) "
+        + "WHERE \"Id\" = ?"))
 @SQLDelete(
     sql = "Update `UserToken` set IsDeleted = true, DeletedAt = ROUND(UNIX_TIMESTAMP(NOW(4))*1000) where Id = ?")
 @SQLRestriction("`IsDeleted` = false")

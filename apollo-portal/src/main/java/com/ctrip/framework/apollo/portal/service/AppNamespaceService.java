@@ -73,7 +73,7 @@ public class AppNamespaceService {
 
   public AppNamespace findPublicAppNamespace(String namespaceName) {
     List<AppNamespace> appNamespaces =
-        appNamespaceRepository.findByNameAndIsPublic(namespaceName, true);
+        appNamespaceRepository.findByNameIgnoreCaseAndIsPublic(namespaceName, true);
 
     if (CollectionUtils.isEmpty(appNamespaces)) {
       return null;
@@ -83,7 +83,7 @@ public class AppNamespaceService {
   }
 
   private List<AppNamespace> findAllPrivateAppNamespaces(String namespaceName) {
-    return appNamespaceRepository.findByNameAndIsPublic(namespaceName, false);
+    return appNamespaceRepository.findByNameIgnoreCaseAndIsPublic(namespaceName, false);
   }
 
   public AppNamespace findByAppIdAndName(String appId, String namespaceName) {
@@ -121,7 +121,8 @@ public class AppNamespaceService {
   public boolean isAppNamespaceNameUnique(String appId, String namespaceName) {
     Objects.requireNonNull(appId, "AppId must not be null");
     Objects.requireNonNull(namespaceName, "Namespace must not be null");
-    return Objects.isNull(appNamespaceRepository.findByAppIdAndName(appId, namespaceName));
+    return Objects.isNull(
+        appNamespaceRepository.findFirstByAppIdIgnoreCaseAndNameIgnoreCase(appId, namespaceName));
   }
 
   @Transactional
@@ -167,19 +168,7 @@ public class AppNamespaceService {
 
     appNamespace.setDataChangeLastModifiedBy(operator);
 
-    // globally uniqueness check for public app namespace
-    if (appNamespace.isPublic()) {
-      checkAppNamespaceGlobalUniqueness(appNamespace);
-    } else {
-      // check private app namespace
-      if (appNamespaceRepository.findByAppIdAndName(appNamespace.getAppId(),
-          appNamespace.getName()) != null) {
-        throw new BadRequestException(
-            "Private AppNamespace " + appNamespace.getName() + " already exists!");
-      }
-      // should not have the same with public app namespace
-      checkPublicAppNamespaceGlobalUniqueness(appNamespace);
-    }
+    validateAppNamespaceUniqueness(appNamespace);
 
     // A client-supplied id must never turn this create into a merge/UPDATE of
     // an existing row. The request body is bound directly to the JPA entity,
@@ -202,19 +191,7 @@ public class AppNamespaceService {
     // into a merge/UPDATE of an existing row.
     appNamespace.setId(0);
     validateNamespaceNameLength(appNamespace.getName());
-    // globally uniqueness check for public app namespace
-    if (appNamespace.isPublic()) {
-      checkAppNamespaceGlobalUniqueness(appNamespace);
-    } else {
-      // check private app namespace
-      if (appNamespaceRepository.findByAppIdAndName(appNamespace.getAppId(),
-          appNamespace.getName()) != null) {
-        throw new BadRequestException(
-            "Private AppNamespace " + appNamespace.getName() + " already exists!");
-      }
-      // should not have the same with public app namespace
-      checkPublicAppNamespaceGlobalUniqueness(appNamespace);
-    }
+    validateAppNamespaceUniqueness(appNamespace);
 
     AppNamespace createdAppNamespace = appNamespaceRepository.save(appNamespace);
 
@@ -233,6 +210,19 @@ public class AppNamespaceService {
       throw new BadRequestException(
           "Namespace name must not exceed %s characters including the organization prefix and format suffix (actual: %s)",
           MAX_NAMESPACE_NAME_LENGTH, namespaceName.length());
+    }
+  }
+
+  private void validateAppNamespaceUniqueness(AppNamespace appNamespace) {
+    if (appNamespace.isPublic()) {
+      checkAppNamespaceGlobalUniqueness(appNamespace);
+    } else {
+      if (appNamespaceRepository.findFirstByAppIdIgnoreCaseAndNameIgnoreCase(
+          appNamespace.getAppId(), appNamespace.getName()) != null) {
+        throw new BadRequestException(
+            "Private AppNamespace " + appNamespace.getName() + " already exists!");
+      }
+      checkPublicAppNamespaceGlobalUniqueness(appNamespace);
     }
   }
 

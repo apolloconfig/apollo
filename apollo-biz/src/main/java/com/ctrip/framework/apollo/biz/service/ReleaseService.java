@@ -104,6 +104,10 @@ public class ReleaseService {
     return releaseRepository.findByIdAndIsAbandonedFalse(releaseId);
   }
 
+  public boolean isBranchReleaseUnavailable(long releaseId) {
+    return releaseRepository.anyRollbackReleaseUnavailable(Collections.singletonList(releaseId));
+  }
+
   public List<Release> findByReleaseIds(Set<Long> releaseIds) {
     Iterable<Release> releases = releaseRepository.findAllById(releaseIds);
     if (releases == null) {
@@ -471,6 +475,7 @@ public class ReleaseService {
           appId, clusterName, namespaceName);
     }
 
+    checkRollbackReleases(releaseId, twoLatestActiveReleases.get(1).getId(), List.of());
     release.setAbandoned(true);
     release.setDataChangeLastModifiedBy(operator);
 
@@ -515,6 +520,7 @@ public class ReleaseService {
 
     List<Release> releases =
         findActiveReleasesBetween(appId, clusterName, namespaceName, toReleaseId, releaseId);
+    checkRollbackReleases(releaseId, toReleaseId, releases);
 
     for (int i = 0; i < releases.size() - 1; i++) {
       releases.get(i).setAbandoned(true);
@@ -531,6 +537,16 @@ public class ReleaseService {
         Lists.newArrayList(release, toRelease), operator);
 
     return release;
+  }
+
+  private void checkRollbackReleases(long releaseId, long targetId, List<Release> releases) {
+    Set<Long> ids = Sets.newHashSet();
+    ids.add(releaseId);
+    ids.add(targetId);
+    releases.forEach(release -> ids.add(release.getId()));
+    if (releaseRepository.anyRollbackReleaseUnavailable(ids)) {
+      throw new BadRequestException("Current or target release is no longer available");
+    }
   }
 
   /**
@@ -647,6 +663,15 @@ public class ReleaseService {
   @Transactional
   public int batchDelete(String appId, String clusterName, String namespaceName, String operator) {
     return releaseRepository.batchDelete(appId, clusterName, namespaceName, operator);
+  }
+
+  public List<Object[]> findDistinctClusterAndNamespaceByAppId(String appId) {
+    return releaseRepository.findDistinctClusterAndNamespaceByAppId(appId);
+  }
+
+  @Transactional
+  public int batchDelete(String appId, String operator) {
+    return releaseRepository.batchDeleteByAppId(appId, operator);
   }
 
 }

@@ -18,7 +18,6 @@ package com.ctrip.framework.apollo.biz.repository;
 
 import com.ctrip.framework.apollo.biz.entity.Release;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import org.springframework.data.domain.Pageable;
@@ -30,7 +29,7 @@ import org.springframework.data.repository.query.Param;
 /**
  * @author Jason Song(song_s@ctrip.com)
  */
-public interface ReleaseRepository extends JpaRepository<Release, Long> {
+public interface ReleaseRepository extends JpaRepository<Release, Long>, ReleaseRepositoryCleanup {
 
   Release findFirstByAppIdAndClusterNameAndNamespaceNameAndIsAbandonedFalseOrderByIdDesc(
       @Param("appId") String appId, @Param("clusterName") String clusterName,
@@ -60,16 +59,15 @@ public interface ReleaseRepository extends JpaRepository<Release, Long> {
       + "and namespaceName = ?3 and isDeleted = false")
   int batchDelete(String appId, String clusterName, String namespaceName, String operator);
 
+  @Query("SELECT DISTINCT r.clusterName, r.namespaceName FROM Release r WHERE r.appId = ?1")
+  List<Object[]> findDistinctClusterAndNamespaceByAppId(String appId);
+
   @Modifying
-  @Query(value = "DELETE FROM `Release` WHERE `Id` IN (:ids) "
-      + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
-      + "WHERE h.`ReleaseId` = `Release`.`Id`) "
-      + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
-      + "WHERE h.`PreviousReleaseId` = `Release`.`Id`) "
-      + "AND NOT EXISTS (SELECT 1 FROM `GrayReleaseRule` g "
-      + "WHERE g.`IsDeleted` = false AND g.`BranchStatus` = 1 "
-      + "AND g.`ReleaseId` = `Release`.`Id`)", nativeQuery = true)
-  int deletePhysicallyIfUnreferencedByIdIn(@Param("ids") Collection<Long> ids);
+  @Query("update Release set isDeleted = true, "
+      + "deletedAt = :#{T(java.lang.System).currentTimeMillis()}, "
+      + "dataChangeLastModifiedBy = ?2 where appId = ?1 and isDeleted = false")
+  int batchDeleteByAppId(String appId, String operator);
+
 
   // For release history conversion program, need to delete after conversion it done
   List<Release> findByAppIdAndClusterNameAndNamespaceNameOrderByIdAsc(String appId,

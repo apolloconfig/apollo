@@ -20,9 +20,13 @@ package com.ctrip.framework.apollo.biz.repository;
 import com.ctrip.framework.apollo.biz.entity.AccessKey;
 import java.util.Date;
 import java.util.List;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
-public interface AccessKeyRepository extends JpaRepository<AccessKey, Long> {
+public interface AccessKeyRepository
+    extends JpaRepository<AccessKey, Long>, AccessKeyRepositoryCustom {
 
   long countByAppId(String appId);
 
@@ -30,11 +34,20 @@ public interface AccessKeyRepository extends JpaRepository<AccessKey, Long> {
 
   List<AccessKey> findByAppId(String appId);
 
+  List<AccessKey> findByAppIdIgnoreCase(String appId);
+
   List<AccessKey> findFirst500ByDataChangeLastModifiedTimeGreaterThanOrderByDataChangeLastModifiedTimeAsc(
       Date date);
 
   List<AccessKey> findFirst500ByDataChangeLastModifiedTimeGreaterThanEqualAndDataChangeLastModifiedTimeLessThanOrderByDataChangeLastModifiedTimeAsc(
       Date start, Date end);
+
+  @Query("SELECT a FROM AccessKey a " + "WHERE a.dataChangeLastModifiedTime >= :startTime "
+      + "  AND a.dataChangeLastModifiedTime < :endTime "
+      + "  AND (a.dataChangeLastModifiedTime > :startTime OR a.id > :startId) "
+      + "ORDER BY a.dataChangeLastModifiedTime ASC, a.id ASC")
+  List<AccessKey> findPageByDataChangeLastModifiedTimeRange(@Param("startTime") Date startTime,
+      @Param("startId") long startId, @Param("endTime") Date endTime, Pageable pageable);
 
   List<AccessKey> findByDataChangeLastModifiedTime(Date date);
 }

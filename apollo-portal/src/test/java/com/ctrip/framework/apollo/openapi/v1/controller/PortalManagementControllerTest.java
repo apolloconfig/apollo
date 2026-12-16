@@ -37,9 +37,11 @@ import com.ctrip.framework.apollo.audit.api.ApolloAuditLogApi;
 import com.ctrip.framework.apollo.common.controller.HttpMessageConverterConfiguration;
 import com.ctrip.framework.apollo.common.controller.GlobalDefaultExceptionHandler;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
+import com.ctrip.framework.apollo.common.dto.NamespaceDTO;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.http.SearchResponseEntity;
 import com.ctrip.framework.apollo.openapi.entity.Consumer;
+import com.ctrip.framework.apollo.openapi.entity.ConsumerRole;
 import com.ctrip.framework.apollo.openapi.entity.ConsumerToken;
 import com.ctrip.framework.apollo.openapi.model.OpenConsumerRoleDTO;
 import com.ctrip.framework.apollo.openapi.service.ConsumerService;
@@ -717,5 +719,25 @@ public class PortalManagementControllerTest {
     UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
 
     assertThrows(AccessDeniedException.class, () -> controller.getPageSettings());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"FWS", "dev"})
+  public void assignRoleToConsumerShouldPreserveRequestedEnvScope(String env) {
+    when(userInfoHolder.getUser()).thenReturn(new UserInfo("operator"));
+    NamespaceDTO body = new NamespaceDTO();
+    body.setAppId("someApp");
+    body.setNamespaceName("application");
+    ConsumerRole role = new ConsumerRole();
+    when(consumerService.assignNamespaceRoleToConsumer("token-1", "someApp", "application", env,
+        "operator")).thenReturn(List.of(role));
+
+    ResponseEntity<List<Object>> response =
+        controller.assignRoleToConsumer("token-1", "NamespaceRole", body, env);
+
+    assertEquals(200, response.getStatusCode().value());
+    assertEquals(1, response.getBody().size());
+    verify(consumerService).assignNamespaceRoleToConsumer("token-1", "someApp", "application", env,
+        "operator");
   }
 }
