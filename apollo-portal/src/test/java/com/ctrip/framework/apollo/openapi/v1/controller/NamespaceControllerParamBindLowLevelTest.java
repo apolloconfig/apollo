@@ -20,10 +20,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -33,6 +36,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.ctrip.framework.apollo.audit.annotation.ApolloAuditLog;
 import com.ctrip.framework.apollo.audit.annotation.OpType;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
 import com.ctrip.framework.apollo.openapi.model.OpenAppNamespaceDTO;
@@ -43,18 +47,30 @@ import com.ctrip.framework.apollo.openapi.model.OpenCreateNamespaceDTO;
 import com.ctrip.framework.apollo.openapi.model.OpenNamespaceDTO;
 import com.ctrip.framework.apollo.openapi.model.OpenNamespaceExtendDTO;
 import com.ctrip.framework.apollo.openapi.model.OpenNamespaceLockDTO;
+import com.ctrip.framework.apollo.openapi.model.OpenNamespaceUsageDTO;
 import com.ctrip.framework.apollo.openapi.server.service.NamespaceOpenApiService;
 import com.ctrip.framework.apollo.portal.component.UnifiedPermissionValidator;
 import com.ctrip.framework.apollo.portal.component.UserIdentityContextHolder;
+import com.ctrip.framework.apollo.portal.component.UserPermissionValidator;
+import com.ctrip.framework.apollo.portal.component.UserTokenPermissionValidator;
+import com.ctrip.framework.apollo.portal.component.config.PortalConfig;
 import com.ctrip.framework.apollo.portal.constant.UserIdentityConstants;
 import com.ctrip.framework.apollo.portal.entity.bo.UserInfo;
+import com.ctrip.framework.apollo.portal.entity.po.UserToken;
+import com.ctrip.framework.apollo.portal.entity.vo.usertoken.UserTokenOperation;
+import com.ctrip.framework.apollo.portal.entity.vo.usertoken.UserTokenScope;
+import com.ctrip.framework.apollo.portal.service.UserTokenService;
+import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
 import com.ctrip.framework.apollo.portal.spi.UserService;
+import com.ctrip.framework.apollo.portal.util.UserTokenAuthUtil;
 import com.google.gson.Gson;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -73,6 +89,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -91,9 +108,15 @@ public class NamespaceControllerParamBindLowLevelTest {
   private static final String APP_NAMESPACE_PATH =
       "/openapi/v1/apps/{appId}/appnamespaces/{namespaceName}";
   private static final String DELETION_CHECK_PATH = APP_NAMESPACE_PATH + "/deletion-check";
+  private static final String PUBLIC_NAMESPACE_INSTANCES_PATH =
+      "/openapi/v1/envs/{env}/appnamespaces/{publicNamespaceName}/instances";
+  private static final int SOURCE_BATCH_SIZE = 200;
 
   @Autowired
   private MockMvc mockMvc;
+
+  @Autowired
+  private UserTokenService userTokenService;
 
   @MockitoBean(name = "unifiedPermissionValidator")
   private UnifiedPermissionValidator unifiedPermissionValidator;
@@ -106,6 +129,9 @@ public class NamespaceControllerParamBindLowLevelTest {
 
   @MockitoBean
   private NamespaceOpenApiService namespaceOpenApiService;
+
+  @MockitoSpyBean
+  private PortalConfig portalConfig;
 
   private final Gson gson = new Gson();
 
@@ -520,9 +546,10 @@ public class NamespaceControllerParamBindLowLevelTest {
     verify(namespaceOpenApiService).findNamespace(APP_ID, ENV, CLUSTER, NAMESPACE, false, true);
   }
 
-  @Test
-  public void findNamespaceShouldRejectHiddenUserTokenConfig() throws Exception {
-    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+  @ParameterizedTest
+  @ValueSource(strings = {UserIdentityConstants.USER_TOKEN, UserIdentityConstants.CONSUMER})
+  public void findNamespaceShouldRejectHiddenTokenConfig(String authType) throws Exception {
+    UserIdentityContextHolder.setAuthType(authType);
     when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(APP_ID, ENV, CLUSTER, NAMESPACE))
         .thenReturn(true);
 
@@ -590,18 +617,182 @@ public class NamespaceControllerParamBindLowLevelTest {
   }
 
   @Test
-  public void publicNamespaceInstancesShouldFilterHiddenUserTokenNamespaces() throws Exception {
-    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
-    when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(APP_ID, ENV, CLUSTER, NAMESPACE))
-        .thenReturn(true);
-    when(namespaceOpenApiService.getPublicAppNamespaceInstances(ENV, NAMESPACE, 0, 10))
-        .thenReturn(Collections.singletonList(hiddenNamespace()));
+  public void publicNamespaceInstancesShouldPageDirectlyForConsumerWithOnlyPortalSetting()
+      throws Exception {
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.CONSUMER);
+    doReturn(true).when(portalConfig).isConfigViewMemberOnly(ENV);
+    doReturn(false).when(portalConfig).isConsumerConfigViewMemberOnly(ENV);
+    when(namespaceOpenApiService.getPublicAppNamespaceInstances(ENV, NAMESPACE, 1, 2))
+        .thenReturn(List.of(readableNamespace("visible")));
 
     mockMvc
         .perform(
             get("/openapi/v1/envs/{env}/appnamespaces/{namespaceName}/instances", ENV, NAMESPACE)
-                .param("page", "0").param("size", "10"))
+                .param("page", "1").param("size", "2"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$[0].appId").value("visible"));
+    verify(namespaceOpenApiService).getPublicAppNamespaceInstances(ENV, NAMESPACE, 1, 2);
+    verifyNoMoreInteractions(namespaceOpenApiService);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void publicNamespaceInstancesShouldEnforceUserTokenScopeWithBothSettingsUnset(
+      boolean canReadConfig) throws Exception {
+    assertThat(portalConfig.isConfigViewMemberOnly(ENV)).isFalse();
+    assertThat(portalConfig.isConsumerConfigViewMemberOnly(ENV)).isFalse();
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+    UserTokenScope scope = new UserTokenScope();
+    scope.setOperations(
+        Set.of(canReadConfig ? UserTokenOperation.CONFIG_READ : UserTokenOperation.CONFIG_MODIFY));
+    scope.setAppIds(Set.of("visible"));
+    UserToken userToken = new UserToken();
+    userToken.setScopes(gson.toJson(scope));
+    UserTokenPermissionValidator validator =
+        new UserTokenPermissionValidator(mock(UserPermissionValidator.class), userTokenService,
+            new UserTokenAuthUtil(), mock(RolePermissionService.class), userInfoHolder);
+    when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(anyString(), anyString(),
+        anyString(), anyString()))
+        .thenAnswer(invocation -> validator.shouldHideConfigToCurrentUser(invocation.getArgument(0),
+            invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3)));
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 0L, SOURCE_BATCH_SIZE))
+        .thenReturn(
+            new PublicNamespacePage<>(List.of(hiddenNamespace(), readableNamespace("visible")),
+                PublicNamespacePage.END_OF_SOURCE));
+
+    var response = mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("page", "0")
+            .param("size", "1").requestAttr(UserTokenAuthUtil.USER_TOKEN, userToken))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(canReadConfig ? 1 : 0));
+    if (canReadConfig) {
+      response.andExpect(jsonPath("$[0].appId").value("visible"));
+    }
+    verify(namespaceOpenApiService).getPublicAppNamespacePage(ENV, NAMESPACE, 0L,
+        SOURCE_BATCH_SIZE);
+    verifyNoMoreInteractions(namespaceOpenApiService);
+  }
+
+  @Test
+  public void appNamespaceUsageShouldOnlyReturnReadableConsumerRows() throws Exception {
+    when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(true);
+    when(namespaceOpenApiService.findAppNamespaceUsage(APP_ID, NAMESPACE)).thenReturn(List.of(
+        new OpenNamespaceUsageDTO().envName(ENV).clusterName(CLUSTER).instanceCount(5)
+            .branchInstanceCount(2),
+        new OpenNamespaceUsageDTO().envName(ENV).clusterName("east").instanceCount(3),
+        new OpenNamespaceUsageDTO().envName("PRO").clusterName(CLUSTER).instanceCount(7)));
+
+    mockMvc.perform(get(
+        "/openapi/v1/apps/{appId}/envs/{env}/clusters/{clusterName}/namespaces/{namespaceName}/usage",
+        APP_ID, ENV, CLUSTER, NAMESPACE)).andExpect(status().isForbidden());
+    mockMvc.perform(get(APP_NAMESPACE_PATH + "/usage", APP_ID, NAMESPACE))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+        .andExpect(jsonPath("$[0].envName").value(ENV))
+        .andExpect(jsonPath("$[0].clusterName").value("east"))
+        .andExpect(jsonPath("$[0].instanceCount").value(3))
+        .andExpect(jsonPath("$[1].envName").value("PRO"))
+        .andExpect(jsonPath("$[1].clusterName").value(CLUSTER))
+        .andExpect(jsonPath("$[1].instanceCount").value(7));
+    verify(namespaceOpenApiService, never()).findNamespaceUsage(anyString(), anyString(),
+        anyString(), anyString());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {UserIdentityConstants.USER_TOKEN, UserIdentityConstants.CONSUMER})
+  public void publicNamespaceInstancesShouldPagePastShortAndEmptySourceBatches(String authType)
+      throws Exception {
+    enableTokenNamespaceRestrictions(authType);
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 0L, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(List.of(readableNamespace("visible-1")), 11L));
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 11L, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(List.of(), 27L));
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 27L, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(List.of(hiddenNamespace(), hiddenNamespace()), 33L));
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 33L, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(
+            List.of(readableNamespace("visible-2"), readableNamespace("visible-3")), 49L));
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 49L, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(List.of(readableNamespace("visible-4")),
+            PublicNamespacePage.END_OF_SOURCE));
+
+    mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("page", "0")
+            .param("size", "2"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+        .andExpect(jsonPath("$[0].appId").value("visible-1"))
+        .andExpect(jsonPath("$[1].appId").value("visible-2"));
+    mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("page", "1")
+            .param("size", "2"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+        .andExpect(jsonPath("$[0].appId").value("visible-3"))
+        .andExpect(jsonPath("$[1].appId").value("visible-4"));
+    mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("page", "2")
+            .param("size", "2"))
         .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
+  }
+
+  @Test
+  public void publicNamespaceInstancesShouldCapFilteredPageSizeAndOffset() throws Exception {
+    enableTokenNamespaceRestrictions(UserIdentityConstants.CONSUMER);
+    int limit = PublicNamespacePage.MAX_PAGE_SIZE;
+    for (int offset = 0; offset < limit; offset += SOURCE_BATCH_SIZE) {
+      int next = offset + SOURCE_BATCH_SIZE;
+      List<OpenNamespaceDTO> rows = IntStream.range(offset, next)
+          .mapToObj(index -> readableNamespace("visible-" + index)).toList();
+      when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, offset,
+          SOURCE_BATCH_SIZE)).thenReturn(new PublicNamespacePage<>(rows, (long) next));
+    }
+    when(
+        namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, limit, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(List.of(readableNamespace("past-limit")),
+            PublicNamespacePage.END_OF_SOURCE));
+
+    mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("page", "0")
+            .param("size", "3000"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(limit));
+    mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("size", "3000")
+            .param("page", "1"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].appId").value("past-limit"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {UserIdentityConstants.USER_TOKEN, UserIdentityConstants.CONSUMER})
+  public void publicNamespaceInstancesShouldFilterRequestedPageWhenAdminServiceIsOlder(
+      String authType) throws Exception {
+    enableTokenNamespaceRestrictions(authType);
+    when(namespaceOpenApiService.getPublicAppNamespacePage(ENV, NAMESPACE, 0L, SOURCE_BATCH_SIZE))
+        .thenReturn(new PublicNamespacePage<>(List.of(), null));
+    when(namespaceOpenApiService.getPublicAppNamespaceInstances(ENV, NAMESPACE, 1, 2))
+        .thenReturn(List.of(hiddenNamespace(), readableNamespace("visible")));
+
+    mockMvc
+        .perform(get(PUBLIC_NAMESPACE_INSTANCES_PATH, ENV, NAMESPACE).param("page", "1")
+            .param("size", "2"))
+        .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].appId").value("visible"));
+    verify(namespaceOpenApiService).getPublicAppNamespacePage(ENV, NAMESPACE, 0L,
+        SOURCE_BATCH_SIZE);
+    verify(namespaceOpenApiService).getPublicAppNamespaceInstances(ENV, NAMESPACE, 1, 2);
+    verifyNoMoreInteractions(namespaceOpenApiService);
+  }
+
+  private void enableTokenNamespaceRestrictions(String authType) {
+    UserIdentityContextHolder.setAuthType(authType);
+    doReturn(true).when(portalConfig).isConsumerConfigViewMemberOnly(ENV);
+    when(unifiedPermissionValidator.shouldHideConfigToCurrentUser(APP_ID, ENV, CLUSTER, NAMESPACE))
+        .thenReturn(true);
+  }
+
+  private OpenNamespaceDTO readableNamespace(String appId) {
+    OpenNamespaceDTO namespace = new OpenNamespaceDTO();
+    namespace.setAppId(appId);
+    namespace.setClusterName(CLUSTER);
+    namespace.setNamespaceName(NAMESPACE);
+    return namespace;
   }
 
   private OpenNamespaceDTO hiddenNamespace() {
@@ -631,9 +822,10 @@ public class NamespaceControllerParamBindLowLevelTest {
         anyString(), anyString());
   }
 
-  @Test
-  public void findNamespacesShouldFilterHiddenUserTokenNamespaces() throws Exception {
-    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER_TOKEN);
+  @ParameterizedTest
+  @ValueSource(strings = {UserIdentityConstants.USER_TOKEN, UserIdentityConstants.CONSUMER})
+  public void findNamespacesShouldFilterHiddenTokenNamespaces(String authType) throws Exception {
+    UserIdentityContextHolder.setAuthType(authType);
     OpenNamespaceDTO visible = new OpenNamespaceDTO();
     visible.setAppId(APP_ID);
     visible.setClusterName(CLUSTER);
