@@ -42,7 +42,7 @@ To use Apollo, you need to create a project as the first step.
 
 The project administrator (called `Master` in the permission model) is distinct from a portal super administrator. Namespace edit and release permissions are separate.
 
-If `role.manage-app-master.enabled` is enabled, only portal super administrators and project administrators granted permission to manage this app’s administrator list can add or remove project administrators. Use **Admin Tools → System Permission Management** to grant or revoke that permission.
+If `role.manage-app-master.enabled` is enabled, only portal super administrators and project administrators granted permission to manage this app’s administrator list can add or remove project administrators. To grant or revoke that permission, ask a Portal super administrator to open **Admin Tools → System Permission Management**. When the restriction is off, revoking the grant does not stop someone who can already manage the app’s administrators.
 
 The project administrator has the following privileges.
 
