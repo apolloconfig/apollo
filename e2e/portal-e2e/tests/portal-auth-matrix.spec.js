@@ -123,6 +123,14 @@ test.describe.serial(`@auth-matrix portal login matrix (${mode})`, () => {
       }
     );
     assertSelectionText(modifyRoleResult.selectedUserText);
+    const assignedUser = page.locator('.item-info .btn-default[ng-bind]')
+      .filter({ hasText: modifyRoleResult.selectedUserId });
+    await expect(assignedUser.first()).toBeVisible();
+    if (mode === MODE_LDAP && users.secondaryDisplayName) {
+      await expect(assignedUser.first()).toHaveText(
+        `${users.secondaryDisplayName} (${modifyRoleResult.selectedUserId})`
+      );
+    }
 
     await revokeNamespaceRoleViaUi(page, createdAppId, 'application', {
       roleType: 'ModifyNamespace',
