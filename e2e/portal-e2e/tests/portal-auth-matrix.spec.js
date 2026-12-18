@@ -42,6 +42,14 @@ function assertSelectionText(selectionText) {
   }
 }
 
+async function expectAssignedUser(page, roleUsers, selectedUserId) {
+  const name = users.secondaryDisplayName;
+  const label = name && name !== selectedUserId ? `${name} (${selectedUserId})` : selectedUserId;
+  // Clearing the role via API can leave the owner's old row on screen. Check the appended row.
+  const member = page.locator(`[ng-repeat="user in rolesAssignedUsers.${roleUsers}"]`).last();
+  await expect(member.getByRole('button', { name: label, exact: true })).toBeVisible();
+}
+
 test.describe.serial(`@auth-matrix portal login matrix (${mode})`, () => {
   let createdAppId = '';
 
@@ -123,14 +131,7 @@ test.describe.serial(`@auth-matrix portal login matrix (${mode})`, () => {
       }
     );
     assertSelectionText(modifyRoleResult.selectedUserText);
-    const assignedUser = page.locator('.item-info .btn-default[ng-bind]')
-      .filter({ hasText: modifyRoleResult.selectedUserId });
-    await expect(assignedUser.first()).toBeVisible();
-    if (mode === MODE_LDAP && users.secondaryDisplayName) {
-      await expect(assignedUser.first()).toHaveText(
-        `${users.secondaryDisplayName} (${modifyRoleResult.selectedUserId})`
-      );
-    }
+    await expectAssignedUser(page, 'modifyRoleUsers', modifyRoleResult.selectedUserId);
 
     await revokeNamespaceRoleViaUi(page, createdAppId, 'application', {
       roleType: 'ModifyNamespace',
@@ -148,6 +149,7 @@ test.describe.serial(`@auth-matrix portal login matrix (${mode})`, () => {
       }
     );
     assertSelectionText(releaseRoleResult.selectedUserText);
+    await expectAssignedUser(page, 'releaseRoleUsers', releaseRoleResult.selectedUserId);
 
     await revokeNamespaceRoleViaUi(page, createdAppId, 'application', {
       roleType: 'ReleaseNamespace',
