@@ -59,6 +59,20 @@ test.describe.serial(`@auth-matrix portal login matrix (${mode})`, () => {
     await expect(page).toHaveURL(/127\.0\.0\.1:8070|localhost:8070/);
   });
 
+  test('external authentication exposes read-only user information @auth-matrix', async ({ page }) => {
+    test.skip(mode !== MODE_LDAP && mode !== MODE_OIDC, 'External authentication only');
+
+    await loginByMode(page, {
+      username: users.secondaryUser,
+      password: users.secondaryPassword || users.successPassword,
+    });
+    await page.goto('/user-manage.html');
+    const userTable = page.locator('#user-list table');
+    await expect(userTable.locator('tr').nth(1)).toBeVisible();
+    await expect(userTable.locator('[ng-click="changeUserEnabled(user)"]')).toHaveCount(0);
+    await expect(userTable.locator('[ng-click*="changeStatus"]')).toHaveCount(0);
+  });
+
   test('login fails for non-existent user @auth-matrix', async ({ page }) => {
     await expectLoginFailureByMode(page, {
       username: users.invalidUser,
