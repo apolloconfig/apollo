@@ -105,10 +105,10 @@ role_module.controller('NamespaceRoleController',
                             $scope.ReleaseRoleSubmitBtnDisabled = false;
                             if ($scope.releaseRoleSelectedEnv === "") {
                                 $scope.rolesAssignedUsers.releaseRoleUsers.push(
-                                    { userId: toAssignReleaseNamespaceRoleUser });
+                                    { userId: toAssignReleaseNamespaceRoleUser, name: user.name });
                             } else {
                                 $scope.envRolesAssignedUsers[$scope.releaseRoleSelectedEnv].releaseRoleUsers.push(
-                                    { userId: toAssignReleaseNamespaceRoleUser });
+                                    { userId: toAssignReleaseNamespaceRoleUser, name: user.name });
                             }
 
                             $('.' + $scope.releaseRoleWidgetId).select2("val", "");
@@ -140,10 +140,10 @@ role_module.controller('NamespaceRoleController',
                             $scope.modifyRoleSubmitBtnDisabled = false;
                             if ($scope.modifyRoleSelectedEnv === "") {
                                 $scope.rolesAssignedUsers.modifyRoleUsers.push(
-                                    { userId: toAssignModifyNamespaceRoleUser });
+                                    { userId: toAssignModifyNamespaceRoleUser, name: user.name });
                             } else {
                                 $scope.envRolesAssignedUsers[$scope.modifyRoleSelectedEnv].modifyRoleUsers.push(
-                                    { userId: toAssignModifyNamespaceRoleUser });
+                                    { userId: toAssignModifyNamespaceRoleUser, name: user.name });
                             }
                             $('.' + $scope.modifyRoleWidgetId).select2("val", "");
                             $scope.modifyRoleSelectedEnv = "";

@@ -150,7 +150,7 @@ function SettingController($scope, $location, $translate, toastr,
             .then(function (result) {
                 $scope.submitBtnDisabled = false;
                 toastr.success($translate.instant('App.Setting.Added'));
-                $scope.appRoleUsers.masterUsers.push({ userId: toAssignMasterRoleUser });
+                $scope.appRoleUsers.masterUsers.push({ userId: toAssignMasterRoleUser, name: user.name });
                 $('.' + $scope.userSelectWidgetId).select2("val", "");
             }, function (result) {
                 $scope.submitBtnDisabled = false;
