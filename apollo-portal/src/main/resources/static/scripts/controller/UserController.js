@@ -15,10 +15,10 @@
  *
  */
 user_module.controller('UserController',
-    ['$scope', '$window', '$translate', 'toastr', 'AppUtil', 'UserService', 'PermissionService',
+    ['$scope', '$window', '$translate', 'toastr', 'AppUtil', 'UserService', 'PermissionService', 'CommonService',
         UserController]);
 
-function UserController($scope, $window, $translate, toastr, AppUtil, UserService, PermissionService) {
+function UserController($scope, $window, $translate, toastr, AppUtil, UserService, PermissionService, CommonService) {
 
     $scope.user = {};
     $scope.createdUsers = [];
@@ -30,6 +30,10 @@ function UserController($scope, $window, $translate, toastr, AppUtil, UserServic
     $scope.resetSearchUser = resetSearchUser
     $scope.validatePwdMatch = validatePwdMatch
 
+    $scope.localUserManagementSupported = false;
+    CommonService.getPageSetting().then(function (result) {
+        $scope.localUserManagementSupported = result && result.localUserManagementSupported === true;
+    });
     initPermission();
 
     function initPermission() {

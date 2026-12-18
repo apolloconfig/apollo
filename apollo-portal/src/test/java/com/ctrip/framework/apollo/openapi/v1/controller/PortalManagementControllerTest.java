@@ -69,6 +69,10 @@ import com.ctrip.framework.apollo.portal.service.NamespaceService;
 import com.ctrip.framework.apollo.portal.service.ReleaseHistoryService;
 import com.ctrip.framework.apollo.portal.service.ServerConfigService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import com.ctrip.framework.apollo.portal.spi.UserService;
+import com.ctrip.framework.apollo.portal.spi.ldap.LdapUserService;
+import com.ctrip.framework.apollo.portal.spi.oidc.OidcLocalUserServiceImpl;
+import com.ctrip.framework.apollo.portal.spi.springsecurity.SpringSecurityUserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -98,6 +102,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import java.util.stream.Stream;
 import com.ctrip.framework.apollo.audit.annotation.ApolloAuditLog;
 import com.ctrip.framework.apollo.audit.annotation.OpType;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -114,6 +121,9 @@ public class PortalManagementControllerTest {
 
   @InjectMocks
   private PortalManagementController controller;
+
+  @Mock
+  private UserService userService;
 
   @Mock
   private ApolloAuditLogApi auditLogApi;
@@ -177,6 +187,24 @@ public class PortalManagementControllerTest {
     PageSetting setting = (PageSetting) response.getBody();
     assertEquals("https://wiki.example", setting.getWikiAddress());
     assertTrue(setting.isCanAppAdminCreatePrivateNamespace());
+  }
+
+  static Stream<Arguments> userManagementServices() {
+    return Stream.of(Arguments.of(SpringSecurityUserService.class, true),
+        Arguments.of(LdapUserService.class, false),
+        Arguments.of(OidcLocalUserServiceImpl.class, false));
+  }
+
+  @ParameterizedTest
+  @MethodSource("userManagementServices")
+  void getPageSettingsShouldAdvertiseLocalUserManagementOnlyWhenSupported(
+      Class<? extends UserService> serviceType, boolean supported) {
+    org.springframework.test.util.ReflectionTestUtils.setField(controller, "userService",
+        org.mockito.Mockito.mock(serviceType));
+
+    PageSetting setting = (PageSetting) controller.getPageSettings().getBody();
+    assertNotNull(setting);
+    assertEquals(supported, setting.isLocalUserManagementSupported());
   }
 
   @Test
