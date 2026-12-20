@@ -51,6 +51,9 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.oauth2.client.web.HttpSessionOAuth2AuthorizationRequestRepository;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.DefaultCsrfToken;
+import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 import org.springframework.session.SessionRepository;
 import org.springframework.session.data.redis.RedisSessionRepository;
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
@@ -282,6 +285,41 @@ class SpringSessionConfigTest {
               assertThat(restored.getState()).isEqualTo(authorization.getState());
               assertThat(restored.getAuthorizationRequestUri())
                   .isEqualTo(authorization.getAuthorizationRequestUri());
+            });
+      });
+    });
+  }
+
+  @Test
+  void shouldRestoreCsrfTokenOnAnotherInstance() {
+    String database = UUID.randomUUID().toString();
+    contextRunner(database).run(first -> {
+      assertThat(first).hasNotFailed();
+      initializeSchema(first.getBean(DataSource.class));
+      contextRunner(database).run(second -> {
+        assertThat(second).hasNotFailed();
+        assertThat(first.getBean(SessionRepository.class))
+            .isNotSameAs(second.getBean(SessionRepository.class));
+        HttpSessionCsrfTokenRepository csrfRepository = new HttpSessionCsrfTokenRepository();
+        CsrfToken expected = new DefaultCsrfToken("X-CSRF-TOKEN", "_csrf", "shared-csrf-token");
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        first.getBean(SessionRepositoryFilter.class).doFilter(new MockHttpServletRequest(),
+            response, (request, servletResponse) -> csrfRepository.saveToken(expected,
+                (HttpServletRequest) request, (HttpServletResponse) servletResponse));
+        assertThat(response.getCookie("SESSION")).isNotNull();
+
+        MockHttpServletRequest followUp = new MockHttpServletRequest();
+        followUp.setCookies(response.getCookie("SESSION"));
+        second.getBean(SessionRepositoryFilter.class).doFilter(followUp,
+            new MockHttpServletResponse(), (request, servletResponse) -> {
+              HttpServletRequest loginRequest = (HttpServletRequest) request;
+              assertThat(loginRequest.isRequestedSessionIdValid()).isTrue();
+              CsrfToken restored = csrfRepository.loadToken(loginRequest);
+              assertThat(restored).isNotNull();
+              assertThat(restored.getToken()).isEqualTo(expected.getToken());
+              assertThat(restored.getParameterName()).isEqualTo(expected.getParameterName());
+              assertThat(restored.getHeaderName()).isEqualTo(expected.getHeaderName());
             });
       });
     });
