@@ -62,11 +62,15 @@ public class FavoriteService {
       return checkedFavorite;
     }
 
-    favorite.setPosition(POSITION_DEFAULT);
-    favorite.setDataChangeCreatedBy(user.getUserId());
-    favorite.setDataChangeLastModifiedBy(user.getUserId());
+    // Create a new entity so server-managed fields are always initialized on insert.
+    Favorite toSave = new Favorite();
+    toSave.setUserId(user.getUserId());
+    toSave.setAppId(favorite.getAppId());
+    toSave.setPosition(POSITION_DEFAULT);
+    toSave.setDataChangeCreatedBy(user.getUserId());
+    toSave.setDataChangeLastModifiedBy(user.getUserId());
 
-    return favoriteRepository.save(favorite);
+    return favoriteRepository.save(toSave);
   }
 
 
