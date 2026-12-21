@@ -49,18 +49,24 @@ function AccessKeyController($scope, $location, $translate, toastr,
     init();
 
     function init() {
-        initClipboard();
         initPermission();
         initAdmins();
         initApplication();
+        initClipboard();
     }
 
     function initClipboard() {
+        // Browsers may expose a native Clipboard even when clipboard.js fails to load.
+        if (typeof window.Clipboard !== 'function' || typeof window.Clipboard.prototype.on !== 'function') {
+            return;
+        }
+
         var clipboard = new Clipboard('.copy-access-key', {
             target: function (button) {
                 return button.parentNode.querySelector('.access-key-secret');
             }
         });
+        $scope.canCopyAccessKey = true;
         clipboard.on('success', function (event) {
             event.clearSelection();
             toastr.success($translate.instant('AccessKey.Operator.CopySuccess'));

@@ -110,6 +110,7 @@
                                     <td style="text-align: center;">
                                         <span class="access-key-secret">{{accessKey.secret}}</span>
                                         <button type="button" class="btn btn-link btn-xs copy-access-key"
+                                                ng-if="canCopyAccessKey"
                                                 title="{{'AccessKey.Operator.Copy' | translate}}"
                                                 aria-label="{{'AccessKey.Operator.Copy' | translate}}">
                                             <img src="../img/copy.png" width="18" height="18" alt="">
