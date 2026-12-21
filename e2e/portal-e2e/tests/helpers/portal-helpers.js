@@ -655,14 +655,15 @@ async function exerciseAccessKeyViaUi(page, appId, options = {}) {
     expect(await page.evaluate(() => window.__accessKeyCopyMatches)).toBe(true);
   }
 
-  await page.route('**/vendor/clipboard.min.js', (route) => route.abort());
+  const isClipboardScript = (url) => url.pathname.endsWith('/vendor/clipboard.min.js');
+  await page.route(isClipboardScript, (route) => route.abort());
   try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await accessKeyRow(createdAccessKey).waitFor({ state: 'visible', timeout: 60000 });
     await expect(page.locator('button.copy-access-key')).toHaveCount(0);
     await expect(accessKeyRow(createdAccessKey).locator('a[ng-click="enable(accessKey.id, env, 0)"]')).toBeVisible();
   } finally {
-    await page.unroute('**/vendor/clipboard.min.js');
+    await page.unroute(isClipboardScript);
   }
 
   const activationPath =
