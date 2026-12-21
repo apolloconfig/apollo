@@ -107,7 +107,14 @@
                                 </tr>
                                 <tr ng-show="accessKeys[env] && accessKeys[env].length > 0"
                                     ng-repeat="accessKey in accessKeys[env]">
-                                    <td style="text-align: center;">{{accessKey.secret}}</td>
+                                    <td style="text-align: center;">
+                                        <span class="access-key-secret">{{accessKey.secret}}</span>
+                                        <button type="button" class="btn btn-link btn-xs copy-access-key"
+                                                title="{{'AccessKey.Operator.Copy' | translate}}"
+                                                aria-label="{{'AccessKey.Operator.Copy' | translate}}">
+                                            <img src="../img/copy.png" width="18" height="18" alt="">
+                                        </button>
+                                    </td>
                                     <td style="text-align: center; color: #5cb85c" ng-if="accessKey.enabled && accessKey.mode == 0">{{'AccessKey.Operator.Enabled' | translate}}</td>
                                     <td style="text-align: center; color: #337ab7" ng-if="accessKey.enabled && accessKey.mode == 1">{{'AccessKey.Operator.Observed' | translate}}</td>
                                     <td style="text-align: center; color: #d20707" ng-if="!accessKey.enabled">{{'AccessKey.Operator.Disabled' | translate}}</td>
@@ -164,6 +171,7 @@
     <script src="../vendor/bootstrap/js/bootstrap.min.js" type="text/javascript"></script>
 
     <script src="../vendor/lodash.min.js"></script>
+    <script src="../vendor/clipboard.min.js"></script>
 
     <script src="../vendor/select2/select2.min.js" type="text/javascript"></script>
     <!--biz-->

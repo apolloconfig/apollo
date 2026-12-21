@@ -49,9 +49,28 @@ function AccessKeyController($scope, $location, $translate, toastr,
     init();
 
     function init() {
+        initClipboard();
         initPermission();
         initAdmins();
         initApplication();
+    }
+
+    function initClipboard() {
+        var clipboard = new Clipboard('.copy-access-key', {
+            target: function (button) {
+                return button.parentNode.querySelector('.access-key-secret');
+            }
+        });
+        clipboard.on('success', function (event) {
+            event.clearSelection();
+            toastr.success($translate.instant('AccessKey.Operator.CopySuccess'));
+        });
+        clipboard.on('error', function () {
+            toastr.error($translate.instant('AccessKey.Operator.CopyError'));
+        });
+        $scope.$on('$destroy', function () {
+            clipboard.destroy();
+        });
     }
 
     function initPermission() {

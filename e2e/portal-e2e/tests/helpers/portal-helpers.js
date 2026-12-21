@@ -640,6 +640,16 @@ async function exerciseAccessKeyViaUi(page, appId, options = {}) {
     .first();
   await accessKeyRow().waitFor({ state: 'visible', timeout: 60000 });
 
+  await page.evaluate((expected) => {
+    window.__accessKeyCopyMatches = false;
+    document.addEventListener('copy', (event) => {
+      window.__accessKeyCopyMatches = window.getSelection().toString() === expected;
+      event.preventDefault();
+    }, { once: true });
+  }, createdAccessKey.secret);
+  await accessKeyRow().locator('button.copy-access-key').click();
+  expect(await page.evaluate(() => window.__accessKeyCopyMatches)).toBe(true);
+
   const activationPath =
     `/openapi/v1/apps/${encodedAppId}/envs/${encodedEnv}/accesskeys/${createdAccessKey.id}/activation`;
   const enableResponse = waitForApiResponseByFragments(page, 'PUT', [
