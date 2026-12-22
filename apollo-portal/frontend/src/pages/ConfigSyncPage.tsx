@@ -234,58 +234,43 @@ export function ConfigSyncPage() {
   });
 
   const syncMutation = useMutation({
-    mutationFn: async () => {
-      if (!previewSnapshot) {
-        throw new Error(t('errors.requestFailed'));
-      }
+    mutationFn: async (vars: {
+      snapshot: SyncPreviewSnapshot;
+      diffs: OpenItemDiffDTO[];
+      skip: boolean;
+    }) => {
+      const { snapshot, diffs, skip } = vars;
       const syncedTargets: OpenNamespaceIdentifier[] = [];
 
-      if (skipOverwrites) {
-        // Compute non-overwritten keys independently per target so overwriting keys
-        // in one target never suppress creating missing keys in another target.
-        for (const diff of diffResults) {
-          const targetOverwriteKeys = new Set((diff.updateItems ?? []).map((item) => item.key));
-          const targetCreateKeys = new Set((diff.createItems ?? []).map((item) => item.key));
-          const perTargetItems = previewSnapshot.syncItems.filter(
-            (item) => targetCreateKeys.has(item.key) && !targetOverwriteKeys.has(item.key),
-          );
-          if (perTargetItems.length === 0) continue;
-          try {
-            await syncNamespaceItems({
-              env: previewSnapshot.sourceEnv,
-              appId,
-              clusterName: previewSnapshot.sourceCluster,
-              namespaceName: previewSnapshot.sourceNs,
-              payload: {
-                syncToNamespaces: [diff.namespace],
-                syncItems: perTargetItems,
-              },
-            });
-            syncedTargets.push(diff.namespace);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : t('errors.requestFailed');
-            if (syncedTargets.length > 0) {
-              throw new PartialSyncError(msg, syncedTargets);
-            }
-            throw err;
-          }
-        }
-      } else {
-        const targetsWithChanges = diffResults
-          .filter((d) => (d.createItems?.length ?? 0) + (d.updateItems?.length ?? 0) > 0)
-          .map((d) => d.namespace);
-        if (targetsWithChanges.length > 0) {
+      // Always sync target-by-target so per-target filtering is exact and any
+      // partial progress before an error is preserved and reported accurately.
+      for (const diff of diffs) {
+        const createKeys = new Set((diff.createItems ?? []).map((item) => item.key));
+        const updateKeys = new Set((diff.updateItems ?? []).map((item) => item.key));
+        const perTargetItems = snapshot.syncItems.filter((item) =>
+          skip
+            ? createKeys.has(item.key) && !updateKeys.has(item.key)
+            : createKeys.has(item.key) || updateKeys.has(item.key),
+        );
+        if (perTargetItems.length === 0) continue;
+        try {
           await syncNamespaceItems({
-            env: previewSnapshot.sourceEnv,
+            env: snapshot.sourceEnv,
             appId,
-            clusterName: previewSnapshot.sourceCluster,
-            namespaceName: previewSnapshot.sourceNs,
+            clusterName: snapshot.sourceCluster,
+            namespaceName: snapshot.sourceNs,
             payload: {
-              syncToNamespaces: targetsWithChanges,
-              syncItems: previewSnapshot.syncItems,
+              syncToNamespaces: [diff.namespace],
+              syncItems: perTargetItems,
             },
           });
-          syncedTargets.push(...targetsWithChanges);
+          syncedTargets.push(diff.namespace);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : t('errors.requestFailed');
+          if (syncedTargets.length > 0) {
+            throw new PartialSyncError(msg, syncedTargets);
+          }
+          throw err;
         }
       }
 
@@ -296,11 +281,11 @@ export function ConfigSyncPage() {
       setPartialSyncError(null);
       setSyncCompletedTargets(targets);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, vars) => {
       if (err instanceof PartialSyncError) {
         setSyncCompletedTargets(err.completedTargets);
         setPartialSyncError(err.message);
-        setPreviewSnapshot(null);
+        setPreviewSnapshot((prev) => (prev === vars.snapshot ? null : prev));
       }
       message.error(err.message || t('errors.requestFailed'));
     },
@@ -398,7 +383,12 @@ export function ConfigSyncPage() {
                     {t('syncPage.openTarget')}: {target.env} / {target.clusterName}
                   </Button>
                 ))}
-                <Button size="small" type="primary" onClick={invalidatePreview}>
+                <Button
+                  size="small"
+                  type="primary"
+                  disabled={syncMutation.isPending}
+                  onClick={invalidatePreview}
+                >
                   {t('syncPage.repreviewBtn')}
                 </Button>
               </Space>
@@ -512,7 +502,9 @@ export function ConfigSyncPage() {
             <Button
               type="primary"
               icon={<DiffOutlined />}
-              disabled={targetPairs.length === 0 || selectedKeys.length === 0}
+              disabled={
+                targetPairs.length === 0 || selectedKeys.length === 0 || syncMutation.isPending
+              }
               loading={previewMutation.isPending}
               onClick={() => previewMutation.mutate()}
               data-testid="sync-preview-btn"
@@ -540,10 +532,8 @@ export function ConfigSyncPage() {
             <Space wrap size={12}>
               <Checkbox
                 checked={skipOverwrites}
-                onChange={(e) => {
-                  setSkipOverwrites(e.target.checked);
-                  setSyncCompletedTargets([]);
-                }}
+                disabled={Boolean(partialSyncError) || syncMutation.isPending}
+                onChange={(e) => setSkipOverwrites(e.target.checked)}
                 data-testid="sync-skip-overwrites"
               >
                 {t('syncPage.skipOverwrites')}
@@ -554,7 +544,9 @@ export function ConfigSyncPage() {
             </Space>
 
             <Space>
-              <Button onClick={invalidatePreview}>{t('syncPage.backBtn')}</Button>
+              <Button disabled={syncMutation.isPending} onClick={invalidatePreview}>
+                {t('syncPage.backBtn')}
+              </Button>
               <Button
                 type="primary"
                 icon={<SyncOutlined />}
@@ -569,7 +561,14 @@ export function ConfigSyncPage() {
                   ) === 0
                 }
                 loading={syncMutation.isPending}
-                onClick={() => syncMutation.mutate()}
+                onClick={() => {
+                  if (!previewSnapshot) return;
+                  syncMutation.mutate({
+                    snapshot: previewSnapshot,
+                    diffs: diffResults,
+                    skip: skipOverwrites,
+                  });
+                }}
                 data-testid="sync-confirm-btn"
               >
                 {t('syncPage.confirmSyncBtn')}
