@@ -269,7 +269,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
 
   // Sync resolved defaults into URL cleanly so deep links & reloads preserve exact context
   useEffect(() => {
-    if (!selectedEnv || !selectedCluster) return;
+    if (!selectedEnv || !selectedCluster || namespacesLoading) return;
     const desiredNs = selectedNamespace || paramNamespace;
     const defaultTab: WorkbenchTabKey =
       selectedNamespaceObj && !isPropertiesFormat(selectedNamespaceObj.format) ? 'text' : 'table';
@@ -291,6 +291,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   }, [
     selectedEnv,
     selectedCluster,
+    namespacesLoading,
     selectedNamespace,
     selectedNamespaceObj,
     paramEnv,

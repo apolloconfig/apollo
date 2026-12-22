@@ -85,6 +85,39 @@ export function extractNamespaceSourceText(namespace: OpenNamespaceDTO | undefin
     .join('\n');
 }
 
+/**
+ * Extracts only the PUBLISHED source text of a namespace (excluding unpublished additions
+ * and reverting unpublished edits/deletions back to `extendInfo.oldValue`), matching
+ * Apollo's linked public namespace inheritance semantics.
+ */
+export function extractPublishedNamespaceSourceText(
+  namespace: OpenNamespaceDTO | undefined,
+): string {
+  if (!namespace) return '';
+  const items = namespace.items ?? [];
+  if (!isPropertiesFormat(namespace.format)) {
+    const contentItem = items.find((i) => i.key === 'content') ?? items[0];
+    if (!contentItem) return '';
+    const ext = contentItem.extendInfo;
+    if (ext?.isNewlyAdded) return '';
+    return ext?.isModified || ext?.isDeleted ? (ext.oldValue ?? '') : (contentItem.value ?? '');
+  }
+
+  const lines: string[] = [];
+  for (const item of items) {
+    const ext = item.extendInfo;
+    if (item.key) {
+      if (ext?.isNewlyAdded) continue;
+      const publishedVal =
+        ext?.isModified || ext?.isDeleted ? (ext.oldValue ?? '') : (item.value ?? '');
+      lines.push(`${item.key} = ${publishedVal.replace(/\n/g, '\\n')}`);
+    } else if (!ext?.isDeleted && !ext?.isNewlyAdded) {
+      lines.push(item.comment ?? '');
+    }
+  }
+  return lines.join('\n');
+}
+
 export function getVisibleTableItems(items: OpenItemDTO[] | undefined): OpenItemDTO[] {
   if (!items) return [];
   return items.filter((item) => item.key !== '');

@@ -146,6 +146,10 @@ export interface OpenAppNamespaceDTO {
   isPublic: boolean;
   appendNamespacePrefix?: boolean;
   comment?: string;
+  dataChangeCreatedBy?: string;
+  dataChangeLastModifiedBy?: string;
+  dataChangeCreatedTime?: string;
+  dataChangeLastModifiedTime?: string;
 }
 
 export interface OpenNamespaceLockDTO {

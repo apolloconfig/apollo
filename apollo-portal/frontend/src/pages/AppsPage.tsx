@@ -15,6 +15,7 @@
  */
 import {
   ArrowRightOutlined,
+  GlobalOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -31,17 +32,22 @@ import {
   Input,
   Segmented,
   Skeleton,
+  Space,
+  Table,
   Tag,
   Tooltip,
   Typography,
 } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { addFavorite, fetchAllApps, fetchFavorites, fetchMyApps, removeFavorite } from '@/api/apps';
-import type { FavoriteDTO, OpenAppDTO, OpenUserInfoDTO } from '@/api/types';
+import { fetchPublicAppNamespaces } from '@/api/phase2';
+import type { FavoriteDTO, OpenAppDTO, OpenAppNamespaceDTO, OpenUserInfoDTO } from '@/api/types';
+import { getFormatBadgeColor } from '@/utils/format';
 
-type AppTab = 'all' | 'mine' | 'favorites';
+type AppTab = 'all' | 'mine' | 'favorites' | 'public-namespaces';
 
 interface AppsPageProps {
   currentUser?: OpenUserInfoDTO;
@@ -55,6 +61,7 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<AppTab>('all');
   const [searchText, setSearchText] = useState('');
@@ -67,6 +74,15 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
   } = useQuery({
     queryKey: ['apps', 'all'],
     queryFn: fetchAllApps,
+  });
+
+  const {
+    data: publicNamespaces = [],
+    isLoading: publicNsLoading,
+    refetch: refetchPublicNs,
+  } = useQuery({
+    queryKey: ['public-appnamespaces'],
+    queryFn: fetchPublicAppNamespaces,
   });
 
   const {
@@ -157,6 +173,11 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
         )
       : base;
 
+    // Preserve backend favorite position order on the Favorites tab
+    if (activeTab === 'favorites') {
+      return filtered;
+    }
+
     return filtered.slice().sort((a, b) => {
       const aFav = favoriteByAppId.has(a.appId) ? 0 : 1;
       const bFav = favoriteByAppId.has(b.appId) ? 0 : 1;
@@ -165,17 +186,124 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
     });
   }, [activeTab, allApps, myApps, favorites, searchText, favoriteByAppId]);
 
+  const filteredPublicNamespaces = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    const list = q
+      ? publicNamespaces.filter(
+          (ns) =>
+            ns.name.toLowerCase().includes(q) ||
+            ns.appId.toLowerCase().includes(q) ||
+            (ns.format ?? '').toLowerCase().includes(q) ||
+            (ns.comment ?? '').toLowerCase().includes(q) ||
+            (ns.dataChangeCreatedBy ?? '').toLowerCase().includes(q),
+        )
+      : publicNamespaces;
+    return list
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name) || a.appId.localeCompare(b.appId));
+  }, [publicNamespaces, searchText]);
+
   const isLoading =
     (activeTab === 'all' && allLoading) ||
     (activeTab === 'mine' && mineLoading) ||
-    (activeTab === 'favorites' && (favLoading || allLoading));
+    (activeTab === 'favorites' && (favLoading || allLoading)) ||
+    (activeTab === 'public-namespaces' && publicNsLoading);
 
   const handleRefresh = () => {
     void refetchAll();
     void refetchMine();
     void refetchFavs();
+    void refetchPublicNs();
     void queryClient.invalidateQueries({ queryKey: ['favorites', currentUser?.userId] });
   };
+
+  const publicNamespaceColumns: ColumnsType<OpenAppNamespaceDTO> = [
+    {
+      title: t('apps.publicNsName'),
+      dataIndex: 'name',
+      key: 'name',
+      width: '28%',
+      render: (name: string, ns) => {
+        const href = `/apps/${encodeURIComponent(ns.appId)}?namespace=${encodeURIComponent(ns.name)}`;
+        return (
+          <Space size={6} wrap>
+            <Link
+              to={href}
+              className="apollo-mono font-semibold text-xs hover:underline"
+              data-testid={`public-ns-link-${ns.appId}-${ns.name}`}
+            >
+              {name}
+            </Link>
+            <Tag color="blue" className="m-0 text-[11px]">
+              {t('workbench.publicBadge')}
+            </Tag>
+          </Space>
+        );
+      },
+    },
+    {
+      title: t('apps.publicNsOwnerApp'),
+      dataIndex: 'appId',
+      key: 'appId',
+      width: '22%',
+      render: (ownerAppId: string) => (
+        <Link
+          to={`/apps/${encodeURIComponent(ownerAppId)}`}
+          className="apollo-mono text-xs hover:underline"
+        >
+          {ownerAppId}
+        </Link>
+      ),
+    },
+    {
+      title: t('apps.publicNsFormat'),
+      dataIndex: 'format',
+      key: 'format',
+      width: 112,
+      render: (fmt?: string) => (
+        <Tag color={getFormatBadgeColor(fmt)} className="apollo-mono m-0 text-xs">
+          {fmt || 'properties'}
+        </Tag>
+      ),
+    },
+    {
+      title: t('apps.publicNsComment'),
+      dataIndex: 'comment',
+      key: 'comment',
+      render: (comment?: string) => (
+        <span className="text-xs opacity-75 break-words">{comment || '—'}</span>
+      ),
+    },
+    {
+      title: t('apps.publicNsCreatedBy'),
+      dataIndex: 'dataChangeCreatedBy',
+      key: 'createdBy',
+      width: 128,
+      render: (creator?: string) => (
+        <span className="text-xs opacity-70 truncate">{creator || '—'}</span>
+      ),
+    },
+    {
+      title: t('common.actions'),
+      key: 'actions',
+      width: 104,
+      render: (_, ns) => {
+        const href = `/apps/${encodeURIComponent(ns.appId)}?namespace=${encodeURIComponent(ns.name)}`;
+        return (
+          <Button
+            type="link"
+            size="small"
+            className="px-0 text-xs"
+            icon={<ArrowRightOutlined />}
+            onClick={() => navigate(href)}
+            data-testid={`public-ns-open-${ns.appId}-${ns.name}`}
+          >
+            {t('apps.openNamespace')}
+          </Button>
+        );
+      },
+    },
+  ];
 
   const emptyMessage =
     activeTab === 'mine'
@@ -194,7 +322,9 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
               {t('apps.title')}
             </Typography.Title>
             <Tag className="m-0 apollo-mono text-xs">
-              {t('apps.totalApps', { count: displayedApps.length })}
+              {activeTab === 'public-namespaces'
+                ? t('apps.totalPublicNamespaces', { count: filteredPublicNamespaces.length })
+                : t('apps.totalApps', { count: displayedApps.length })}
             </Tag>
           </div>
           <Typography.Text type="secondary" className="text-sm block mt-1">
@@ -226,16 +356,49 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
             setVisibleCount(GRID_PAGE_SIZE);
           }}
           options={[
-            { label: `${t('apps.tabAll')} (${allApps.length})`, value: 'all' },
-            { label: `${t('apps.tabMine')} (${myApps.length})`, value: 'mine' },
-            { label: `${t('apps.tabFavorites')} (${favorites.length})`, value: 'favorites' },
+            {
+              label: (
+                <span data-testid="apps-tab-all">{`${t('apps.tabAll')} (${allApps.length})`}</span>
+              ),
+              value: 'all',
+            },
+            {
+              label: (
+                <span data-testid="apps-tab-mine">{`${t('apps.tabMine')} (${myApps.length})`}</span>
+              ),
+              value: 'mine',
+            },
+            {
+              label: (
+                <span data-testid="apps-tab-favorites">
+                  {`${t('apps.tabFavorites')} (${favorites.length})`}
+                </span>
+              ),
+              value: 'favorites',
+            },
+            {
+              label: (
+                <span
+                  className="inline-flex items-center gap-1"
+                  data-testid="apps-tab-public-namespaces"
+                >
+                  <GlobalOutlined />
+                  {`${t('apps.tabPublicNamespaces')} (${publicNamespaces.length})`}
+                </span>
+              ),
+              value: 'public-namespaces',
+            },
           ]}
         />
 
         <Input
           allowClear
           prefix={<SearchOutlined className="opacity-50" />}
-          placeholder={t('apps.searchPlaceholder')}
+          placeholder={
+            activeTab === 'public-namespaces'
+              ? t('apps.searchPublicNsPlaceholder')
+              : t('apps.searchPlaceholder')
+          }
           value={searchText}
           onChange={(e) => {
             setSearchText(e.target.value);
@@ -246,8 +409,38 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
         />
       </div>
 
-      {/* Apps Grid */}
-      {isLoading ? (
+      {/* Public Namespaces Table OR Apps Grid */}
+      {activeTab === 'public-namespaces' ? (
+        <div
+          className="apollo-surface rounded-xl overflow-hidden"
+          data-testid="public-namespaces-table"
+        >
+          <Table<OpenAppNamespaceDTO>
+            className="apollo-config-table"
+            tableLayout="fixed"
+            rowKey={(ns) => `${ns.appId}::${ns.name}`}
+            loading={publicNsLoading}
+            columns={publicNamespaceColumns}
+            dataSource={filteredPublicNamespaces}
+            size="middle"
+            pagination={{
+              pageSize: 30,
+              showSizeChanger: true,
+              hideOnSinglePage: filteredPublicNamespaces.length <= 30,
+            }}
+            locale={{
+              emptyText: (
+                <div className="py-10">
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description={t('apps.emptyPublicNamespaces')}
+                  />
+                </div>
+              ),
+            }}
+          />
+        </div>
+      ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map((idx) => (
             <div key={idx} className="apollo-surface rounded-xl p-4">

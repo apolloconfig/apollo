@@ -1754,6 +1754,7 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
       setAppConfirmText('');
       setAppIdInput('');
       void queryClient.invalidateQueries({ queryKey: ['apps'] });
+      void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -1887,6 +1888,7 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
           : t('systemAdmin.deleteZone.appNsDeleted', { name: namespaceName }),
       );
       setNsConfirmText('');
+      void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
       if (recovery) {
         void runInspectAndCheckAppNs(appId, namespaceName);
       } else {

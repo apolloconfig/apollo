@@ -24,7 +24,9 @@ import {
   MergeCellsOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RollbackOutlined,
   SafetyOutlined,
+  SearchOutlined,
   TableOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,12 +35,12 @@ import {
   App as AntdApp,
   Button,
   Checkbox,
+  Collapse,
   Empty,
   Form,
   Input,
   Modal,
   Popconfirm,
-  Segmented,
   Select,
   Skeleton,
   Space,
@@ -52,7 +54,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBranch,
@@ -79,11 +81,17 @@ import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
 import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
 import type { ThemePreset } from '@/theme/presets';
 import {
+  extractNamespaceSourceText,
   formatToMonacoLanguage,
   getVisibleTableItems,
   isPropertiesFormat,
   serializeConfigurationsToText,
 } from '@/utils/format';
+
+interface BranchTableItem extends OpenItemDTO {
+  _masterExists: boolean;
+  _masterReleaseValue?: string;
+}
 
 interface GrayscaleTabProps {
   env: string;
@@ -151,9 +159,10 @@ export function GrayscaleTab({
   );
 
   const [subTab, setSubTab] = useState<'items' | 'rules' | 'history' | 'instances'>('items');
-  const [itemsViewMode, setItemsViewMode] = useState<'table' | 'text'>(isProps ? 'table' : 'text');
+  const [masterFilter, setMasterFilter] = useState('');
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<OpenItemDTO | null>(null);
+  const [overrideMasterKey, setOverrideMasterKey] = useState<string | null>(null);
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
@@ -167,10 +176,6 @@ export function GrayscaleTab({
 
   const watchedApplyAll = Form.useWatch('applyAll', ruleForm) ?? false;
   const watchedGrayEmergency = Form.useWatch('isEmergencyPublish', publishForm) ?? false;
-
-  useEffect(() => {
-    setItemsViewMode(isProps ? 'table' : 'text');
-  }, [isProps]);
 
   const {
     data: branch,
@@ -249,8 +254,109 @@ export function GrayscaleTab({
 
   const masterReleaseConfig = masterActiveReleases[0]?.configurations ?? {};
   const latestBranchReleaseConfig = branchActiveReleases[0]?.configurations;
-  const branchItems = useMemo(() => getVisibleTableItems(branch?.items), [branch?.items]);
-  const branchDraftCount = branch?.extendInfo?.itemModifiedCnt ?? 0;
+
+  const masterItemsMap = useMemo(() => {
+    const map = new Map<string, OpenItemDTO>();
+    for (const item of getVisibleTableItems(masterNamespace.items)) {
+      map.set(item.key, item);
+    }
+    return map;
+  }, [masterNamespace.items]);
+
+  // Port legacy Apollo Portal initBranchItems semantics (namespace-panel-directive.js):
+  // Gray branch Release.configurations merges master + sparse branch overrides, so findBranch
+  // emits untouched master keys as extendInfo.isDeleted=true with oldValue === masterReleaseValue.
+  // Filter those inherited master keys out of branchItems and recompute branchDraftCount.
+  const { branchItems, branchDraftCount, activeBranchItemsCount, inheritedMasterItems } =
+    useMemo(() => {
+      const visibleRaw = getVisibleTableItems(branch?.items);
+      const items: BranchTableItem[] = [];
+      const branchKeySet = new Set<string>();
+      let draftCount = 0;
+      let activeCount = 0;
+
+      for (const item of visibleRaw) {
+        const key = item.key;
+        const masterItem = masterItemsMap.get(key);
+        const hasMasterReleaseKey = Object.hasOwn(masterReleaseConfig, key);
+        const masterPublishedExists = masterReleaseQuery.isSuccess
+          ? hasMasterReleaseKey
+          : Boolean(masterItem && !masterItem.extendInfo?.isNewlyAdded);
+        const masterReleaseValue = hasMasterReleaseKey
+          ? masterReleaseConfig[key]
+          : masterItem && !masterItem.extendInfo?.isNewlyAdded
+            ? masterItem.extendInfo?.isModified || masterItem.extendInfo?.isDeleted
+              ? (masterItem.extendInfo.oldValue ?? '')
+              : (masterItem.value ?? '')
+            : undefined;
+
+        if (item.extendInfo?.isDeleted && masterPublishedExists) {
+          // Untouched master key inherited into gray release -> ignore.
+          // Only show when a previously overridden gray key was reverted (oldValue !== masterReleaseValue)
+          // and awaits gray republish.
+          if (masterReleaseValue !== item.extendInfo.oldValue) {
+            draftCount += 1;
+            branchKeySet.add(key);
+            items.push({
+              ...item,
+              _masterExists: true,
+              _masterReleaseValue: masterReleaseValue,
+            });
+          }
+        } else {
+          branchKeySet.add(key);
+          if (item.extendInfo?.isModified || item.extendInfo?.isDeleted) {
+            draftCount += 1;
+          }
+          if (!item.extendInfo?.isDeleted) {
+            activeCount += 1;
+          }
+          items.push({
+            ...item,
+            _masterExists: masterPublishedExists,
+            _masterReleaseValue: masterReleaseValue,
+          });
+        }
+      }
+
+      const inherited = getVisibleTableItems(masterNamespace.items).filter(
+        (m) => !m.extendInfo?.isDeleted && !branchKeySet.has(m.key),
+      );
+
+      return {
+        branchItems: items,
+        branchDraftCount: draftCount,
+        activeBranchItemsCount: activeCount,
+        inheritedMasterItems: inherited,
+      };
+    }, [
+      branch?.items,
+      masterItemsMap,
+      masterReleaseConfig,
+      masterReleaseQuery.isSuccess,
+      masterNamespace.items,
+    ]);
+
+  const filteredInheritedMasterItems = useMemo(() => {
+    const q = masterFilter.trim().toLowerCase();
+    if (!q) return inheritedMasterItems;
+    return inheritedMasterItems.filter(
+      (item) =>
+        item.key.toLowerCase().includes(q) ||
+        (item.value ?? '').toLowerCase().includes(q) ||
+        (item.comment ?? '').toLowerCase().includes(q),
+    );
+  }, [inheritedMasterItems, masterFilter]);
+
+  const branchHasActiveContent = useMemo(
+    () => Boolean((branch?.items ?? []).some((i) => !i.extendInfo?.isDeleted)),
+    [branch?.items],
+  );
+  const nonPropsFallbackText = useMemo(() => {
+    if (isProps || branchHasActiveContent) return undefined;
+    return masterReleaseConfig.content ?? extractNamespaceSourceText(masterNamespace);
+  }, [isProps, branchHasActiveContent, masterReleaseConfig, masterNamespace]);
+
   const masterDraftCount = masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
   const ruleItems = branchRules?.ruleItems ?? [];
 
@@ -319,6 +425,7 @@ export function GrayscaleTab({
       );
       setItemModalOpen(false);
       setEditingItem(null);
+      setOverrideMasterKey(null);
       itemForm.resetFields();
       refreshAllBranchData();
     },
@@ -535,24 +642,47 @@ export function GrayscaleTab({
     );
   }
 
-  const branchItemColumns: ColumnsType<OpenItemDTO> = [
+  const branchItemColumns: ColumnsType<BranchTableItem> = [
     {
       title: t('common.status'),
       key: 'status',
-      width: 90,
+      width: 136,
       render: (_, item) => {
         const ext = item.extendInfo;
-        if (ext?.isNewlyAdded) return <Tag color="success">{t('configTable.statusNew')}</Tag>;
-        if (ext?.isDeleted) return <Tag color="error">{t('configTable.statusDeleted')}</Tag>;
-        if (ext?.isModified) return <Tag color="warning">{t('configTable.statusModified')}</Tag>;
-        return <Tag>{t('configTable.statusPublished')}</Tag>;
+        const isPending = Boolean(ext?.isModified || ext?.isDeleted);
+        const publishTag = isPending ? (
+          <Tag color="warning" className="m-0 text-xs">
+            {t('grayscale.statusUnpublished')}
+          </Tag>
+        ) : (
+          <Tag className="m-0 text-xs opacity-75">{t('configTable.statusPublished')}</Tag>
+        );
+        const changeTag = ext?.isDeleted ? (
+          <Tag color="error" className="m-0 text-xs">
+            {item._masterExists ? t('grayscale.changeRevert') : t('configTable.statusDeleted')}
+          </Tag>
+        ) : item._masterExists ? (
+          <Tag color="blue" className="m-0 text-xs">
+            {t('grayscale.changeOverride')}
+          </Tag>
+        ) : (
+          <Tag color="success" className="m-0 text-xs">
+            {t('grayscale.changeNew')}
+          </Tag>
+        );
+        return (
+          <Space size={4} wrap>
+            {publishTag}
+            {changeTag}
+          </Space>
+        );
       },
     },
     {
       title: t('configTable.key'),
       dataIndex: 'key',
       key: 'key',
-      width: '24%',
+      width: '18%',
       render: (key: string, item) => (
         <span
           className={`apollo-mono apollo-key-text text-xs font-semibold ${
@@ -567,29 +697,34 @@ export function GrayscaleTab({
       title: t('grayscale.grayValue'),
       dataIndex: 'value',
       key: 'value',
-      width: '28%',
-      render: (val: string, item) => (
-        <pre
-          className={`apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap ${
-            item.extendInfo?.isDeleted ? 'line-through opacity-60' : ''
-          }`}
-        >
-          {val || t('configTable.emptyValue')}
-        </pre>
-      ),
+      width: '20%',
+      render: (val: string, item) => {
+        const displayVal = item.extendInfo?.isDeleted
+          ? (item.extendInfo.oldValue ?? val ?? '')
+          : (val ?? '');
+        return (
+          <pre
+            className={`apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap ${
+              item.extendInfo?.isDeleted ? 'line-through opacity-60' : ''
+            }`}
+          >
+            {displayVal === '' ? t('configTable.emptyValue') : displayVal}
+          </pre>
+        );
+      },
     },
     {
       title: t('grayscale.masterValue'),
       key: 'masterValue',
-      width: '24%',
+      width: '18%',
       render: (_, item) => {
-        const masterVal = masterReleaseConfig[item.key];
+        const masterVal = item._masterReleaseValue ?? masterReleaseConfig[item.key];
         return masterVal !== undefined ? (
           <pre
             className="apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap"
             style={{ color: token.colorTextSecondary }}
           >
-            {masterVal || t('configTable.emptyValue')}
+            {masterVal === '' ? t('configTable.emptyValue') : masterVal}
           </pre>
         ) : (
           <span className="text-xs opacity-45">—</span>
@@ -607,7 +742,7 @@ export function GrayscaleTab({
     {
       title: t('common.actions'),
       key: 'actions',
-      width: 90,
+      width: 80,
       render: (_, item) => {
         if (item.extendInfo?.isDeleted) return <span className="text-xs opacity-40">—</span>;
         return (
@@ -620,6 +755,7 @@ export function GrayscaleTab({
                 disabled={lockedByOther}
                 onClick={() => {
                   setEditingItem(item);
+                  setOverrideMasterKey(null);
                   itemForm.setFieldsValue({
                     key: item.key,
                     value: item.value ?? '',
@@ -632,24 +768,98 @@ export function GrayscaleTab({
               />
             </Tooltip>
             <Popconfirm
-              title={t('configTable.deleteConfirmTitle')}
-              description={t('configTable.deleteConfirmDesc', { key: item.key })}
+              title={
+                item._masterExists
+                  ? t('grayscale.revertOverrideConfirmTitle')
+                  : t('configTable.deleteConfirmTitle')
+              }
+              description={
+                item._masterExists
+                  ? t('grayscale.revertOverrideConfirmDesc', { key: item.key })
+                  : t('configTable.deleteConfirmDesc', { key: item.key })
+              }
               okButtonProps={{ danger: true }}
               onConfirm={() => deleteBranchItemMutation.mutate(item.key)}
               disabled={lockedByOther}
             >
-              <Button
-                type="text"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                disabled={lockedByOther}
-                data-testid={`branch-delete-item-${item.key}`}
-              />
+              <Tooltip
+                title={item._masterExists ? t('grayscale.changeRevert') : t('common.delete')}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  danger
+                  icon={item._masterExists ? <RollbackOutlined /> : <DeleteOutlined />}
+                  disabled={lockedByOther}
+                  data-testid={`branch-delete-item-${item.key}`}
+                />
+              </Tooltip>
             </Popconfirm>
           </Space>
         );
       },
+    },
+  ];
+
+  const inheritedMasterColumns: ColumnsType<OpenItemDTO> = [
+    {
+      title: t('configTable.key'),
+      dataIndex: 'key',
+      key: 'key',
+      width: '24%',
+      render: (key: string) => (
+        <span className="apollo-mono apollo-key-text text-xs font-semibold">{key}</span>
+      ),
+    },
+    {
+      title: t('grayscale.masterValue'),
+      dataIndex: 'value',
+      key: 'value',
+      width: '32%',
+      render: (val: string) => (
+        <pre
+          className="apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap"
+          style={{ color: token.colorTextSecondary }}
+        >
+          {val === '' ? t('configTable.emptyValue') : val}
+        </pre>
+      ),
+    },
+    {
+      title: t('configTable.comment'),
+      dataIndex: 'comment',
+      key: 'comment',
+      render: (comment?: string) => (
+        <span className="text-xs opacity-75 break-words">{comment || '—'}</span>
+      ),
+    },
+    {
+      title: t('common.actions'),
+      key: 'actions',
+      width: 96,
+      render: (_, item) => (
+        <Button
+          type="link"
+          size="small"
+          className="px-0 text-xs"
+          disabled={lockedByOther}
+          onClick={() => {
+            setEditingItem(null);
+            setOverrideMasterKey(item.key);
+            itemForm.resetFields();
+            itemForm.setFieldsValue({
+              key: item.key,
+              value: item.value ?? '',
+              type: item.type ?? 0,
+              comment: item.comment ?? '',
+            });
+            setItemModalOpen(true);
+          }}
+          data-testid={`gray-override-master-${item.key}`}
+        >
+          {t('grayscale.overrideInGray')}
+        </Button>
+      ),
     },
   ];
 
@@ -829,12 +1039,22 @@ export function GrayscaleTab({
             </Button>
           </Tooltip>
 
-          <Tooltip title={releasesError ? t('errors.requestFailed') : undefined}>
+          <Tooltip
+            title={
+              masterDraftCount > 0
+                ? t('grayscale.mergeMasterDraftGuard', { count: masterDraftCount })
+                : activeBranchItemsCount === 0
+                  ? t('grayscale.mergeEmptyBranchGuard')
+                  : releasesError
+                    ? t('errors.requestFailed')
+                    : undefined
+            }
+          >
             <Button
               size="small"
               icon={<MergeCellsOutlined />}
-              loading={releasesLoading && masterDraftCount === 0}
-              disabled={masterDraftCount > 0 || !releasesReady}
+              loading={releasesLoading && masterDraftCount === 0 && activeBranchItemsCount > 0}
+              disabled={masterDraftCount > 0 || activeBranchItemsCount === 0 || !releasesReady}
               onClick={() => {
                 mergeForm.setFieldsValue({
                   releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray-merge`,
@@ -909,21 +1129,9 @@ export function GrayscaleTab({
             children: (
               <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  {isProps ? (
-                    <Segmented
-                      size="small"
-                      value={itemsViewMode}
-                      onChange={(v) => setItemsViewMode(v as 'table' | 'text')}
-                      options={[
-                        { label: t('workbench.tabTable'), value: 'table' },
-                        { label: t('workbench.tabText'), value: 'text' },
-                      ]}
-                    />
-                  ) : (
-                    <Tag className="apollo-mono m-0">{masterNamespace.format}</Tag>
-                  )}
+                  <Tag className="apollo-mono m-0">{masterNamespace.format || 'properties'}</Tag>
 
-                  {isProps && itemsViewMode === 'table' && (
+                  {isProps && (
                     <Button
                       type="primary"
                       size="small"
@@ -931,6 +1139,7 @@ export function GrayscaleTab({
                       disabled={lockedByOther}
                       onClick={() => {
                         setEditingItem(null);
+                        setOverrideMasterKey(null);
                         itemForm.resetFields();
                         itemForm.setFieldsValue({ key: '', value: '', type: 0, comment: '' });
                         setItemModalOpen(true);
@@ -942,35 +1151,91 @@ export function GrayscaleTab({
                   )}
                 </div>
 
-                {itemsViewMode === 'text' && branch ? (
+                {!isProps && branch ? (
                   <ConfigTextTab
                     key={`branch::${env}::${branchName}::${namespaceName}`}
                     env={env}
                     appId={appId}
                     clusterName={branchName}
                     namespace={branch}
+                    fallbackInitialText={nonPropsFallbackText}
                     themePreset={themePreset}
                     lockedByOther={lockedByOther}
                     onSaved={refreshAllBranchData}
                   />
                 ) : (
-                  <Table<OpenItemDTO>
-                    className="apollo-config-table"
-                    tableLayout="fixed"
-                    rowKey={(item) => `${item.key}::${item.lineNum ?? ''}`}
-                    columns={branchItemColumns}
-                    dataSource={branchItems}
-                    size="small"
-                    pagination={{ pageSize: 30, hideOnSinglePage: branchItems.length <= 30 }}
-                    locale={{
-                      emptyText: (
-                        <Empty
-                          image={Empty.PRESENTED_IMAGE_SIMPLE}
-                          description={t('grayscale.noGrayItems')}
-                        />
-                      ),
-                    }}
-                  />
+                  <>
+                    <div data-testid="gray-branch-items-table">
+                      <Table<BranchTableItem>
+                        className="apollo-config-table"
+                        tableLayout="fixed"
+                        rowKey={(item) => `${item.key}::${item.lineNum ?? ''}`}
+                        columns={branchItemColumns}
+                        dataSource={branchItems}
+                        size="small"
+                        pagination={{ pageSize: 30, hideOnSinglePage: branchItems.length <= 30 }}
+                        locale={{
+                          emptyText: (
+                            <Empty
+                              image={Empty.PRESENTED_IMAGE_SIMPLE}
+                              description={t('grayscale.noGrayItems')}
+                            />
+                          ),
+                        }}
+                      />
+                    </div>
+
+                    {inheritedMasterItems.length > 0 && (
+                      <Collapse
+                        size="small"
+                        defaultActiveKey={['inherited-master']}
+                        data-testid="gray-master-inherited-panel"
+                        items={[
+                          {
+                            key: 'inherited-master',
+                            label: (
+                              <Space size={8} wrap>
+                                <Typography.Text strong className="text-xs">
+                                  {t('grayscale.masterInheritedTitle')}
+                                </Typography.Text>
+                                <Tag className="apollo-mono m-0 text-xs">
+                                  {inheritedMasterItems.length}
+                                </Tag>
+                                <Typography.Text type="secondary" className="text-xs">
+                                  {t('grayscale.masterInheritedSubtitle')}
+                                </Typography.Text>
+                              </Space>
+                            ),
+                            children: (
+                              <div className="flex flex-col gap-2">
+                                <Input
+                                  allowClear
+                                  size="small"
+                                  prefix={<SearchOutlined className="opacity-50" />}
+                                  placeholder={t('grayscale.masterInheritedFilterPlaceholder')}
+                                  value={masterFilter}
+                                  onChange={(e) => setMasterFilter(e.target.value)}
+                                  style={{ width: 280, maxWidth: '100%' }}
+                                />
+                                <Table<OpenItemDTO>
+                                  className="apollo-config-table"
+                                  tableLayout="fixed"
+                                  rowKey={(item) => `master::${item.key}::${item.lineNum ?? ''}`}
+                                  columns={inheritedMasterColumns}
+                                  dataSource={filteredInheritedMasterItems}
+                                  size="small"
+                                  pagination={{
+                                    pageSize: 20,
+                                    hideOnSinglePage: filteredInheritedMasterItems.length <= 20,
+                                  }}
+                                />
+                              </div>
+                            ),
+                          },
+                        ]}
+                      />
+                    )}
+                  </>
                 )}
               </div>
             ),
@@ -1074,13 +1339,20 @@ export function GrayscaleTab({
       {/* Add / Edit Branch Item Modal */}
       <Modal
         open={itemModalOpen}
-        title={editingItem ? t('configTable.editModalTitle') : t('configTable.addModalTitle')}
+        title={
+          editingItem
+            ? t('configTable.editModalTitle')
+            : overrideMasterKey
+              ? t('grayscale.overrideModalTitle')
+              : t('configTable.addModalTitle')
+        }
         okText={t('common.save')}
         cancelText={t('common.cancel')}
         confirmLoading={saveBranchItemMutation.isPending}
         onCancel={() => {
           setItemModalOpen(false);
           setEditingItem(null);
+          setOverrideMasterKey(null);
         }}
         onOk={() => itemForm.submit()}
         width={600}
@@ -1102,7 +1374,7 @@ export function GrayscaleTab({
             >
               <Input
                 className="apollo-mono"
-                disabled={Boolean(editingItem)}
+                disabled={Boolean(editingItem || overrideMasterKey)}
                 placeholder={t('configTable.keyPlaceholder')}
                 data-testid="branch-item-key-input"
               />
