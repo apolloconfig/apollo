@@ -60,6 +60,16 @@ interface SyncPreviewSnapshot {
   syncItems: OpenNamespaceSyncDTO['syncItems'];
 }
 
+class PartialSyncError extends Error {
+  completedTargets: OpenNamespaceIdentifier[];
+
+  constructor(message: string, completedTargets: OpenNamespaceIdentifier[]) {
+    super(message);
+    this.name = 'PartialSyncError';
+    this.completedTargets = completedTargets;
+  }
+}
+
 export function ConfigSyncPage() {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
@@ -78,6 +88,7 @@ export function ConfigSyncPage() {
   const [diffResults, setDiffResults] = useState<OpenItemDiffDTO[]>([]);
   const [previewSnapshot, setPreviewSnapshot] = useState<SyncPreviewSnapshot | null>(null);
   const [syncCompletedTargets, setSyncCompletedTargets] = useState<OpenNamespaceIdentifier[]>([]);
+  const [partialSyncError, setPartialSyncError] = useState<string | null>(null);
 
   const { data: envClusters = [], isLoading: envLoading } = useQuery({
     queryKey: ['env-cluster-info', appId],
@@ -147,6 +158,7 @@ export function ConfigSyncPage() {
     setDiffResults([]);
     setPreviewSnapshot(null);
     setSyncCompletedTargets([]);
+    setPartialSyncError(null);
   }, [activeSourceItems]);
 
   const invalidatePreview = () => {
@@ -154,6 +166,7 @@ export function ConfigSyncPage() {
     setDiffResults([]);
     setPreviewSnapshot(null);
     setSyncCompletedTargets([]);
+    setPartialSyncError(null);
   };
 
   const availableTargets = useMemo(
@@ -213,6 +226,7 @@ export function ConfigSyncPage() {
       setPreviewSnapshot(snapshot);
       setStep(1);
       setSyncCompletedTargets([]);
+      setPartialSyncError(null);
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -236,17 +250,25 @@ export function ConfigSyncPage() {
             (item) => targetCreateKeys.has(item.key) && !targetOverwriteKeys.has(item.key),
           );
           if (perTargetItems.length === 0) continue;
-          await syncNamespaceItems({
-            env: previewSnapshot.sourceEnv,
-            appId,
-            clusterName: previewSnapshot.sourceCluster,
-            namespaceName: previewSnapshot.sourceNs,
-            payload: {
-              syncToNamespaces: [diff.namespace],
-              syncItems: perTargetItems,
-            },
-          });
-          syncedTargets.push(diff.namespace);
+          try {
+            await syncNamespaceItems({
+              env: previewSnapshot.sourceEnv,
+              appId,
+              clusterName: previewSnapshot.sourceCluster,
+              namespaceName: previewSnapshot.sourceNs,
+              payload: {
+                syncToNamespaces: [diff.namespace],
+                syncItems: perTargetItems,
+              },
+            });
+            syncedTargets.push(diff.namespace);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : t('errors.requestFailed');
+            if (syncedTargets.length > 0) {
+              throw new PartialSyncError(msg, syncedTargets);
+            }
+            throw err;
+          }
         }
       } else {
         const targetsWithChanges = diffResults
@@ -271,9 +293,15 @@ export function ConfigSyncPage() {
     },
     onSuccess: (targets) => {
       message.success(t('syncPage.syncSuccess'));
+      setPartialSyncError(null);
       setSyncCompletedTargets(targets);
     },
     onError: (err: Error) => {
+      if (err instanceof PartialSyncError) {
+        setSyncCompletedTargets(err.completedTargets);
+        setPartialSyncError(err.message);
+        setPreviewSnapshot(null);
+      }
       message.error(err.message || t('errors.requestFailed'));
     },
   });
@@ -344,7 +372,42 @@ export function ConfigSyncPage() {
         />
       </div>
 
-      {syncCompletedTargets.length > 0 && (
+      {partialSyncError && (
+        <Alert
+          type="warning"
+          showIcon
+          data-testid="sync-partial-error-alert"
+          title={t('syncPage.partialSyncTitle', {
+            count: syncCompletedTargets.length,
+            message: partialSyncError,
+          })}
+          description={
+            <div className="flex flex-col gap-2 mt-1">
+              <span>{t('syncPage.partialSyncDesc')}</span>
+              <Space wrap>
+                {syncCompletedTargets.map((target) => (
+                  <Button
+                    key={`${target.env}::${target.clusterName}`}
+                    size="small"
+                    onClick={() =>
+                      navigate(
+                        `/apps/${encodeURIComponent(appId)}?env=${encodeURIComponent(target.env)}&cluster=${encodeURIComponent(target.clusterName)}&namespace=${encodeURIComponent(target.namespaceName)}`,
+                      )
+                    }
+                  >
+                    {t('syncPage.openTarget')}: {target.env} / {target.clusterName}
+                  </Button>
+                ))}
+                <Button size="small" type="primary" onClick={invalidatePreview}>
+                  {t('syncPage.repreviewBtn')}
+                </Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
+
+      {!partialSyncError && syncCompletedTargets.length > 0 && (
         <Alert
           type="success"
           showIcon

@@ -486,6 +486,10 @@ export const en = {
     noChangesForTarget: 'Already up to date — no changes needed.',
     draftReminder:
       'Sync writes unpublished drafts to target clusters. Open each target to review and publish.',
+    partialSyncTitle: 'Partial sync completed ({{count}} target(s) succeeded): {{message}}',
+    partialSyncDesc:
+      'Some targets already received drafts before an error occurred. Please re-preview the diff before retrying remaining targets.',
+    repreviewBtn: 'Re-preview Diff',
   },
   globalSearch: {
     title: 'Global Config Search',
