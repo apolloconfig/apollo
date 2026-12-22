@@ -120,6 +120,18 @@ seed_showcase_data() {
       '{"key":"content","value":"{\n  \"instantRefund\": true,\n  \"applePayRolloutPercent\": 75,\n  \"fraudModel\": \"v4-xgboost\",\n  \"supportedCurrencies\": [\"CNY\", \"USD\", \"EUR\", \"JPY\"]\n}\n","dataChangeCreatedBy":"apollo","dataChangeLastModifiedBy":"apollo"}' || true
     api_post "$cookie_jar" "/apps/payment-core/envs/LOCAL/clusters/default/namespaces/feature-flags.json/releases" \
       '{"releaseTitle":"v1.0.0-flags","releaseComment":"Initial feature flags release"}' || true
+
+    # Public namespace (published) for Home Public Namespaces showcase
+    api_post "$cookie_jar" "/apps/payment-core/appnamespaces?appendNamespacePrefix=true" \
+      '{"appId":"payment-core","name":"shared-middleware","format":"properties","isPublic":true,"comment":"Shared Redis & Kafka defaults for TEST1 services"}' || true
+    api_post "$cookie_jar" "/apps/payment-core/namespaces" \
+      '[{"env":"LOCAL","namespace":{"appId":"payment-core","clusterName":"default","namespaceName":"TEST1.shared-middleware"}}]' || true
+    api_post "$cookie_jar" "/apps/payment-core/envs/LOCAL/clusters/default/namespaces/TEST1.shared-middleware/item" \
+      '{"key":"redis.pool.maxTotal","value":"128","comment":"Shared Redis connection pool size"}' || true
+    api_post "$cookie_jar" "/apps/payment-core/envs/LOCAL/clusters/default/namespaces/TEST1.shared-middleware/item" \
+      '{"key":"kafka.bootstrap.servers","value":"kafka-01.internal:9092,kafka-02.internal:9092","comment":"Shared Kafka cluster endpoints"}' || true
+    api_post "$cookie_jar" "/apps/payment-core/envs/LOCAL/clusters/default/namespaces/TEST1.shared-middleware/releases" \
+      '{"releaseTitle":"v1.0.0-shared","releaseComment":"Initial shared middleware defaults"}' || true
   fi
 
   if [[ "$apps_json" != *'"appId":"order-gateway"'* ]]; then

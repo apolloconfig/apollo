@@ -13,18 +13,22 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { CheckCircleOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons';
-import { useMutation } from '@tanstack/react-query';
-import { Alert, App as AntdApp, Button, Space, Tag, Typography } from 'antd';
+import { CheckCircleOutlined, LinkOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Alert, App as AntdApp, Button, Collapse, Empty, Space, Tag, Typography } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 import { saveNamespaceText, validateNamespaceSyntax } from '@/api/config';
+import { fetchAssociatedPublicNamespace } from '@/api/phase2';
 import type { OpenNamespaceDTO } from '@/api/types';
 import { MonacoCodeEditor } from '@/components/MonacoConfigEditor';
 import type { ThemePreset } from '@/theme/presets';
 import {
   extractNamespaceSourceText,
+  extractPublishedNamespaceSourceText,
   formatToMonacoLanguage,
+  isPropertiesFormat,
   normalizeFormat,
 } from '@/utils/format';
 
@@ -33,6 +37,8 @@ interface ConfigTextTabProps {
   appId: string;
   clusterName: string;
   namespace: OpenNamespaceDTO;
+  /** Optional initial text fallback (e.g. seeding a newly created non-properties grayscale branch from master). */
+  fallbackInitialText?: string;
   themePreset: ThemePreset;
   lockedByOther: boolean;
   onSaved: () => void;
@@ -43,6 +49,7 @@ export function ConfigTextTab({
   appId,
   clusterName,
   namespace,
+  fallbackInitialText,
   themePreset,
   lockedByOther,
   onSaved,
@@ -50,13 +57,35 @@ export function ConfigTextTab({
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
 
-  const serverText = useMemo(() => extractNamespaceSourceText(namespace), [namespace]);
+  const rawServerText = useMemo(() => extractNamespaceSourceText(namespace), [namespace]);
+  const serverText =
+    rawServerText === '' && fallbackInitialText !== undefined ? fallbackInitialText : rawServerText;
   const [draftText, setDraftText] = useState(serverText);
   const [syntaxFeedback, setSyntaxFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const draftRevisionRef = useRef(0);
+
+  const parentAppId = namespace.extendInfo?.parentAppId;
+  const isLinkedNamespace = Boolean(namespace.isPublic && parentAppId && parentAppId !== appId);
+
+  const { data: parentNamespace } = useQuery({
+    queryKey: ['associated-public-ns', env, appId, clusterName, namespace.namespaceName],
+    queryFn: () =>
+      fetchAssociatedPublicNamespace({
+        env,
+        appId,
+        clusterName,
+        namespaceName: namespace.namespaceName,
+      }),
+    enabled: isLinkedNamespace,
+  });
+
+  const parentPublishedText = useMemo(
+    () => extractPublishedNamespaceSourceText(parentNamespace ?? undefined),
+    [parentNamespace],
+  );
 
   useEffect(() => {
     draftRevisionRef.current += 1;
@@ -200,6 +229,53 @@ export function ConfigTextTab({
           readOnly={lockedByOther}
         />
       </div>
+
+      {isLinkedNamespace && parentAppId && (
+        <Collapse
+          size="small"
+          defaultActiveKey={isPropertiesFormat(namespace.format) ? [] : ['parent-public-text']}
+          data-testid="linked-parent-text-panel"
+          items={[
+            {
+              key: 'parent-public-text',
+              label: (
+                <Space size={8} wrap>
+                  <LinkOutlined />
+                  <Typography.Text strong className="text-xs">
+                    {t('configText.parentPublicContentTitle')}
+                  </Typography.Text>
+                  <Link
+                    to={`/apps/${encodeURIComponent(parentAppId)}?env=${encodeURIComponent(env)}&namespace=${encodeURIComponent(namespace.namespaceName)}`}
+                    className="apollo-mono text-xs font-semibold hover:underline"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {parentAppId}
+                  </Link>
+                </Space>
+              ),
+              children: parentPublishedText ? (
+                <div
+                  className="rounded-lg overflow-hidden"
+                  style={{ border: '1px solid var(--apollo-border)' }}
+                >
+                  <MonacoCodeEditor
+                    value={parentPublishedText}
+                    language={formatToMonacoLanguage(normalizedFormat)}
+                    themePreset={themePreset}
+                    height="280px"
+                    readOnly
+                  />
+                </div>
+              ) : (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={t('configText.parentPublicContentEmpty')}
+                />
+              ),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

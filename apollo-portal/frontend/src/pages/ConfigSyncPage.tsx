@@ -146,10 +146,16 @@ export function ConfigSyncPage() {
     enabled: Boolean(appId && sourceEnv && sourceCluster && sourceNs),
   });
 
+  const isSourceConfigHidden = Boolean(sourceDetail?.extendInfo?.isConfigHidden);
+
   const activeSourceItems = useMemo(
     () =>
-      (sourceDetail?.items ?? []).filter((item) => item.key !== '' && !item.extendInfo?.isDeleted),
-    [sourceDetail?.items],
+      isSourceConfigHidden
+        ? []
+        : (sourceDetail?.items ?? []).filter(
+            (item) => item.key !== '' && !item.extendInfo?.isDeleted,
+          ),
+    [isSourceConfigHidden, sourceDetail?.items],
   );
 
   // Default select all active items when source changes
@@ -508,7 +514,10 @@ export function ConfigSyncPage() {
               type="primary"
               icon={<DiffOutlined />}
               disabled={
-                targetPairs.length === 0 || selectedKeys.length === 0 || syncMutation.isPending
+                isSourceConfigHidden ||
+                targetPairs.length === 0 ||
+                selectedKeys.length === 0 ||
+                syncMutation.isPending
               }
               loading={previewMutation.isPending}
               onClick={() => {
@@ -521,21 +530,31 @@ export function ConfigSyncPage() {
             </Button>
           </div>
 
-          <Table<OpenItemDTO>
-            rowKey="key"
-            loading={sourceLoading}
-            columns={itemColumns}
-            dataSource={activeSourceItems}
-            size="small"
-            pagination={{ pageSize: 30, hideOnSinglePage: activeSourceItems.length <= 30 }}
-            rowSelection={{
-              selectedRowKeys: selectedKeys,
-              onChange: (keys) => {
-                previewRequestIdRef.current += 1;
-                setSelectedKeys(keys.map(String));
-              },
-            }}
-          />
+          {isSourceConfigHidden ? (
+            <Alert
+              type="warning"
+              showIcon
+              title={t('workbench.configHiddenTitle')}
+              description={t('workbench.configHiddenDesc')}
+              data-testid="sync-config-hidden-alert"
+            />
+          ) : (
+            <Table<OpenItemDTO>
+              rowKey="key"
+              loading={sourceLoading}
+              columns={itemColumns}
+              dataSource={activeSourceItems}
+              size="small"
+              pagination={{ pageSize: 30, hideOnSinglePage: activeSourceItems.length <= 30 }}
+              rowSelection={{
+                selectedRowKeys: selectedKeys,
+                onChange: (keys) => {
+                  previewRequestIdRef.current += 1;
+                  setSelectedKeys(keys.map(String));
+                },
+              }}
+            />
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-4">

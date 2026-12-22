@@ -20,7 +20,7 @@ import {
   PlusOutlined,
   ShareAltOutlined,
 } from '@ant-design/icons';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   App as AntdApp,
@@ -98,6 +98,7 @@ export function NamespaceTreePanel({
 }: NamespaceTreePanelProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
+  const queryClient = useQueryClient();
 
   const [clusterModalOpen, setClusterModalOpen] = useState(false);
   const [nsModalOpen, setNsModalOpen] = useState(false);
@@ -142,6 +143,7 @@ export function NamespaceTreePanel({
       message.success(t('workbench.namespaceCreated'));
       setNsModalOpen(false);
       nsForm.resetFields();
+      void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
       onNamespaceCreated(created.name);
     },
     onError: (err: Error) => {

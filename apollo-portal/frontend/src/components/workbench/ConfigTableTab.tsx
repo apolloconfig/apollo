@@ -143,15 +143,40 @@ export function ConfigTableTab({
 
   const allVisibleItems = useMemo(() => getVisibleTableItems(namespace.items), [namespace.items]);
 
+  // Linked namespaces inherit ONLY the parent public namespace's PUBLISHED items:
+  // exclude unpublished additions (isNewlyAdded) and use oldValue for unpublished edits/deletions.
+  const { publishedParentItems, parentUnpublishedCount } = useMemo(() => {
+    if (!isLinkedNamespace || !parentNamespace) {
+      return { publishedParentItems: [] as OpenItemDTO[], parentUnpublishedCount: 0 };
+    }
+    const rawParent = getVisibleTableItems(parentNamespace.items);
+    const published: OpenItemDTO[] = [];
+    let unpublished = 0;
+    for (const p of rawParent) {
+      const ext = p.extendInfo;
+      if (ext?.isModified || ext?.isDeleted || ext?.isNewlyAdded) {
+        unpublished += 1;
+      }
+      if (ext?.isNewlyAdded) {
+        continue;
+      }
+      const effectiveValue =
+        ext?.isModified || ext?.isDeleted ? (ext.oldValue ?? '') : (p.value ?? '');
+      published.push({
+        ...p,
+        value: effectiveValue,
+        extendInfo: undefined,
+      });
+    }
+    return { publishedParentItems: published, parentUnpublishedCount: unpublished };
+  }, [isLinkedNamespace, parentNamespace]);
+
   const mergedRows = useMemo<TableRowItem[]>(() => {
     if (!isLinkedNamespace || !parentNamespace) {
       return allVisibleItems;
     }
-    const parentItems = getVisibleTableItems(parentNamespace.items).filter(
-      (i) => !i.extendInfo?.isDeleted,
-    );
     const parentValueMap = new Map<string, string>();
-    for (const p of parentItems) {
+    for (const p of publishedParentItems) {
       parentValueMap.set(p.key, p.value ?? '');
     }
 
@@ -165,7 +190,7 @@ export function ConfigTableTab({
     });
 
     if (showInherited) {
-      for (const p of parentItems) {
+      for (const p of publishedParentItems) {
         if (!childKeySet.has(p.key)) {
           rows.push({
             ...p,
@@ -177,7 +202,7 @@ export function ConfigTableTab({
       }
     }
     return rows;
-  }, [isLinkedNamespace, parentNamespace, allVisibleItems, showInherited]);
+  }, [isLinkedNamespace, parentNamespace, publishedParentItems, allVisibleItems, showInherited]);
 
   const draftCount = useMemo(
     () =>
@@ -676,14 +701,21 @@ export function ConfigTableTab({
           data-testid="linked-namespace-banner"
           title={
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs">
-                {t('workbench.linkedFromBanner')}{' '}
-                <Link
-                  to={`/apps/${encodeURIComponent(parentAppId)}?env=${encodeURIComponent(env)}&namespace=${encodeURIComponent(namespace.namespaceName)}`}
-                  className="apollo-mono font-semibold hover:underline"
-                >
-                  {parentAppId}
-                </Link>
+              <span className="text-xs flex flex-wrap items-center gap-2">
+                <span>
+                  {t('workbench.linkedFromBanner')}{' '}
+                  <Link
+                    to={`/apps/${encodeURIComponent(parentAppId)}?env=${encodeURIComponent(env)}&namespace=${encodeURIComponent(namespace.namespaceName)}`}
+                    className="apollo-mono font-semibold hover:underline"
+                  >
+                    {parentAppId}
+                  </Link>
+                </span>
+                {parentUnpublishedCount > 0 && (
+                  <Tag color="warning" className="m-0 text-[11px]">
+                    {t('workbench.parentHasUnpublished', { count: parentUnpublishedCount })}
+                  </Tag>
+                )}
               </span>
               <Space size={6}>
                 <Switch size="small" checked={showInherited} onChange={setShowInherited} />

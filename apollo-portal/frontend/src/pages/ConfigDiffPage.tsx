@@ -337,6 +337,9 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
   ];
 
   const isLoading = envLoading || leftLoading || rightLoading;
+  const isAnyConfigHidden = Boolean(
+    leftNsDetail?.extendInfo?.isConfigHidden || rightNsDetail?.extendInfo?.isConfigHidden,
+  );
 
   return (
     <div className="max-w-7xl mx-auto px-6 py-5 flex flex-col gap-4">
@@ -364,14 +367,16 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
           </Typography.Text>
         </div>
 
-        <Space>
-          <Tag className="apollo-mono m-0">
-            {t('diffPage.summaryTotal', { count: allDiffRows.length })}
-          </Tag>
-          <Tag color={diffCount > 0 ? 'warning' : 'success'} className="apollo-mono m-0">
-            {t('diffPage.summaryDiff', { count: diffCount })}
-          </Tag>
-        </Space>
+        {!isAnyConfigHidden && (
+          <Space>
+            <Tag className="apollo-mono m-0">
+              {t('diffPage.summaryTotal', { count: allDiffRows.length })}
+            </Tag>
+            <Tag color={diffCount > 0 ? 'warning' : 'success'} className="apollo-mono m-0">
+              {t('diffPage.summaryDiff', { count: diffCount })}
+            </Tag>
+          </Space>
+        )}
       </div>
 
       {/* Target Selectors */}
@@ -512,7 +517,7 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
           </Space>
         </div>
 
-        {leftNsDetail?.extendInfo?.isConfigHidden || rightNsDetail?.extendInfo?.isConfigHidden ? (
+        {isAnyConfigHidden ? (
           <Alert type="warning" showIcon title={t('workbench.configHiddenDesc')} />
         ) : isLoading ? (
           <Skeleton active paragraph={{ rows: 6 }} />

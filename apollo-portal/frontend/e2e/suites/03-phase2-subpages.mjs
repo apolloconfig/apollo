@@ -43,6 +43,7 @@ export async function runPhase2SubpagesSuite(browser, cfg) {
   const appB = `e2e-p2b-${cfg.runId}`;
   const grayKey = `gray.route.${cfg.runId}`;
   const syncKey = `sync.cluster.${cfg.runId}`;
+  const untouchedKey = `master.untouched.${cfg.runId}`;
   const pubShortName = `pub${cfg.runId}`;
   let resolvedPublicNs = '';
 
@@ -65,6 +66,11 @@ export async function runPhase2SubpagesSuite(browser, cfg) {
     for (const item of [
       { key: grayKey, value: 'master-baseline', comment: 'Master baseline for gray test' },
       { key: syncKey, value: 'from-default-cluster', comment: 'Key for Diff & Sync' },
+      {
+        key: untouchedKey,
+        value: 'keep-on-master',
+        comment: 'Untouched master key for gray parity',
+      },
     ]) {
       browser.clickTestId('add-item-btn');
       await browser.waitForTestId('item-key-input');
@@ -152,6 +158,64 @@ export async function runPhase2SubpagesSuite(browser, cfg) {
         'Non-matching IP must receive master value',
       );
 
+      // Verify post-publish Grayscale table parity (lepdou #1):
+      // ONLY the 1 overridden key appears in gray-branch-items-table with 0 false Deleted badges,
+      // gray-publish-btn disables cleanly, and untouched master keys appear in gray-master-inherited-panel
+      browser.clickTestId('gray-subtab-items');
+      await browser.waitForTestId('gray-branch-items-table', 12_000);
+      await pollUntil(async () => !browser.isEnabled(testid('gray-publish-btn')), {
+        timeoutMs: 10_000,
+        label: 'gray-publish-btn disabled after gray publish (no inflated draft count)',
+      });
+      const grayTableAudit = browser.eval(`(() => {
+        const tbl = document.querySelector('[data-testid="gray-branch-items-table"]');
+        if (!tbl) return null;
+        const rows = Array.from(tbl.querySelectorAll('tbody tr.ant-table-row'));
+        const text = tbl.innerText || '';
+        const deletedTags = Array.from(tbl.querySelectorAll('.ant-tag')).filter((t) =>
+          /deleted|已删除/i.test((t.textContent || '').trim()),
+        );
+        return {
+          rowCount: rows.length,
+          hasGrayKey: text.includes(${JSON.stringify(grayKey)}),
+          hasSyncKey: text.includes(${JSON.stringify(syncKey)}),
+          hasUntouchedKey: text.includes(${JSON.stringify(untouchedKey)}),
+          deletedTagCount: deletedTags.length,
+        };
+      })()`);
+      assertEqual(
+        grayTableAudit?.rowCount,
+        1,
+        'Gray branch table must list only the 1 overridden key',
+      );
+      assertEqual(
+        grayTableAudit?.hasGrayKey,
+        true,
+        'Gray branch table must contain overridden key',
+      );
+      assertEqual(
+        grayTableAudit?.hasSyncKey,
+        false,
+        'Untouched master key syncKey must NOT appear in gray overrides',
+      );
+      assertEqual(
+        grayTableAudit?.hasUntouchedKey,
+        false,
+        'Untouched master key must NOT appear in gray overrides',
+      );
+      assertEqual(
+        grayTableAudit?.deletedTagCount,
+        0,
+        'Gray branch table must have 0 false Deleted badges',
+      );
+
+      await browser.waitForTestId('gray-master-inherited-panel', 10_000);
+      await browser.waitForTestId(`gray-override-master-${untouchedKey}`, 10_000);
+      browser.screenshot(
+        '03-grayscale-post-publish.png',
+        'Post-publish Grayscale table showing only overridden key and inherited master panel',
+      );
+
       // Full Merge & Publish to Master (explicitly ensure deleteBranch checkbox is checked)
       browser.clickTestId('gray-merge-btn');
       await browser.waitForTestId('gray-merge-title-input');
@@ -228,6 +292,33 @@ export async function runPhase2SubpagesSuite(browser, cfg) {
       browser.fillTestId('publish-title-input', 'pub-v1');
       await browser.clickModalPrimary();
       await browser.waitModalClosed();
+
+      // Verify Home Page Public Namespaces tab (lepdou #2): load, search, and jump to owning namespace
+      browser.open(`${cfg.portalBaseUrl}#/apps`);
+      await browser.waitForTestId('apps-tab-public-namespaces', 15_000);
+      browser.clickTestId('apps-tab-public-namespaces');
+      await browser.waitForTestId('public-namespaces-table', 15_000);
+      browser.fillTestId('apps-search-input', resolvedPublicNs);
+      await browser.waitForTestId(`public-ns-open-${appA}-${resolvedPublicNs}`, 15_000);
+      browser.screenshot(
+        '03-home-public-namespaces.png',
+        'Home page Public Namespaces tab filtered to newly created namespace',
+      );
+      browser.clickTestId(`public-ns-open-${appA}-${resolvedPublicNs}`);
+      await pollUntil(
+        async () => {
+          const url = browser.getUrl();
+          return (
+            url.includes(`/apps/${appA}`) &&
+            decodeURIComponent(url).includes(`namespace=${resolvedPublicNs}`)
+          );
+        },
+        {
+          timeoutMs: 15_000,
+          label: 'navigate from Home Public Namespaces tab to owning namespace',
+        },
+      );
+      await browser.waitForBodyText('shared.greeting');
 
       // Associate public namespace into appB
       browser.open(`${cfg.portalBaseUrl}#/apps/${appB}`);
