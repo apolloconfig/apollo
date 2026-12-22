@@ -36,7 +36,7 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { fetchEnvClusterInfo } from '@/api/config';
@@ -89,6 +89,7 @@ export function ConfigSyncPage() {
   const [previewSnapshot, setPreviewSnapshot] = useState<SyncPreviewSnapshot | null>(null);
   const [syncCompletedTargets, setSyncCompletedTargets] = useState<OpenNamespaceIdentifier[]>([]);
   const [partialSyncError, setPartialSyncError] = useState<string | null>(null);
+  const previewRequestIdRef = useRef(0);
 
   const { data: envClusters = [], isLoading: envLoading } = useQuery({
     queryKey: ['env-cluster-info', appId],
@@ -153,6 +154,7 @@ export function ConfigSyncPage() {
 
   // Default select all active items when source changes
   useEffect(() => {
+    previewRequestIdRef.current += 1;
     setSelectedKeys(activeSourceItems.map((i) => i.key));
     setStep(0);
     setDiffResults([]);
@@ -162,6 +164,7 @@ export function ConfigSyncPage() {
   }, [activeSourceItems]);
 
   const invalidatePreview = () => {
+    previewRequestIdRef.current += 1;
     setStep(0);
     setDiffResults([]);
     setPreviewSnapshot(null);
@@ -204,7 +207,7 @@ export function ConfigSyncPage() {
   };
 
   const previewMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (vars: { requestId: number }) => {
       const payload = buildPayload();
       const snapshot: SyncPreviewSnapshot = {
         sourceEnv,
@@ -219,16 +222,18 @@ export function ConfigSyncPage() {
         namespaceName: sourceNs,
         payload,
       });
-      return { diffs: diffs ?? [], snapshot };
+      return { diffs: diffs ?? [], snapshot, requestId: vars.requestId };
     },
-    onSuccess: ({ diffs, snapshot }) => {
+    onSuccess: ({ diffs, snapshot, requestId }) => {
+      if (requestId !== previewRequestIdRef.current) return;
       setDiffResults(diffs);
       setPreviewSnapshot(snapshot);
       setStep(1);
       setSyncCompletedTargets([]);
       setPartialSyncError(null);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, vars) => {
+      if (vars.requestId !== previewRequestIdRef.current) return;
       message.error(err.message || t('errors.requestFailed'));
     },
   });
@@ -506,7 +511,10 @@ export function ConfigSyncPage() {
                 targetPairs.length === 0 || selectedKeys.length === 0 || syncMutation.isPending
               }
               loading={previewMutation.isPending}
-              onClick={() => previewMutation.mutate()}
+              onClick={() => {
+                previewRequestIdRef.current += 1;
+                previewMutation.mutate({ requestId: previewRequestIdRef.current });
+              }}
               data-testid="sync-preview-btn"
             >
               {t('syncPage.previewDiffBtn')}
@@ -522,7 +530,10 @@ export function ConfigSyncPage() {
             pagination={{ pageSize: 30, hideOnSinglePage: activeSourceItems.length <= 30 }}
             rowSelection={{
               selectedRowKeys: selectedKeys,
-              onChange: (keys) => setSelectedKeys(keys.map(String)),
+              onChange: (keys) => {
+                previewRequestIdRef.current += 1;
+                setSelectedKeys(keys.map(String));
+              },
             }}
           />
         </div>
