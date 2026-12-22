@@ -1,0 +1,37 @@
+#
+# Copyright 2026 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+FROM eclipse-temurin:17-jre
+
+WORKDIR /app
+
+ARG JAR_FILE=apollo-assembly/target/apollo-assembly-3.2.0-SNAPSHOT.jar
+COPY ${JAR_FILE} /app/apollo-assembly.jar
+COPY scripts/dev/entrypoint-modern-ui.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
+
+ENV SPRING_PROFILES_ACTIVE="github,database-discovery,auth" \
+    SPRING_SQL_CONFIG_INIT_MODE="always" \
+    SPRING_SQL_PORTAL_INIT_MODE="always" \
+    SPRING_CONFIG_DATASOURCE_URL="jdbc:h2:mem:apollo-config-db;mode=mysql;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1;BUILTIN_ALIAS_OVERRIDE=TRUE;DATABASE_TO_UPPER=FALSE" \
+    SPRING_PORTAL_DATASOURCE_URL="jdbc:h2:mem:apollo-portal-db;mode=mysql;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1;BUILTIN_ALIAS_OVERRIDE=TRUE;DATABASE_TO_UPPER=FALSE" \
+    LOGGING_FILE_NAME="/tmp/apollo-assembly.log" \
+    SERVER_FORWARD_HEADERS_STRATEGY="framework" \
+    SEED_SAMPLE_APP="true" \
+    JAVA_OPTS=""
+
+EXPOSE 8070 8080 8090
+
+ENTRYPOINT ["/app/entrypoint.sh"]

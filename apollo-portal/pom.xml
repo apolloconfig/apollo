@@ -243,6 +243,9 @@
             <include>classes/static/*.html</include>
             <include>classes/static/**/*.html</include>
           </includes>
+          <excludes>
+            <exclude>classes/static/v2/**/*.html</exclude>
+          </excludes>
           <replacements>
             <replacement>
               <token>\.css\"</token>
@@ -290,4 +293,41 @@
       </plugin>
     </plugins>
   </build>
+  <profiles>
+    <profile>
+      <id>embed-modern-ui</id>
+      <activation>
+        <file>
+          <exists>frontend/dist/index.html</exists>
+        </file>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-resources-plugin</artifactId>
+            <version>3.2.0</version>
+            <executions>
+              <execution>
+                <id>copy-modern-ui</id>
+                <goals>
+                  <goal>copy-resources</goal>
+                </goals>
+                <phase>process-resources</phase>
+                <configuration>
+                  <outputDirectory>${project.build.directory}/classes/static/v2</outputDirectory>
+                  <resources>
+                    <resource>
+                      <directory>${project.basedir}/frontend/dist</directory>
+                      <filtering>false</filtering>
+                    </resource>
+                  </resources>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

@@ -1,0 +1,220 @@
+/*
+ * Copyright 2025 Apollo Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+@layer theme, base, antd, components, utilities;
+@import "tailwindcss";
+
+:root {
+  --apollo-primary: #1677ff;
+  --apollo-primary-bg: #e6f4ff;
+  --apollo-primary-border: #91caff;
+  --apollo-font-sans:
+    -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", "Segoe UI", Roboto, "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --apollo-font-mono:
+    "JetBrains Mono", "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  --apollo-bg-page: #f5f5f5;
+  --apollo-bg-surface: #ffffff;
+  --apollo-bg-subtle: rgba(0, 0, 0, 0.03);
+  --apollo-border: #f0f0f0;
+  --apollo-border-strong: #d9d9d9;
+  --apollo-text-primary: rgba(0, 0, 0, 0.88);
+  --apollo-text-secondary: rgba(0, 0, 0, 0.65);
+  --apollo-text-muted: rgba(0, 0, 0, 0.45);
+  --apollo-glass-backdrop: none;
+  --apollo-surface-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --apollo-diff-del-bg: #fff2f0;
+  --apollo-diff-del-text: #cf1322;
+  --apollo-diff-add-bg: #f6ffed;
+  --apollo-diff-add-text: #389e0d;
+  --apollo-row-new-bg: rgba(82, 196, 26, 0.06);
+  --apollo-row-mod-bg: rgba(250, 173, 20, 0.07);
+  --apollo-row-del-bg: rgba(255, 77, 79, 0.06);
+}
+
+html[data-theme="dark"] {
+  --apollo-bg-page: #0a0a0a;
+  --apollo-bg-surface: #141414;
+  --apollo-bg-subtle: rgba(255, 255, 255, 0.05);
+  --apollo-border: #303030;
+  --apollo-border-strong: #424242;
+  --apollo-text-primary: rgba(255, 255, 255, 0.88);
+  --apollo-text-secondary: rgba(255, 255, 255, 0.65);
+  --apollo-text-muted: rgba(255, 255, 255, 0.45);
+  --apollo-glass-backdrop: none;
+  --apollo-surface-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --apollo-diff-del-bg: rgba(255, 77, 79, 0.14);
+  --apollo-diff-del-text: #ff7875;
+  --apollo-diff-add-bg: rgba(82, 196, 26, 0.14);
+  --apollo-diff-add-text: #95de64;
+  --apollo-row-new-bg: rgba(82, 196, 26, 0.08);
+  --apollo-row-mod-bg: rgba(250, 173, 20, 0.09);
+  --apollo-row-del-bg: rgba(255, 77, 79, 0.08);
+}
+
+/* Clean, neutral architectural frosted glass — zero blue-purple/indigo blobs */
+html[data-theme="glass"] {
+  --apollo-bg-page:
+    radial-gradient(rgba(0, 0, 0, 0.055) 1px, transparent 1px),
+    linear-gradient(180deg, #f5f5f5 0%, #eaecef 100%);
+  --apollo-bg-surface: rgba(255, 255, 255, 0.72);
+  --apollo-bg-subtle: rgba(0, 0, 0, 0.035);
+  --apollo-border: rgba(0, 0, 0, 0.08);
+  --apollo-border-strong: rgba(0, 0, 0, 0.18);
+  --apollo-text-primary: rgba(0, 0, 0, 0.88);
+  --apollo-text-secondary: rgba(0, 0, 0, 0.65);
+  --apollo-text-muted: rgba(0, 0, 0, 0.45);
+  --apollo-glass-backdrop: blur(18px) saturate(140%);
+  --apollo-surface-shadow: 0 6px 24px rgba(0, 0, 0, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+html,
+body,
+#root,
+.ant-app {
+  min-height: 100vh;
+  margin: 0;
+  padding: 0;
+  font-family: var(--apollo-font-sans);
+  background: var(--apollo-bg-page);
+  background-attachment: fixed;
+  color: var(--apollo-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html[data-theme="glass"],
+html[data-theme="glass"] body,
+html[data-theme="glass"] #root,
+html[data-theme="glass"] .ant-app {
+  background-size:
+    20px 20px,
+    100% 100%;
+}
+
+.apollo-surface {
+  background: var(--apollo-bg-surface);
+  border: 1px solid var(--apollo-border);
+  box-shadow: var(--apollo-surface-shadow);
+  backdrop-filter: var(--apollo-glass-backdrop);
+  -webkit-backdrop-filter: var(--apollo-glass-backdrop);
+}
+
+.apollo-mono {
+  font-family: var(--apollo-font-mono);
+}
+
+.apollo-sidebar-item:hover:not([aria-current="true"]) {
+  background: var(--apollo-bg-subtle);
+}
+
+.apollo-app-card:hover {
+  border-color: var(--apollo-primary-border);
+}
+
+.apollo-app-card:hover .apollo-app-card-id {
+  color: var(--apollo-primary);
+}
+
+.apollo-key-text {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.apollo-value-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.apollo-diff-line {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Crisp Command Palette input with zero harsh outer ring */
+.apollo-palette-input,
+.apollo-palette-input.ant-input-affix-wrapper,
+.apollo-palette-input.ant-input-affix-wrapper-focused,
+.apollo-palette-input:focus,
+.apollo-palette-input:focus-within {
+  box-shadow: none;
+  outline: none;
+  border-color: transparent;
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 140, 140, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 140, 140, 0.55);
+}
+
+/* AntD Table refinements for DevTools density */
+.apollo-config-table .ant-table-cell {
+  vertical-align: top;
+}
+
+.apollo-config-table .ant-table-tbody > tr.apollo-row-new > td {
+  background: var(--apollo-row-new-bg);
+}
+
+.apollo-config-table .ant-table-tbody > tr.apollo-row-modified > td {
+  background: var(--apollo-row-mod-bg);
+}
+
+.apollo-config-table .ant-table-tbody > tr.apollo-row-deleted > td {
+  background: var(--apollo-row-del-bg);
+  opacity: 0.82;
+}
+
+html[data-theme="glass"] .ant-layout,
+html[data-theme="glass"] .ant-layout-content {
+  background: transparent;
+}
+
+html[data-theme="glass"] .ant-layout-sider,
+html[data-theme="glass"] .ant-layout-header {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+html[data-theme="glass"] .ant-modal-container,
+html[data-theme="glass"] .ant-modal-content,
+html[data-theme="glass"] .ant-drawer-content,
+html[data-theme="glass"] .ant-card {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}

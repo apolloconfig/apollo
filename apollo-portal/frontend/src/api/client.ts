@@ -1,0 +1,282 @@
+/*
+ * Copyright 2025 Apollo Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+import type { ApiErrorPayload } from '@/api/types';
+
+let cachedPrefixPath = '';
+let prefixLoaded = false;
+let redirectingToSignIn = false;
+
+export class ApiError extends Error {
+  status: number;
+  payload?: ApiErrorPayload;
+
+  constructor(message: string, status: number, payload?: ApiErrorPayload) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+export function getPrefixPath(): string {
+  return cachedPrefixPath;
+}
+
+export function buildUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${cachedPrefixPath}${normalized}`;
+}
+
+export function isOnSignInPage(): boolean {
+  const path = window.location.pathname;
+  const hash = window.location.hash;
+  return (
+    /\/v2\/(signin|login)\/?$/.test(path) ||
+    path.endsWith('/signin') ||
+    hash.startsWith('#/signin') ||
+    hash.startsWith('#/login')
+  );
+}
+
+export function getSignInUrl(): string {
+  if (import.meta.env.DEV) {
+    return '/#/signin';
+  }
+  return buildUrl('/v2/signin');
+}
+
+export function getLegacySignInUrl(): string {
+  if (import.meta.env.DEV) {
+    return 'http://127.0.0.1:8070/signin';
+  }
+  return buildUrl('/signin');
+}
+
+export function getLogoutUrl(): string {
+  return buildUrl('/v2/logout');
+}
+
+export function getLegacyUiUrl(): string {
+  if (import.meta.env.DEV) {
+    return 'http://127.0.0.1:8070/';
+  }
+  return cachedPrefixPath ? `${cachedPrefixPath}/` : '../';
+}
+
+export function encodeBase64UrlKey(key: string): string {
+  const bytes = new TextEncoder().encode(key);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export async function loadPrefixPath(): Promise<string> {
+  if (prefixLoaded) {
+    return cachedPrefixPath;
+  }
+  const pathname = window.location.pathname;
+  const candidates = /\/v2\/(signin|login)\/?$/.test(pathname)
+    ? ['../prefix-path', '/prefix-path']
+    : /\/v2\/?$/.test(pathname)
+      ? ['../prefix-path', '/prefix-path']
+      : ['prefix-path', '/prefix-path'];
+
+  try {
+    for (const candidate of candidates) {
+      const res = await fetch(candidate, {
+        credentials: 'same-origin',
+        headers: { Accept: 'text/plain, */*' },
+      });
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('text/html')) {
+          const text = (await res.text()).trim();
+          cachedPrefixPath = text.replace(/\/+$/, '');
+          break;
+        }
+      }
+    }
+  } catch {
+    cachedPrefixPath = '';
+  } finally {
+    prefixLoaded = true;
+  }
+  return cachedPrefixPath;
+}
+
+export interface CsrfTokenPayload {
+  parameterName: string;
+  token: string;
+}
+
+export async function loadSignInCsrfToken(): Promise<CsrfTokenPayload> {
+  const metaParam = document
+    .querySelector('meta[name="apollo-csrf-param"]')
+    ?.getAttribute('content')
+    ?.trim();
+  const metaToken = document
+    .querySelector('meta[name="apollo-csrf-token"]')
+    ?.getAttribute('content')
+    ?.trim();
+
+  if (metaParam && metaToken) {
+    return { parameterName: metaParam, token: metaToken };
+  }
+
+  try {
+    const res = await fetch(buildUrl('/v2/csrf'), {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as Partial<CsrfTokenPayload>;
+      if (data.token) {
+        return {
+          parameterName: data.parameterName || '_csrf',
+          token: data.token,
+        };
+      }
+    }
+  } catch {
+    // Fall back to /signin HTML parsing only if /v2/csrf is unavailable
+  }
+
+  try {
+    const fallback = await fetch(buildUrl('/signin'), {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (fallback.ok) {
+      const html = await fallback.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const csrfInput = doc.querySelector<HTMLInputElement>('input[name="_csrf"]');
+      if (csrfInput?.value) {
+        return { parameterName: csrfInput.name || '_csrf', token: csrfInput.value };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  return { parameterName: '_csrf', token: '' };
+}
+
+function redirectToSignIn(): never {
+  if (!redirectingToSignIn && !isOnSignInPage()) {
+    redirectingToSignIn = true;
+    window.location.href = getSignInUrl();
+  }
+  throw new ApiError('Unauthorized', 401);
+}
+
+export interface RequestOptions extends Omit<RequestInit, 'body'> {
+  query?: Record<string, string | number | boolean | undefined | null>;
+  body?: unknown;
+  expectText?: boolean;
+  skipAuthRedirect?: boolean;
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { query, body, expectText, skipAuthRedirect, headers: extraHeaders, ...rest } = options;
+
+  let url = buildUrl(path);
+  if (query) {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== undefined && v !== null) {
+        params.set(k, String(v));
+      }
+    }
+    const qs = params.toString();
+    if (qs) {
+      url += url.includes('?') ? `&${qs}` : `?${qs}`;
+    }
+  }
+
+  const headers = new Headers(extraHeaders);
+  if (!headers.has('Accept')) {
+    headers.set('Accept', expectText ? 'text/plain, */*' : 'application/json, text/plain, */*');
+  }
+  if (body !== undefined && !(body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(url, {
+    credentials: 'same-origin',
+    ...rest,
+    headers,
+    body:
+      body === undefined
+        ? undefined
+        : body instanceof FormData
+          ? body
+          : typeof body === 'string'
+            ? body
+            : JSON.stringify(body),
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  const hitSignInRedirect =
+    response.status === 401 ||
+    (response.redirected && response.url.includes('/signin')) ||
+    (!expectText && contentType.includes('text/html'));
+
+  if (hitSignInRedirect) {
+    if (skipAuthRedirect) {
+      throw new ApiError('Unauthorized', 401);
+    }
+    redirectToSignIn();
+  }
+
+  if (!response.ok) {
+    let payload: ApiErrorPayload | undefined;
+    let message = response.statusText || `HTTP ${response.status}`;
+    const raw = await response.text();
+    if (raw) {
+      try {
+        payload = JSON.parse(raw) as ApiErrorPayload;
+        if (payload?.message) {
+          message = payload.message;
+        }
+      } catch {
+        message = raw.slice(0, 300);
+      }
+    }
+    throw new ApiError(message, response.status, payload);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await response.text();
+  if (!text) {
+    return undefined as T;
+  }
+
+  if (expectText) {
+    return text as T;
+  }
+
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return text as T;
+  }
+}

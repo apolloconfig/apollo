@@ -1,0 +1,5 @@
+*
+!apollo-assembly/target/apollo-assembly-*.jar
+apollo-assembly/target/*-sources.jar
+apollo-assembly/target/*-javadoc.jar
+!scripts/dev/entrypoint-modern-ui.sh
