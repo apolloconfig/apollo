@@ -1,0 +1,1019 @@
+/*
+ * Copyright 2025 Apollo Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+import {
+  BranchesOutlined,
+  CheckCircleOutlined,
+  CloudDownloadOutlined,
+  CloudUploadOutlined,
+  CodeOutlined,
+  DeleteOutlined,
+  DesktopOutlined,
+  DiffOutlined,
+  EllipsisOutlined,
+  EyeInvisibleOutlined,
+  FileSearchOutlined,
+  HistoryOutlined,
+  InboxOutlined,
+  InfoCircleOutlined,
+  KeyOutlined,
+  LockOutlined,
+  ReloadOutlined,
+  SafetyOutlined,
+  SettingOutlined,
+  StarFilled,
+  StarOutlined,
+  SyncOutlined,
+  TableOutlined,
+  UndoOutlined,
+} from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Alert,
+  App as AntdApp,
+  Button,
+  Descriptions,
+  Dropdown,
+  Empty,
+  type MenuProps,
+  Modal,
+  Popconfirm,
+  Popover,
+  Skeleton,
+  Space,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+  theme,
+  Upload,
+} from 'antd';
+import type { UploadFile } from 'antd/es/upload/interface';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { addFavorite, fetchAppDetail, fetchFavorites, removeFavorite } from '@/api/apps';
+import {
+  fetchClusterReleaseStatus,
+  fetchEnvClusterInfo,
+  fetchNamespaceLock,
+  fetchNamespaces,
+  revokeNamespaceChanges,
+} from '@/api/config';
+import { createMissingNamespaces, fetchMissEnvs, fetchMissingNamespaces } from '@/api/governance';
+import {
+  deleteNamespaceInCluster,
+  exportNamespaceItemsFile,
+  importNamespaceItemsFile,
+} from '@/api/phase2';
+import type { OpenUserInfoDTO } from '@/api/types';
+import { PublishDiffModal } from '@/components/PublishDiffModal';
+import { CommitHistoryTab } from '@/components/workbench/CommitHistoryTab';
+import { ConfigTableTab } from '@/components/workbench/ConfigTableTab';
+import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
+import { GrayscaleTab } from '@/components/workbench/GrayscaleTab';
+import { InstancesTab } from '@/components/workbench/InstancesTab';
+import { NamespaceTreePanel } from '@/components/workbench/NamespaceTreePanel';
+import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
+import type { ThemePreset } from '@/theme/presets';
+import { getFormatBadgeColor, isPropertiesFormat } from '@/utils/format';
+
+type WorkbenchTabKey = 'table' | 'text' | 'grayscale' | 'commits' | 'history' | 'instances';
+
+interface WorkbenchPageProps {
+  currentUser?: OpenUserInfoDTO;
+  themePreset: ThemePreset;
+}
+
+export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) {
+  const { t } = useTranslation();
+  const { message, modal } = AntdApp.useApp();
+  const { token } = theme.useToken();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { appId: rawAppId = '' } = useParams();
+  const appId = decodeURIComponent(rawAppId);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [importNsModalOpen, setImportNsModalOpen] = useState(false);
+  const [importNsFileList, setImportNsFileList] = useState<UploadFile[]>([]);
+
+  const paramEnv = searchParams.get('env') ?? '';
+  const paramCluster = searchParams.get('cluster') ?? '';
+  const paramNamespace = searchParams.get('namespace') ?? '';
+  const paramTab = (searchParams.get('tab') as WorkbenchTabKey | null) ?? null;
+  const paramSearch = searchParams.get('search') ?? '';
+
+  const updateUrlParams = useCallback(
+    (patch: { env?: string; cluster?: string; namespace?: string; tab?: WorkbenchTabKey }) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (patch.env !== undefined) {
+            if (patch.env) next.set('env', patch.env);
+            else next.delete('env');
+          }
+          if (patch.cluster !== undefined) {
+            if (patch.cluster) next.set('cluster', patch.cluster);
+            else next.delete('cluster');
+          }
+          if (patch.namespace !== undefined) {
+            if (patch.namespace) next.set('namespace', patch.namespace);
+            else next.delete('namespace');
+          }
+          if (patch.tab !== undefined) {
+            next.set('tab', patch.tab);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const { data: appDetail } = useQuery({
+    queryKey: ['app', appId],
+    queryFn: () => fetchAppDetail(appId),
+    enabled: Boolean(appId),
+  });
+
+  const { data: favorites = [] } = useQuery({
+    queryKey: ['favorites', currentUser?.userId],
+    queryFn: () => fetchFavorites(currentUser!.userId, 0, 200),
+    enabled: Boolean(currentUser?.userId),
+  });
+  const currentFavorite = useMemo(
+    () => favorites.find((f) => f.appId === appId),
+    [favorites, appId],
+  );
+
+  const toggleFavoriteMutation = useMutation({
+    mutationFn: async () => {
+      if (!currentUser?.userId) return;
+      if (currentFavorite) {
+        await removeFavorite(currentFavorite.id);
+        return 'removed';
+      }
+      await addFavorite(currentUser.userId, appId);
+      return 'added';
+    },
+    onSuccess: (action) => {
+      void queryClient.invalidateQueries({ queryKey: ['favorites', currentUser?.userId] });
+      if (action === 'added') message.success(t('apps.favoriteAdded'));
+      if (action === 'removed') message.success(t('apps.favoriteRemoved'));
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const { data: missEnvs = [] } = useQuery({
+    queryKey: ['miss-envs', appId],
+    queryFn: async () => (await fetchMissEnvs(appId)) ?? [],
+    enabled: Boolean(appId),
+    retry: false,
+  });
+
+  const missingEnvNames = useMemo(() => missEnvs.map((e) => e.message).filter(Boolean), [missEnvs]);
+
+  const {
+    data: envClusters = [],
+    isLoading: envLoading,
+    refetch: refetchEnvClusters,
+  } = useQuery({
+    queryKey: ['env-cluster-info', appId],
+    queryFn: () => fetchEnvClusterInfo(appId),
+    enabled: Boolean(appId),
+  });
+
+  const { data: clusterReleaseStatus, refetch: refetchReleaseStatus } = useQuery({
+    queryKey: ['cluster-release-status', appId],
+    queryFn: () => fetchClusterReleaseStatus(appId),
+    enabled: Boolean(appId),
+  });
+
+  const healthyEnvs = useMemo(() => envClusters.filter((ec) => ec.code === 200), [envClusters]);
+
+  const selectedEnv = useMemo(() => {
+    if (paramEnv && healthyEnvs.some((e) => e.env === paramEnv)) {
+      return paramEnv;
+    }
+    return healthyEnvs[0]?.env ?? '';
+  }, [paramEnv, healthyEnvs]);
+
+  const clustersInEnv = useMemo(() => {
+    return healthyEnvs.find((e) => e.env === selectedEnv)?.clusters ?? [];
+  }, [healthyEnvs, selectedEnv]);
+
+  const selectedCluster = useMemo(() => {
+    if (paramCluster && clustersInEnv.some((c) => c.name === paramCluster)) {
+      return paramCluster;
+    }
+    const defaultCluster = clustersInEnv.find((c) => c.name === 'default');
+    return defaultCluster?.name ?? clustersInEnv[0]?.name ?? '';
+  }, [paramCluster, clustersInEnv]);
+
+  const {
+    data: namespaces = [],
+    isLoading: namespacesLoading,
+    refetch: refetchNamespaces,
+  } = useQuery({
+    queryKey: ['namespaces', selectedEnv, appId, selectedCluster],
+    queryFn: () => fetchNamespaces(selectedEnv, appId, selectedCluster),
+    enabled: Boolean(appId && selectedEnv && selectedCluster),
+  });
+
+  const { data: missingNamespaces = [], refetch: refetchMissingNamespaces } = useQuery({
+    queryKey: ['missing-namespaces', appId, selectedEnv, selectedCluster],
+    queryFn: async () => (await fetchMissingNamespaces(appId, selectedEnv, selectedCluster)) ?? [],
+    enabled: Boolean(appId && selectedEnv && selectedCluster),
+    retry: false,
+  });
+
+  const repairMissingNamespacesMutation = useMutation({
+    mutationFn: () => createMissingNamespaces(appId, selectedEnv, selectedCluster),
+    onSuccess: () => {
+      message.success(t('workbench.missingNamespacesRepaired'));
+      void refetchNamespaces();
+      void refetchMissingNamespaces();
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const selectedNamespaceObj = useMemo(() => {
+    if (paramNamespace) {
+      const found = namespaces.find((n) => n.namespaceName === paramNamespace);
+      if (found) return found;
+    }
+    const defaultNs = namespaces.find((n) => n.namespaceName === 'application');
+    return defaultNs ?? namespaces[0];
+  }, [paramNamespace, namespaces]);
+
+  const selectedNamespace = selectedNamespaceObj?.namespaceName ?? '';
+
+  // Sync resolved defaults into URL cleanly so deep links & reloads preserve exact context
+  useEffect(() => {
+    if (!selectedEnv || !selectedCluster) return;
+    const desiredNs = selectedNamespace || paramNamespace;
+    const defaultTab: WorkbenchTabKey =
+      selectedNamespaceObj && !isPropertiesFormat(selectedNamespaceObj.format) ? 'text' : 'table';
+    const desiredTab = paramTab || defaultTab;
+
+    if (
+      paramEnv !== selectedEnv ||
+      paramCluster !== selectedCluster ||
+      (desiredNs && paramNamespace !== desiredNs) ||
+      !paramTab
+    ) {
+      updateUrlParams({
+        env: selectedEnv,
+        cluster: selectedCluster,
+        namespace: desiredNs,
+        tab: desiredTab,
+      });
+    }
+  }, [
+    selectedEnv,
+    selectedCluster,
+    selectedNamespace,
+    selectedNamespaceObj,
+    paramEnv,
+    paramCluster,
+    paramNamespace,
+    paramTab,
+    updateUrlParams,
+  ]);
+
+  const activeTab: WorkbenchTabKey = paramTab || 'table';
+
+  const { data: namespaceLock, refetch: refetchLock } = useQuery({
+    queryKey: ['namespace-lock', selectedEnv, appId, selectedCluster, selectedNamespace],
+    queryFn: async () =>
+      (await fetchNamespaceLock(selectedEnv, appId, selectedCluster, selectedNamespace)) ?? null,
+    enabled: Boolean(
+      selectedEnv &&
+        appId &&
+        selectedCluster &&
+        selectedNamespace &&
+        !selectedNamespaceObj?.extendInfo?.isConfigHidden,
+    ),
+  });
+
+  const refreshWorkspace = useCallback(() => {
+    void refetchNamespaces();
+    void refetchLock();
+    void refetchReleaseStatus();
+    void queryClient.invalidateQueries({
+      queryKey: ['release-histories', selectedEnv, appId, selectedCluster, selectedNamespace],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['namespace-commits', selectedEnv, appId, selectedCluster, selectedNamespace],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['active-releases', selectedEnv, appId, selectedCluster, selectedNamespace],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['instances-count', selectedEnv, appId, selectedCluster, selectedNamespace],
+    });
+  }, [
+    refetchNamespaces,
+    refetchLock,
+    refetchReleaseStatus,
+    queryClient,
+    selectedEnv,
+    appId,
+    selectedCluster,
+    selectedNamespace,
+  ]);
+
+  const revokeMutation = useMutation({
+    mutationFn: () =>
+      revokeNamespaceChanges({
+        env: selectedEnv,
+        appId,
+        clusterName: selectedCluster,
+        namespaceName: selectedNamespace,
+      }),
+    onSuccess: () => {
+      message.success(t('workbench.revokeSuccess'));
+      refreshWorkspace();
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const exportNsMutation = useMutation({
+    mutationFn: () =>
+      exportNamespaceItemsFile({
+        appId,
+        env: selectedEnv,
+        clusterName: selectedCluster,
+        namespaceName: selectedNamespace,
+        format: selectedNamespaceObj?.format || 'properties',
+      }),
+    onSuccess: (filename) => {
+      message.success(t('exportImport.exportSuccess', { filename }));
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const importNsMutation = useMutation({
+    mutationFn: () => {
+      const file = importNsFileList[0]?.originFileObj;
+      if (!file) throw new Error(t('exportImport.selectFileFirst'));
+      return importNamespaceItemsFile({
+        appId,
+        env: selectedEnv,
+        clusterName: selectedCluster,
+        namespaceName: selectedNamespace,
+        file,
+      });
+    },
+    onSuccess: () => {
+      message.success(t('workbench.importNamespaceSuccess'));
+      setImportNsModalOpen(false);
+      setImportNsFileList([]);
+      refreshWorkspace();
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const deleteNsMutation = useMutation({
+    mutationFn: () =>
+      deleteNamespaceInCluster({
+        appId,
+        env: selectedEnv,
+        clusterName: selectedCluster,
+        namespaceName: selectedNamespace,
+        operator: currentUser?.userId || 'portal-user',
+      }),
+    onSuccess: () => {
+      message.success(t('workbench.deleteNamespaceSuccess'));
+      updateUrlParams({ namespace: '' });
+      void refetchNamespaces();
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const unpublishedCount = selectedNamespaceObj?.extendInfo?.itemModifiedCnt ?? 0;
+  const isConfigHidden = Boolean(selectedNamespaceObj?.extendInfo?.isConfigHidden);
+  const lockedByOther = Boolean(
+    namespaceLock?.isLocked &&
+      namespaceLock.lockedBy &&
+      currentUser?.userId &&
+      namespaceLock.lockedBy !== currentUser.userId,
+  );
+
+  const namespaceMoreMenu: MenuProps = {
+    items: [
+      {
+        key: 'permissions',
+        icon: <SafetyOutlined />,
+        label: t('workbench.namespacePermissions'),
+        onClick: () => navigate(`/apps/${encodeURIComponent(appId)}/manage?tab=permissions`),
+      },
+      {
+        key: 'export',
+        icon: <CloudDownloadOutlined />,
+        label: t('workbench.exportNamespace'),
+        disabled: isConfigHidden || exportNsMutation.isPending,
+        onClick: () => exportNsMutation.mutate(),
+      },
+      {
+        key: 'import',
+        icon: <CloudUploadOutlined />,
+        label: t('workbench.importNamespace'),
+        disabled: isConfigHidden || lockedByOther,
+        onClick: () => {
+          setImportNsFileList([]);
+          setImportNsModalOpen(true);
+        },
+      },
+      ...(selectedNamespace && selectedNamespace !== 'application'
+        ? [
+            { type: 'divider' as const },
+            {
+              key: 'delete-ns',
+              icon: <DeleteOutlined />,
+              danger: true,
+              label: t('workbench.deleteNamespace'),
+              onClick: () => {
+                modal.confirm({
+                  title: t('workbench.deleteNamespaceTitle', { namespace: selectedNamespace }),
+                  content: t('workbench.deleteNamespaceDesc', {
+                    env: selectedEnv,
+                    cluster: selectedCluster,
+                  }),
+                  okText: t('common.delete'),
+                  cancelText: t('common.cancel'),
+                  okButtonProps: { danger: true },
+                  onOk: () => deleteNsMutation.mutateAsync(),
+                });
+              },
+            },
+          ]
+        : []),
+    ],
+  };
+
+  return (
+    <div className="p-4 lg:p-5 flex flex-col lg:flex-row gap-4 items-start">
+      {/* Left Environment / Cluster / Namespace Tree Panel */}
+      <NamespaceTreePanel
+        appId={appId}
+        appDetail={appDetail}
+        envClusters={envClusters}
+        clusterReleaseStatus={clusterReleaseStatus}
+        selectedEnv={selectedEnv}
+        selectedCluster={selectedCluster}
+        selectedNamespace={selectedNamespace}
+        namespaces={namespaces}
+        namespacesLoading={envLoading || namespacesLoading}
+        onSelectEnv={(env) => {
+          const envInfo = healthyEnvs.find((e) => e.env === env);
+          const nextCluster =
+            envInfo?.clusters.find((c) => c.name === 'default')?.name ??
+            envInfo?.clusters[0]?.name ??
+            '';
+          updateUrlParams({ env, cluster: nextCluster, namespace: '' });
+        }}
+        onSelectCluster={(cluster) => {
+          updateUrlParams({ cluster, namespace: '' });
+        }}
+        onSelectNamespace={(nsName) => {
+          const nsObj = namespaces.find((n) => n.namespaceName === nsName);
+          const nextTab: WorkbenchTabKey =
+            nsObj && !isPropertiesFormat(nsObj.format) && activeTab === 'table'
+              ? 'text'
+              : activeTab;
+          updateUrlParams({ namespace: nsName, tab: nextTab });
+        }}
+        onClusterCreated={(clusterName) => {
+          void refetchEnvClusters();
+          updateUrlParams({ cluster: clusterName, namespace: '' });
+        }}
+        onNamespaceCreated={(nsName) => {
+          void refetchNamespaces();
+          updateUrlParams({ namespace: nsName });
+        }}
+      />
+
+      {/* Right Focused Config Workspace */}
+      <section className="flex-1 min-w-0 w-full apollo-surface rounded-xl overflow-hidden flex flex-col">
+        {/* App-Level Quick Links & Identity Strip */}
+        <div
+          className="px-5 py-2 flex flex-wrap items-center justify-between gap-2"
+          style={{
+            borderBottom: '1px solid var(--apollo-border)',
+            background: 'var(--apollo-bg-subtle)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            <Tooltip title={currentFavorite ? t('apps.favoriteRemove') : t('apps.favoriteAdd')}>
+              <Button
+                type="text"
+                size="small"
+                loading={toggleFavoriteMutation.isPending}
+                icon={
+                  currentFavorite ? (
+                    <StarFilled style={{ color: token.colorWarning }} />
+                  ) : (
+                    <StarOutlined style={{ color: token.colorTextQuaternary }} />
+                  )
+                }
+                onClick={() => toggleFavoriteMutation.mutate()}
+                data-testid="workbench-favorite-btn"
+              />
+            </Tooltip>
+
+            <span className="apollo-mono font-semibold truncate">{appId}</span>
+            {appDetail?.name && (
+              <Typography.Text type="secondary" className="text-xs truncate">
+                {appDetail.name}
+              </Typography.Text>
+            )}
+
+            {appDetail && (
+              <Popover
+                trigger="click"
+                title={t('workbench.appInfo')}
+                content={
+                  <Descriptions size="small" column={1} style={{ maxWidth: 320 }}>
+                    <Descriptions.Item label={t('apps.appId')}>
+                      <span className="apollo-mono">{appDetail.appId}</span>
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('apps.appName')}>
+                      {appDetail.name}
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('apps.department')}>
+                      {appDetail.orgName} ({appDetail.orgId})
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('apps.owner')}>
+                      {appDetail.ownerDisplayName || appDetail.ownerName}
+                    </Descriptions.Item>
+                    {appDetail.ownerEmail && (
+                      <Descriptions.Item label={t('governance.ownerEmailLabel')}>
+                        {appDetail.ownerEmail}
+                      </Descriptions.Item>
+                    )}
+                  </Descriptions>
+                }
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<InfoCircleOutlined style={{ color: token.colorTextTertiary }} />}
+                  aria-label={t('workbench.appInfo')}
+                  data-testid="workbench-app-info-btn"
+                />
+              </Popover>
+            )}
+          </div>
+
+          <Space size={6} wrap>
+            <Button
+              size="small"
+              icon={<DiffOutlined />}
+              onClick={() =>
+                navigate(
+                  `/apps/${encodeURIComponent(appId)}/diff?env=${encodeURIComponent(selectedEnv)}&cluster=${encodeURIComponent(selectedCluster)}&namespace=${encodeURIComponent(selectedNamespace)}`,
+                )
+              }
+              data-testid="open-diff-page-btn"
+            >
+              {t('nav.configDiff')}
+            </Button>
+
+            <Button
+              size="small"
+              icon={<SyncOutlined />}
+              onClick={() =>
+                navigate(
+                  `/apps/${encodeURIComponent(appId)}/sync?env=${encodeURIComponent(selectedEnv)}&cluster=${encodeURIComponent(selectedCluster)}&namespace=${encodeURIComponent(selectedNamespace)}`,
+                )
+              }
+              data-testid="open-sync-page-btn"
+            >
+              {t('nav.configSync')}
+            </Button>
+
+            <Button
+              size="small"
+              icon={<KeyOutlined />}
+              onClick={() =>
+                navigate(
+                  `/apps/${encodeURIComponent(appId)}/access-keys${selectedEnv ? `?env=${encodeURIComponent(selectedEnv)}` : ''}`,
+                )
+              }
+              data-testid="open-access-keys-page-btn"
+            >
+              {t('nav.accessKeys')}
+            </Button>
+
+            <Button
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={() => navigate(`/apps/${encodeURIComponent(appId)}/manage`)}
+              data-testid="open-manage-page-btn"
+            >
+              {t('nav.appManage')}
+            </Button>
+          </Space>
+        </div>
+
+        {/* Missing Envs / Missing Namespaces Banners */}
+        {(missingEnvNames.length > 0 || missingNamespaces.length > 0) && (
+          <div className="px-5 pt-3 flex flex-col gap-2">
+            {missingEnvNames.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('workbench.missingEnvsBanner', {
+                  count: missingEnvNames.length,
+                  envs: missingEnvNames.join(', '),
+                })}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      navigate(`/apps/${encodeURIComponent(appId)}/manage?tab=settings`)
+                    }
+                  >
+                    {t('workbench.fixMissingEnvs')}
+                  </Button>
+                }
+              />
+            )}
+            {missingNamespaces.length > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('workbench.missingNamespacesBanner', {
+                  count: missingNamespaces.length,
+                  namespaces: missingNamespaces.join(', '),
+                })}
+                action={
+                  <Button
+                    size="small"
+                    type="primary"
+                    loading={repairMissingNamespacesMutation.isPending}
+                    onClick={() => repairMissingNamespacesMutation.mutate()}
+                  >
+                    {t('workbench.repairMissingNamespaces')}
+                  </Button>
+                }
+              />
+            )}
+          </div>
+        )}
+
+        {!selectedNamespaceObj ? (
+          <div className="p-10">
+            {envLoading || namespacesLoading ? (
+              <Skeleton active paragraph={{ rows: 6 }} />
+            ) : (
+              <Empty description={t('workbench.noNamespaces')} />
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Workspace Header Bar */}
+            <div
+              className="px-5 py-3.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3"
+              style={{ borderBottom: '1px solid var(--apollo-border)' }}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-nowrap min-w-0">
+                  <Typography.Title
+                    level={4}
+                    className="apollo-mono truncate"
+                    style={{ margin: 0 }}
+                    title={selectedNamespaceObj.namespaceName}
+                  >
+                    {selectedNamespaceObj.namespaceName}
+                  </Typography.Title>
+
+                  <Tag
+                    color={getFormatBadgeColor(selectedNamespaceObj.format)}
+                    className="m-0 apollo-mono text-xs shrink-0"
+                  >
+                    {selectedNamespaceObj.format || 'properties'}
+                  </Tag>
+
+                  {unpublishedCount > 0 ? (
+                    <Tag color="warning" className="m-0 text-xs font-medium shrink-0">
+                      {t('workbench.unpublishedCount', { count: unpublishedCount })}
+                    </Tag>
+                  ) : (
+                    <Tag
+                      color="success"
+                      icon={<CheckCircleOutlined />}
+                      className="m-0 text-xs shrink-0"
+                    >
+                      {t('workbench.synced')}
+                    </Tag>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 mt-0.5 text-xs opacity-65 min-w-0">
+                  <span className="apollo-mono shrink-0">
+                    {selectedEnv} / {selectedCluster}
+                  </span>
+                  {selectedNamespaceObj.comment && (
+                    <>
+                      <span>·</span>
+                      <span className="truncate" title={selectedNamespaceObj.comment}>
+                        {selectedNamespaceObj.comment}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <Space size={8} className="shrink-0">
+                <Button icon={<ReloadOutlined />} onClick={refreshWorkspace}>
+                  {t('common.refresh')}
+                </Button>
+
+                {unpublishedCount > 0 && !isConfigHidden && (
+                  <Popconfirm
+                    title={t('workbench.revokeConfirmTitle')}
+                    description={t('workbench.revokeConfirmDesc')}
+                    okText={t('common.confirm')}
+                    cancelText={t('common.cancel')}
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => revokeMutation.mutate()}
+                    disabled={lockedByOther}
+                  >
+                    <Button
+                      icon={<UndoOutlined />}
+                      loading={revokeMutation.isPending}
+                      disabled={lockedByOther}
+                      data-testid="revoke-drafts-btn"
+                    >
+                      {t('workbench.revokeChanges')}
+                    </Button>
+                  </Popconfirm>
+                )}
+
+                <Button
+                  type="primary"
+                  icon={<CloudUploadOutlined />}
+                  disabled={unpublishedCount === 0 || isConfigHidden || lockedByOther}
+                  onClick={() => setPublishOpen(true)}
+                  data-testid="publish-cta-btn"
+                >
+                  {unpublishedCount > 0
+                    ? t('workbench.publishChanges', { count: unpublishedCount })
+                    : t('workbench.publishCta')}
+                </Button>
+
+                <Dropdown menu={namespaceMoreMenu} trigger={['click']} placement="bottomRight">
+                  <Button
+                    icon={<EllipsisOutlined />}
+                    aria-label={t('workbench.moreActions')}
+                    data-testid="namespace-more-btn"
+                  />
+                </Dropdown>
+              </Space>
+            </div>
+
+            {/* Lock Banner */}
+            {namespaceLock?.isLocked && namespaceLock.lockedBy && (
+              <div className="px-5 pt-3">
+                <Alert
+                  type={lockedByOther ? 'error' : 'warning'}
+                  showIcon
+                  icon={<LockOutlined />}
+                  title={t('workbench.lockedBy', { user: namespaceLock.lockedBy })}
+                  description={lockedByOther ? t('workbench.lockedReadOnlyHint') : undefined}
+                />
+              </div>
+            )}
+
+            {/* Main Workspace Tabs */}
+            {isConfigHidden ? (
+              <div className="py-16 px-6 text-center">
+                <EyeInvisibleOutlined className="text-3xl opacity-40 mb-3" />
+                <Typography.Title level={5} style={{ marginBottom: 4 }}>
+                  {t('workbench.configHiddenTitle')}
+                </Typography.Title>
+                <Typography.Text type="secondary" className="text-sm">
+                  {t('workbench.configHiddenDesc')}
+                </Typography.Text>
+              </div>
+            ) : (
+              <div className="px-5 pt-2 pb-5">
+                <Tabs
+                  activeKey={activeTab}
+                  onChange={(key) => updateUrlParams({ tab: key as WorkbenchTabKey })}
+                  items={[
+                    {
+                      key: 'table',
+                      label: (
+                        <span className="flex items-center gap-1.5" data-testid="tab-table">
+                          <TableOutlined />
+                          {t('workbench.tabTable')}
+                        </span>
+                      ),
+                      children: (
+                        <ConfigTableTab
+                          env={selectedEnv}
+                          appId={appId}
+                          clusterName={selectedCluster}
+                          namespace={selectedNamespaceObj}
+                          currentUser={currentUser}
+                          lockedByOther={lockedByOther}
+                          initialFilter={paramSearch}
+                          onChanged={refreshWorkspace}
+                          onSwitchToSource={() => updateUrlParams({ tab: 'text' })}
+                        />
+                      ),
+                    },
+                    {
+                      key: 'text',
+                      label: (
+                        <span className="flex items-center gap-1.5" data-testid="tab-text">
+                          <CodeOutlined />
+                          {t('workbench.tabText')}
+                        </span>
+                      ),
+                      children: (
+                        <ConfigTextTab
+                          key={`${selectedEnv}::${selectedCluster}::${selectedNamespaceObj.namespaceName}`}
+                          env={selectedEnv}
+                          appId={appId}
+                          clusterName={selectedCluster}
+                          namespace={selectedNamespaceObj}
+                          themePreset={themePreset}
+                          lockedByOther={lockedByOther}
+                          onSaved={refreshWorkspace}
+                        />
+                      ),
+                    },
+                    {
+                      key: 'grayscale',
+                      label: (
+                        <span className="flex items-center gap-1.5" data-testid="tab-grayscale">
+                          <BranchesOutlined />
+                          {t('workbench.tabGrayscale')}
+                        </span>
+                      ),
+                      children: (
+                        <GrayscaleTab
+                          env={selectedEnv}
+                          appId={appId}
+                          clusterName={selectedCluster}
+                          masterNamespace={selectedNamespaceObj}
+                          currentUser={currentUser}
+                          themePreset={themePreset}
+                          onMasterChanged={refreshWorkspace}
+                        />
+                      ),
+                    },
+                    {
+                      key: 'commits',
+                      label: (
+                        <span className="flex items-center gap-1.5" data-testid="tab-commits">
+                          <FileSearchOutlined />
+                          {t('workbench.tabCommits')}
+                        </span>
+                      ),
+                      children: (
+                        <CommitHistoryTab
+                          env={selectedEnv}
+                          appId={appId}
+                          clusterName={selectedCluster}
+                          namespaceName={selectedNamespaceObj.namespaceName}
+                          format={selectedNamespaceObj.format}
+                        />
+                      ),
+                    },
+                    {
+                      key: 'history',
+                      label: (
+                        <span className="flex items-center gap-1.5" data-testid="tab-history">
+                          <HistoryOutlined />
+                          {t('workbench.tabHistory')}
+                        </span>
+                      ),
+                      children: (
+                        <ReleaseHistoryTab
+                          env={selectedEnv}
+                          appId={appId}
+                          clusterName={selectedCluster}
+                          namespaceName={selectedNamespaceObj.namespaceName}
+                          format={selectedNamespaceObj.format}
+                          themePreset={themePreset}
+                          onRolledBack={refreshWorkspace}
+                        />
+                      ),
+                    },
+                    {
+                      key: 'instances',
+                      label: (
+                        <span className="flex items-center gap-1.5" data-testid="tab-instances">
+                          <DesktopOutlined />
+                          {t('workbench.tabInstances')}
+                        </span>
+                      ),
+                      children: (
+                        <InstancesTab
+                          env={selectedEnv}
+                          appId={appId}
+                          clusterName={selectedCluster}
+                          namespaceName={selectedNamespaceObj.namespaceName}
+                        />
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* Pre-Publish Side-by-Side Monaco Diff Modal */}
+      <PublishDiffModal
+        open={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        env={selectedEnv}
+        appId={appId}
+        clusterName={selectedCluster}
+        namespace={selectedNamespaceObj}
+        lock={namespaceLock ?? undefined}
+        currentUser={currentUser}
+        themePreset={themePreset}
+        onPublished={refreshWorkspace}
+      />
+
+      {/* Import Single Namespace File Modal */}
+      <Modal
+        open={importNsModalOpen}
+        title={t('workbench.importNamespaceTitle', { namespace: selectedNamespace })}
+        okText={t('exportImport.importBtn')}
+        cancelText={t('common.cancel')}
+        confirmLoading={importNsMutation.isPending}
+        okButtonProps={{ disabled: importNsFileList.length === 0 }}
+        onCancel={() => {
+          setImportNsModalOpen(false);
+          setImportNsFileList([]);
+        }}
+        onOk={() => importNsMutation.mutate()}
+        destroyOnHidden
+      >
+        <div className="mt-4">
+          <Upload.Dragger
+            maxCount={1}
+            fileList={importNsFileList}
+            beforeUpload={(file) => {
+              setImportNsFileList([
+                {
+                  uid: file.uid,
+                  name: file.name,
+                  status: 'done',
+                  originFileObj: file,
+                },
+              ]);
+              return false;
+            }}
+            onRemove={() => setImportNsFileList([])}
+          >
+            <p className="ant-upload-drag-icon">
+              <InboxOutlined />
+            </p>
+            <p className="ant-upload-text text-sm">{t('exportImport.uploadTitle')}</p>
+            <p className="ant-upload-hint text-xs">
+              {t('workbench.importNamespaceHint', {
+                format: selectedNamespaceObj?.format || 'properties',
+              })}
+            </p>
+          </Upload.Dragger>
+        </div>
+      </Modal>
+    </div>
+  );
+}

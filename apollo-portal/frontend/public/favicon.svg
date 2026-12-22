@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+  <title>Apollo</title>
+  <rect x="2" y="2" width="96" height="96" rx="22" fill="#ffffff" stroke="#d9d9d9" stroke-width="3" />
+  <g transform="translate(50 50) scale(0.78) translate(-50 -50)">
+    <g transform="rotate(120 50 57.11)" fill="#1677ff">
+      <path transform="translate(25.375 71.325)" d="M 14.04 0 L 14.04 -4.68 L 41.144 -4.68 A 9.36 9.36 0 1 1 41.144 4.68 L 22.927 4.68 A 23.4 23.4 0 1 1 -5.859 -22.655 L -3.515 -13.593 A 14.04 14.04 0 1 0 14.04 0 Z" />
+    </g>
+    <g transform="rotate(-120 50 57.11)" fill="#595959">
+      <path transform="translate(25.375 71.325)" d="M 14.04 0 L 14.04 -4.68 L 41.144 -4.68 A 9.36 9.36 0 1 1 41.144 4.68 L 22.927 4.68 A 23.4 23.4 0 1 1 -5.859 -22.655 L -3.515 -13.593 A 14.04 14.04 0 1 0 14.04 0 Z" />
+    </g>
+    <g fill="#1f1f1f">
+      <path transform="translate(25.375 71.325)" d="M 14.04 0 L 14.04 -4.68 L 41.144 -4.68 A 9.36 9.36 0 1 1 41.144 4.68 L 22.927 4.68 A 23.4 23.4 0 1 1 -5.859 -22.655 L -3.515 -13.593 A 14.04 14.04 0 1 0 14.04 0 Z" />
+    </g>
+  </g>
+</svg>

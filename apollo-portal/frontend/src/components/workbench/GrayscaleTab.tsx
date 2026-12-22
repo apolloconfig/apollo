@@ -1,0 +1,1248 @@
+/*
+ * Copyright 2025 Apollo Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+import {
+  BranchesOutlined,
+  CloudUploadOutlined,
+  CodeOutlined,
+  DeleteOutlined,
+  DesktopOutlined,
+  EditOutlined,
+  HistoryOutlined,
+  MergeCellsOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SafetyOutlined,
+  TableOutlined,
+} from '@ant-design/icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Alert,
+  App as AntdApp,
+  Button,
+  Checkbox,
+  Empty,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Segmented,
+  Select,
+  Skeleton,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+  theme,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import dayjs from 'dayjs';
+import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  createBranch,
+  deleteBranch,
+  fetchBranch,
+  fetchGrayRules,
+  mergeBranchToMaster,
+  publishGrayRelease,
+  updateGrayRules,
+} from '@/api/branches';
+import { createItem, deleteItem, fetchNamespaceLock, updateItem } from '@/api/config';
+import { fetchInstancesByRelease } from '@/api/instances';
+import { fetchActiveReleases } from '@/api/releases';
+import type {
+  ItemType,
+  OpenGrayReleaseRuleItemDTO,
+  OpenInstanceDTO,
+  OpenItemDTO,
+  OpenNamespaceDTO,
+  OpenUserInfoDTO,
+} from '@/api/types';
+import { MonacoDiffViewer } from '@/components/MonacoConfigEditor';
+import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
+import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
+import type { ThemePreset } from '@/theme/presets';
+import {
+  buildPrePublishDiffTexts,
+  formatToMonacoLanguage,
+  getVisibleTableItems,
+  isPropertiesFormat,
+  serializeConfigurationsToText,
+} from '@/utils/format';
+
+interface GrayscaleTabProps {
+  env: string;
+  appId: string;
+  clusterName: string;
+  masterNamespace: OpenNamespaceDTO;
+  currentUser?: OpenUserInfoDTO;
+  themePreset: ThemePreset;
+  onMasterChanged: () => void;
+}
+
+interface BranchItemFormValues {
+  key: string;
+  value: string;
+  type: ItemType;
+  comment: string;
+}
+
+interface RuleFormValues {
+  clientAppId: string;
+  applyAll: boolean;
+  ipsText: string;
+  labelsText: string;
+}
+
+interface ReleaseFormValues {
+  releaseTitle: string;
+  releaseComment: string;
+  isEmergencyPublish: boolean;
+  deleteBranch: boolean;
+}
+
+function splitTokens(raw?: string): string[] {
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+export function GrayscaleTab({
+  env,
+  appId,
+  clusterName,
+  masterNamespace,
+  currentUser,
+  themePreset,
+  onMasterChanged,
+}: GrayscaleTabProps) {
+  const { t } = useTranslation();
+  const { message } = AntdApp.useApp();
+  const { token } = theme.useToken();
+  const queryClient = useQueryClient();
+
+  const namespaceName = masterNamespace.namespaceName;
+  const isProps = isPropertiesFormat(masterNamespace.format);
+  const isOwnedPublic = Boolean(
+    masterNamespace.isPublic &&
+      (!masterNamespace.extendInfo?.parentAppId ||
+        masterNamespace.extendInfo.parentAppId === appId),
+  );
+
+  const [subTab, setSubTab] = useState<'items' | 'rules' | 'history' | 'instances'>('items');
+  const [itemsViewMode, setItemsViewMode] = useState<'table' | 'text'>(isProps ? 'table' : 'text');
+  const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<OpenItemDTO | null>(null);
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [showNoRulesHint, setShowNoRulesHint] = useState(false);
+
+  const [itemForm] = Form.useForm<BranchItemFormValues>();
+  const [ruleForm] = Form.useForm<RuleFormValues>();
+  const [publishForm] = Form.useForm<ReleaseFormValues>();
+  const [mergeForm] = Form.useForm<ReleaseFormValues>();
+
+  const watchedApplyAll = Form.useWatch('applyAll', ruleForm) ?? false;
+
+  useEffect(() => {
+    setItemsViewMode(isProps ? 'table' : 'text');
+  }, [isProps]);
+
+  const {
+    data: branch,
+    isLoading: branchLoading,
+    refetch: refetchBranch,
+  } = useQuery({
+    queryKey: ['branch', env, appId, clusterName, namespaceName],
+    queryFn: () => fetchBranch({ env, appId, clusterName, namespaceName }),
+  });
+
+  const branchName = branch?.clusterName ?? '';
+  const hasBranch = Boolean(branchName);
+
+  const { data: branchRules, refetch: refetchRules } = useQuery({
+    queryKey: ['branch-rules', env, appId, clusterName, namespaceName, branchName],
+    queryFn: () => fetchGrayRules({ env, appId, clusterName, namespaceName, branchName }),
+    enabled: hasBranch,
+  });
+
+  const { data: branchLock, refetch: refetchBranchLock } = useQuery({
+    queryKey: ['namespace-lock', env, appId, branchName, namespaceName],
+    queryFn: () => fetchNamespaceLock(env, appId, branchName, namespaceName),
+    enabled: hasBranch,
+  });
+
+  const { data: masterActiveReleases = [] } = useQuery({
+    queryKey: ['active-releases', env, appId, clusterName, namespaceName],
+    queryFn: () =>
+      fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
+  });
+
+  const { data: branchActiveReleases = [], refetch: refetchBranchActive } = useQuery({
+    queryKey: ['active-releases', env, appId, branchName, namespaceName],
+    queryFn: () =>
+      fetchActiveReleases({ env, appId, clusterName: branchName, namespaceName, page: 0, size: 1 }),
+    enabled: hasBranch,
+  });
+
+  const latestBranchReleaseId = branchActiveReleases[0]?.id;
+  const { data: branchInstancesPage, isLoading: branchInstancesLoading } = useQuery({
+    queryKey: ['instances-by-release', env, latestBranchReleaseId, 0, 200],
+    queryFn: () =>
+      fetchInstancesByRelease({ env, releaseId: latestBranchReleaseId!, page: 0, size: 200 }),
+    enabled: hasBranch && subTab === 'instances' && Boolean(latestBranchReleaseId),
+  });
+
+  const refreshAllBranchData = () => {
+    void refetchBranch();
+    void refetchRules();
+    void refetchBranchLock();
+    void refetchBranchActive();
+    void queryClient.invalidateQueries({
+      queryKey: ['release-histories', env, appId, branchName, namespaceName],
+    });
+  };
+
+  const masterReleaseConfig = masterActiveReleases[0]?.configurations ?? {};
+  const branchItems = useMemo(() => getVisibleTableItems(branch?.items), [branch?.items]);
+  const branchDraftCount = branch?.extendInfo?.itemModifiedCnt ?? 0;
+  const masterDraftCount = masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
+  const ruleItems = branchRules?.ruleItems ?? [];
+
+  const lockedByOther = Boolean(
+    branchLock?.isLocked &&
+      branchLock.lockedBy &&
+      currentUser?.userId &&
+      branchLock.lockedBy !== currentUser.userId,
+  );
+
+  // Mutations
+  const createBranchMutation = useMutation({
+    mutationFn: () => createBranch({ env, appId, clusterName, namespaceName }),
+    onSuccess: () => {
+      message.success(t('grayscale.branchCreated'));
+      void refetchBranch();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const deleteBranchMutation = useMutation({
+    mutationFn: () => deleteBranch({ env, appId, clusterName, namespaceName, branchName }),
+    onSuccess: () => {
+      message.success(t('grayscale.branchDeleted'));
+      setShowNoRulesHint(false);
+      void refetchBranch();
+      onMasterChanged();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const saveBranchItemMutation = useMutation({
+    mutationFn: async (values: BranchItemFormValues) => {
+      const payload = {
+        env,
+        appId,
+        clusterName: branchName,
+        namespaceName,
+        key: values.key.trim(),
+        value: values.value ?? '',
+        type: values.type ?? 0,
+        comment: values.comment ?? '',
+      };
+      if (editingItem) {
+        await updateItem(payload);
+        return 'updated';
+      }
+      await createItem(payload);
+      return 'created';
+    },
+    onSuccess: (mode) => {
+      message.success(
+        mode === 'created' ? t('configTable.itemCreated') : t('configTable.itemUpdated'),
+      );
+      setItemModalOpen(false);
+      setEditingItem(null);
+      itemForm.resetFields();
+      refreshAllBranchData();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const deleteBranchItemMutation = useMutation({
+    mutationFn: (key: string) =>
+      deleteItem({
+        env,
+        appId,
+        clusterName: branchName,
+        namespaceName,
+        key,
+        operator: currentUser?.userId || 'portal-user',
+      }),
+    onSuccess: () => {
+      message.success(t('configTable.itemDeleted'));
+      refreshAllBranchData();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const saveRulesMutation = useMutation({
+    mutationFn: (nextRuleItems: OpenGrayReleaseRuleItemDTO[]) =>
+      updateGrayRules({
+        env,
+        appId,
+        clusterName,
+        namespaceName,
+        branchName,
+        rules: {
+          appId,
+          clusterName,
+          namespaceName,
+          branchName,
+          ruleItems: nextRuleItems,
+        },
+      }),
+    onSuccess: () => {
+      message.success(t('grayscale.ruleSaved'));
+      setRuleModalOpen(false);
+      setEditingRuleIdx(null);
+      setShowNoRulesHint(false);
+      void refetchRules();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const publishGrayMutation = useMutation({
+    mutationFn: (values: ReleaseFormValues) =>
+      publishGrayRelease({
+        env,
+        appId,
+        clusterName,
+        namespaceName,
+        branchName,
+        releaseTitle: values.releaseTitle.trim(),
+        releaseComment: values.releaseComment?.trim() ?? '',
+        isEmergencyPublish: values.isEmergencyPublish,
+      }),
+    onSuccess: () => {
+      message.success(t('grayscale.grayPublishSuccess'));
+      setPublishModalOpen(false);
+      if (ruleItems.length === 0) {
+        setShowNoRulesHint(true);
+      }
+      refreshAllBranchData();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const mergeMutation = useMutation({
+    mutationFn: (values: ReleaseFormValues) =>
+      mergeBranchToMaster({
+        env,
+        appId,
+        clusterName,
+        namespaceName,
+        branchName,
+        deleteBranch: values.deleteBranch,
+        releaseTitle: values.releaseTitle.trim(),
+        releaseComment: values.releaseComment?.trim() ?? '',
+        isEmergencyPublish: values.isEmergencyPublish,
+      }),
+    onSuccess: () => {
+      message.success(t('grayscale.mergeSuccess'));
+      setMergeModalOpen(false);
+      setShowNoRulesHint(false);
+      refreshAllBranchData();
+      onMasterChanged();
+    },
+    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+  });
+
+  const branchDiff = useMemo(() => buildPrePublishDiffTexts(branch ?? undefined), [branch]);
+  const mergeDiffTexts = useMemo(() => {
+    const mergedConfig: Record<string, string> = { ...masterReleaseConfig };
+    for (const item of branch?.items ?? []) {
+      if (!item.key || item.extendInfo?.isDeleted) continue;
+      mergedConfig[item.key] = item.value ?? '';
+    }
+    return {
+      original: serializeConfigurationsToText(masterReleaseConfig, masterNamespace.format),
+      modified: serializeConfigurationsToText(mergedConfig, masterNamespace.format),
+    };
+  }, [masterReleaseConfig, branch?.items, masterNamespace.format]);
+
+  const openAddRuleModal = () => {
+    setEditingRuleIdx(null);
+    ruleForm.resetFields();
+    ruleForm.setFieldsValue({
+      clientAppId: appId,
+      applyAll: false,
+      ipsText: '',
+      labelsText: '',
+    });
+    setRuleModalOpen(true);
+  };
+
+  const openEditRuleModal = (idx: number, rule: OpenGrayReleaseRuleItemDTO) => {
+    setEditingRuleIdx(idx);
+    const isAll = rule.clientIpList.includes('*') && rule.clientLabelList.includes('*');
+    ruleForm.setFieldsValue({
+      clientAppId: rule.clientAppId,
+      applyAll: isAll,
+      ipsText: rule.clientIpList.filter((ip) => ip !== '*').join(', '),
+      labelsText: rule.clientLabelList.filter((l) => l !== '*').join(', '),
+    });
+    setRuleModalOpen(true);
+  };
+
+  const handleRuleFormFinish = (values: RuleFormValues) => {
+    const targetAppId = isOwnedPublic ? values.clientAppId.trim() : appId;
+    const ips = values.applyAll ? ['*'] : splitTokens(values.ipsText);
+    const labels = values.applyAll ? ['*'] : splitTokens(values.labelsText);
+
+    if (!values.applyAll && ips.length === 0 && labels.length === 0) {
+      message.error(t('grayscale.ruleRequiredTarget'));
+      return;
+    }
+
+    const duplicate = ruleItems.some(
+      (r, idx) => idx !== editingRuleIdx && r.clientAppId === targetAppId,
+    );
+    if (duplicate) {
+      message.error(t('grayscale.ruleDuplicateApp', { appId: targetAppId }));
+      return;
+    }
+
+    const nextItem: OpenGrayReleaseRuleItemDTO = {
+      clientAppId: targetAppId,
+      clientIpList: ips,
+      clientLabelList: labels,
+    };
+    const nextList =
+      editingRuleIdx !== null
+        ? ruleItems.map((r, idx) => (idx === editingRuleIdx ? nextItem : r))
+        : [...ruleItems, nextItem];
+
+    saveRulesMutation.mutate(nextList);
+  };
+
+  if (branchLoading) {
+    return (
+      <div className="py-6">
+        <Skeleton active paragraph={{ rows: 5 }} />
+      </div>
+    );
+  }
+
+  if (!hasBranch) {
+    return (
+      <div className="py-12 px-4">
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={
+            <div className="max-w-md mx-auto">
+              <Typography.Title level={5} style={{ marginBottom: 4 }}>
+                {t('grayscale.emptyTitle')}
+              </Typography.Title>
+              <Typography.Text type="secondary" className="text-xs">
+                {t('grayscale.emptyDesc')}
+              </Typography.Text>
+            </div>
+          }
+        >
+          <Button
+            type="primary"
+            icon={<BranchesOutlined />}
+            loading={createBranchMutation.isPending}
+            onClick={() => createBranchMutation.mutate()}
+            data-testid="create-branch-btn"
+          >
+            {t('grayscale.createBranch')}
+          </Button>
+        </Empty>
+      </div>
+    );
+  }
+
+  const branchItemColumns: ColumnsType<OpenItemDTO> = [
+    {
+      title: t('common.status'),
+      key: 'status',
+      width: 90,
+      render: (_, item) => {
+        const ext = item.extendInfo;
+        if (ext?.isNewlyAdded) return <Tag color="success">{t('configTable.statusNew')}</Tag>;
+        if (ext?.isDeleted) return <Tag color="error">{t('configTable.statusDeleted')}</Tag>;
+        if (ext?.isModified) return <Tag color="warning">{t('configTable.statusModified')}</Tag>;
+        return <Tag>{t('configTable.statusPublished')}</Tag>;
+      },
+    },
+    {
+      title: t('configTable.key'),
+      dataIndex: 'key',
+      key: 'key',
+      width: '24%',
+      render: (key: string, item) => (
+        <span
+          className={`apollo-mono apollo-key-text text-xs font-semibold ${
+            item.extendInfo?.isDeleted ? 'line-through opacity-60' : ''
+          }`}
+        >
+          {key}
+        </span>
+      ),
+    },
+    {
+      title: t('grayscale.grayValue'),
+      dataIndex: 'value',
+      key: 'value',
+      width: '28%',
+      render: (val: string, item) => (
+        <pre
+          className={`apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap ${
+            item.extendInfo?.isDeleted ? 'line-through opacity-60' : ''
+          }`}
+        >
+          {val || t('configTable.emptyValue')}
+        </pre>
+      ),
+    },
+    {
+      title: t('grayscale.masterValue'),
+      key: 'masterValue',
+      width: '24%',
+      render: (_, item) => {
+        const masterVal = masterReleaseConfig[item.key];
+        return masterVal !== undefined ? (
+          <pre
+            className="apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap"
+            style={{ color: token.colorTextSecondary }}
+          >
+            {masterVal || t('configTable.emptyValue')}
+          </pre>
+        ) : (
+          <span className="text-xs opacity-45">—</span>
+        );
+      },
+    },
+    {
+      title: t('configTable.comment'),
+      dataIndex: 'comment',
+      key: 'comment',
+      render: (comment?: string) => (
+        <span className="text-xs opacity-75 break-words">{comment || '—'}</span>
+      ),
+    },
+    {
+      title: t('common.actions'),
+      key: 'actions',
+      width: 90,
+      render: (_, item) => {
+        if (item.extendInfo?.isDeleted) return <span className="text-xs opacity-40">—</span>;
+        return (
+          <Space size={4}>
+            <Tooltip title={t('common.edit')}>
+              <Button
+                type="text"
+                size="small"
+                icon={<EditOutlined />}
+                disabled={lockedByOther}
+                onClick={() => {
+                  setEditingItem(item);
+                  itemForm.setFieldsValue({
+                    key: item.key,
+                    value: item.value ?? '',
+                    type: item.type ?? 0,
+                    comment: item.comment ?? '',
+                  });
+                  setItemModalOpen(true);
+                }}
+                data-testid={`branch-edit-item-${item.key}`}
+              />
+            </Tooltip>
+            <Popconfirm
+              title={t('configTable.deleteConfirmTitle')}
+              description={t('configTable.deleteConfirmDesc', { key: item.key })}
+              okButtonProps={{ danger: true }}
+              onConfirm={() => deleteBranchItemMutation.mutate(item.key)}
+              disabled={lockedByOther}
+            >
+              <Button
+                type="text"
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                disabled={lockedByOther}
+                data-testid={`branch-delete-item-${item.key}`}
+              />
+            </Popconfirm>
+          </Space>
+        );
+      },
+    },
+  ];
+
+  const ruleColumns: ColumnsType<OpenGrayReleaseRuleItemDTO> = [
+    {
+      title: t('grayscale.ruleAppId'),
+      dataIndex: 'clientAppId',
+      key: 'clientAppId',
+      width: 200,
+      render: (id: string) => <span className="apollo-mono font-semibold text-xs">{id}</span>,
+    },
+    {
+      title: t('grayscale.ruleIps'),
+      dataIndex: 'clientIpList',
+      key: 'clientIpList',
+      render: (ips: string[]) =>
+        ips.includes('*') ? (
+          <Tag color="blue">{t('grayscale.ruleAllInstancesTag')}</Tag>
+        ) : ips.length > 0 ? (
+          <Space wrap size={4}>
+            {ips.map((ip) => (
+              <Tag key={ip} className="apollo-mono m-0 text-xs">
+                {ip}
+              </Tag>
+            ))}
+          </Space>
+        ) : (
+          <span className="text-xs opacity-45">—</span>
+        ),
+    },
+    {
+      title: t('grayscale.ruleLabels'),
+      dataIndex: 'clientLabelList',
+      key: 'clientLabelList',
+      render: (labels: string[]) =>
+        labels.includes('*') ? (
+          <Tag color="blue">{t('grayscale.ruleAllInstancesTag')}</Tag>
+        ) : labels.length > 0 ? (
+          <Space wrap size={4}>
+            {labels.map((label) => (
+              <Tag key={label} color="cyan" className="apollo-mono m-0 text-xs">
+                {label}
+              </Tag>
+            ))}
+          </Space>
+        ) : (
+          <span className="text-xs opacity-45">—</span>
+        ),
+    },
+    {
+      title: t('common.actions'),
+      key: 'actions',
+      width: 110,
+      render: (_, rule, idx) => (
+        <Space size={4}>
+          <Button
+            type="text"
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => openEditRuleModal(idx, rule)}
+            data-testid={`edit-rule-${rule.clientAppId}`}
+          />
+          <Popconfirm
+            title={t('grayscale.deleteRule')}
+            okButtonProps={{ danger: true }}
+            onConfirm={() => {
+              const next = ruleItems.filter((_, i) => i !== idx);
+              saveRulesMutation.mutate(next);
+            }}
+          >
+            <Button
+              type="text"
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              data-testid={`delete-rule-${rule.clientAppId}`}
+            />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  const instanceColumns: ColumnsType<OpenInstanceDTO> = [
+    {
+      title: t('instances.ip'),
+      dataIndex: 'ip',
+      key: 'ip',
+      render: (ip: string) => <span className="apollo-mono font-semibold text-xs">{ip}</span>,
+    },
+    {
+      title: t('instances.appId'),
+      dataIndex: 'appId',
+      key: 'appId',
+      render: (id: string) => <span className="apollo-mono text-xs">{id}</span>,
+    },
+    {
+      title: t('instances.cluster'),
+      dataIndex: 'clusterName',
+      key: 'clusterName',
+      render: (c: string) => <Tag className="apollo-mono m-0 text-xs">{c}</Tag>,
+    },
+    {
+      title: t('instances.heartbeat'),
+      dataIndex: 'dataChangeCreatedTime',
+      key: 'time',
+      render: (ts?: string) => (
+        <span className="apollo-mono text-xs opacity-75">
+          {ts ? dayjs(ts).format('YYYY-MM-DD HH:mm:ss') : '—'}
+        </span>
+      ),
+    },
+  ];
+
+  const canAddRule = isOwnedPublic || ruleItems.length === 0;
+
+  return (
+    <div className="flex flex-col gap-3">
+      {/* Branch Action Bar */}
+      <div
+        className="rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        style={{
+          background: token.colorFillQuaternary,
+          border: `1px solid ${token.colorBorderSecondary}`,
+        }}
+      >
+        <Space wrap size={8}>
+          <BranchesOutlined style={{ color: token.colorPrimary }} />
+          <Typography.Text strong className="text-xs">
+            {t('grayscale.branchIdLabel')}:
+          </Typography.Text>
+          <Tag className="apollo-mono m-0 text-xs" data-testid="branch-name-tag">
+            {branchName}
+          </Tag>
+          {branchDraftCount > 0 && (
+            <Tag color="warning" className="m-0 text-xs">
+              {t('workbench.unpublishedCount', { count: branchDraftCount })}
+            </Tag>
+          )}
+          <Tag color={ruleItems.length > 0 ? 'blue' : 'default'} className="m-0 text-xs">
+            {t('grayscale.subTabRules')}: {ruleItems.length}
+          </Tag>
+        </Space>
+
+        <Space wrap size={8}>
+          <Button size="small" icon={<ReloadOutlined />} onClick={refreshAllBranchData}>
+            {t('common.refresh')}
+          </Button>
+
+          <Button
+            size="small"
+            type="primary"
+            icon={<CloudUploadOutlined />}
+            disabled={branchDraftCount === 0 || lockedByOther}
+            onClick={() => {
+              publishForm.setFieldsValue({
+                releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray`,
+                releaseComment: '',
+                isEmergencyPublish: false,
+                deleteBranch: false,
+              });
+              setPublishModalOpen(true);
+            }}
+            data-testid="gray-publish-btn"
+          >
+            {t('grayscale.grayPublish')}
+          </Button>
+
+          <Button
+            size="small"
+            icon={<MergeCellsOutlined />}
+            disabled={masterDraftCount > 0}
+            onClick={() => {
+              mergeForm.setFieldsValue({
+                releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray-merge`,
+                releaseComment: '',
+                isEmergencyPublish: false,
+                deleteBranch: true,
+              });
+              setMergeModalOpen(true);
+            }}
+            data-testid="gray-merge-btn"
+          >
+            {t('grayscale.fullMerge')}
+          </Button>
+
+          <Popconfirm
+            title={t('grayscale.deleteBranchTitle')}
+            description={t('grayscale.deleteBranchDesc', { branch: branchName })}
+            okButtonProps={{ danger: true }}
+            onConfirm={() => deleteBranchMutation.mutate()}
+          >
+            <Button
+              size="small"
+              danger
+              icon={<DeleteOutlined />}
+              loading={deleteBranchMutation.isPending}
+              data-testid="delete-branch-btn"
+            >
+              {t('grayscale.deleteBranch')}
+            </Button>
+          </Popconfirm>
+        </Space>
+      </div>
+
+      {masterDraftCount > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          title={t('grayscale.mergeMasterDraftGuard', { count: masterDraftCount })}
+        />
+      )}
+
+      {showNoRulesHint && ruleItems.length === 0 && (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          onClose={() => setShowNoRulesHint(false)}
+          title={t('grayscale.grayPublishNoRulesHint')}
+          action={
+            <Button size="small" type="primary" onClick={() => setSubTab('rules')}>
+              {t('grayscale.subTabRules')}
+            </Button>
+          }
+        />
+      )}
+
+      {/* Grayscale Sub-Tabs */}
+      <Tabs
+        size="small"
+        activeKey={subTab}
+        onChange={(k) => setSubTab(k as typeof subTab)}
+        items={[
+          {
+            key: 'items',
+            label: (
+              <span className="flex items-center gap-1.5" data-testid="gray-subtab-items">
+                <TableOutlined />
+                {t('grayscale.subTabItems')} ({branchItems.length})
+              </span>
+            ),
+            children: (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {isProps ? (
+                    <Segmented
+                      size="small"
+                      value={itemsViewMode}
+                      onChange={(v) => setItemsViewMode(v as 'table' | 'text')}
+                      options={[
+                        { label: t('workbench.tabTable'), value: 'table' },
+                        { label: t('workbench.tabText'), value: 'text' },
+                      ]}
+                    />
+                  ) : (
+                    <Tag className="apollo-mono m-0">{masterNamespace.format}</Tag>
+                  )}
+
+                  {isProps && itemsViewMode === 'table' && (
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      disabled={lockedByOther}
+                      onClick={() => {
+                        setEditingItem(null);
+                        itemForm.resetFields();
+                        itemForm.setFieldsValue({ key: '', value: '', type: 0, comment: '' });
+                        setItemModalOpen(true);
+                      }}
+                      data-testid="branch-add-item-btn"
+                    >
+                      {t('configTable.addItem')}
+                    </Button>
+                  )}
+                </div>
+
+                {itemsViewMode === 'text' && branch ? (
+                  <ConfigTextTab
+                    key={`branch::${env}::${branchName}::${namespaceName}`}
+                    env={env}
+                    appId={appId}
+                    clusterName={branchName}
+                    namespace={branch}
+                    themePreset={themePreset}
+                    lockedByOther={lockedByOther}
+                    onSaved={refreshAllBranchData}
+                  />
+                ) : (
+                  <Table<OpenItemDTO>
+                    className="apollo-config-table"
+                    tableLayout="fixed"
+                    rowKey={(item) => `${item.key}::${item.lineNum ?? ''}`}
+                    columns={branchItemColumns}
+                    dataSource={branchItems}
+                    size="small"
+                    pagination={{ pageSize: 30, hideOnSinglePage: branchItems.length <= 30 }}
+                    locale={{
+                      emptyText: (
+                        <Empty
+                          image={Empty.PRESENTED_IMAGE_SIMPLE}
+                          description={t('grayscale.noGrayItems')}
+                        />
+                      ),
+                    }}
+                  />
+                )}
+              </div>
+            ),
+          },
+          {
+            key: 'rules',
+            label: (
+              <span className="flex items-center gap-1.5" data-testid="gray-subtab-rules">
+                <SafetyOutlined />
+                {t('grayscale.subTabRules')} ({ruleItems.length})
+              </span>
+            ),
+            children: (
+              <div className="flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Typography.Text type="secondary" className="text-xs">
+                    {!isOwnedPublic ? t('grayscale.privateSingleRuleHint') : ''}
+                  </Typography.Text>
+                  {canAddRule && (
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      onClick={openAddRuleModal}
+                      data-testid="add-gray-rule-btn"
+                    >
+                      {t('grayscale.addRule')}
+                    </Button>
+                  )}
+                </div>
+
+                <Table<OpenGrayReleaseRuleItemDTO>
+                  rowKey="clientAppId"
+                  columns={ruleColumns}
+                  dataSource={ruleItems}
+                  size="small"
+                  pagination={false}
+                  locale={{
+                    emptyText: (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={t('grayscale.ruleEmpty')}
+                      />
+                    ),
+                  }}
+                />
+              </div>
+            ),
+          },
+          {
+            key: 'history',
+            label: (
+              <span className="flex items-center gap-1.5" data-testid="gray-subtab-history">
+                <HistoryOutlined />
+                {t('grayscale.subTabHistory')}
+              </span>
+            ),
+            children: (
+              <ReleaseHistoryTab
+                env={env}
+                appId={appId}
+                clusterName={branchName}
+                namespaceName={namespaceName}
+                format={masterNamespace.format}
+                themePreset={themePreset}
+                onRolledBack={refreshAllBranchData}
+              />
+            ),
+          },
+          {
+            key: 'instances',
+            label: (
+              <span className="flex items-center gap-1.5" data-testid="gray-subtab-instances">
+                <DesktopOutlined />
+                {t('grayscale.subTabInstances')}
+              </span>
+            ),
+            children: (
+              <Table<OpenInstanceDTO>
+                rowKey={(r) => `${r.id}-${r.ip}`}
+                loading={branchInstancesLoading}
+                columns={instanceColumns}
+                dataSource={branchInstancesPage?.instances ?? []}
+                size="small"
+                pagination={{ pageSize: 20, hideOnSinglePage: true }}
+                locale={{
+                  emptyText: (
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description={t('instances.empty')}
+                    />
+                  ),
+                }}
+              />
+            ),
+          },
+        ]}
+      />
+
+      {/* Add / Edit Branch Item Modal */}
+      <Modal
+        open={itemModalOpen}
+        title={editingItem ? t('configTable.editModalTitle') : t('configTable.addModalTitle')}
+        okText={t('common.save')}
+        cancelText={t('common.cancel')}
+        confirmLoading={saveBranchItemMutation.isPending}
+        onCancel={() => {
+          setItemModalOpen(false);
+          setEditingItem(null);
+        }}
+        onOk={() => itemForm.submit()}
+        width={600}
+        destroyOnHidden
+      >
+        <Form
+          form={itemForm}
+          layout="vertical"
+          className="mt-4"
+          initialValues={{ type: 0, value: '', comment: '' }}
+          onFinish={(v) => saveBranchItemMutation.mutate(v)}
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3">
+            <Form.Item
+              name="key"
+              label={t('configTable.key')}
+              className="sm:col-span-2"
+              rules={[{ required: true, whitespace: true }]}
+            >
+              <Input
+                className="apollo-mono"
+                disabled={Boolean(editingItem)}
+                placeholder={t('configTable.keyPlaceholder')}
+                data-testid="branch-item-key-input"
+              />
+            </Form.Item>
+            <Form.Item name="type" label={t('configTable.type')}>
+              <Select
+                options={[
+                  { value: 0, label: t('configTable.typeString') },
+                  { value: 1, label: t('configTable.typeNumber') },
+                  { value: 2, label: t('configTable.typeBoolean') },
+                  { value: 3, label: t('configTable.typeJson') },
+                ]}
+              />
+            </Form.Item>
+          </div>
+          <Form.Item name="value" label={t('configTable.value')}>
+            <Input.TextArea
+              className="apollo-mono"
+              rows={4}
+              data-testid="branch-item-value-input"
+            />
+          </Form.Item>
+          <Form.Item name="comment" label={t('configTable.comment')}>
+            <Input maxLength={256} showCount data-testid="branch-item-comment-input" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* Add / Edit Gray Rule Modal */}
+      <Modal
+        open={ruleModalOpen}
+        title={editingRuleIdx !== null ? t('grayscale.editRule') : t('grayscale.addRule')}
+        okText={t('common.save')}
+        cancelText={t('common.cancel')}
+        confirmLoading={saveRulesMutation.isPending}
+        onCancel={() => setRuleModalOpen(false)}
+        onOk={() => ruleForm.submit()}
+        destroyOnHidden
+      >
+        <Form form={ruleForm} layout="vertical" className="mt-4" onFinish={handleRuleFormFinish}>
+          <Form.Item
+            name="clientAppId"
+            label={t('grayscale.ruleAppId')}
+            rules={[{ required: true, whitespace: true }]}
+          >
+            <Input
+              className="apollo-mono"
+              disabled={!isOwnedPublic}
+              data-testid="gray-rule-appid-input"
+            />
+          </Form.Item>
+
+          <Form.Item name="applyAll" valuePropName="checked">
+            <Switch
+              checkedChildren={t('grayscale.ruleApplyAll')}
+              unCheckedChildren={t('grayscale.ruleApplyAll')}
+            />
+          </Form.Item>
+
+          {!watchedApplyAll && (
+            <>
+              <Form.Item name="ipsText" label={t('grayscale.ruleIps')}>
+                <Input.TextArea
+                  rows={2}
+                  className="apollo-mono"
+                  placeholder={t('grayscale.ruleIpsPlaceholder')}
+                  data-testid="gray-rule-ips-input"
+                />
+              </Form.Item>
+              <Form.Item name="labelsText" label={t('grayscale.ruleLabels')}>
+                <Input.TextArea
+                  rows={2}
+                  className="apollo-mono"
+                  placeholder={t('grayscale.ruleLabelsPlaceholder')}
+                  data-testid="gray-rule-labels-input"
+                />
+              </Form.Item>
+            </>
+          )}
+        </Form>
+      </Modal>
+
+      {/* Gray Publish Modal */}
+      <Modal
+        open={publishModalOpen}
+        title={
+          <Space>
+            <CodeOutlined style={{ color: token.colorPrimary }} />
+            <span>{t('grayscale.grayPublishTitle')}</span>
+          </Space>
+        }
+        width={980}
+        okText={t('grayscale.grayPublish')}
+        cancelText={t('common.cancel')}
+        confirmLoading={publishGrayMutation.isPending}
+        onCancel={() => setPublishModalOpen(false)}
+        onOk={() => publishForm.submit()}
+        destroyOnHidden
+      >
+        <div className="flex flex-col gap-3 mt-3">
+          <div
+            className="rounded-lg overflow-hidden"
+            style={{ border: `1px solid ${token.colorBorderSecondary}` }}
+          >
+            <MonacoDiffViewer
+              original={branchDiff.original}
+              modified={branchDiff.modified}
+              language={formatToMonacoLanguage(masterNamespace.format)}
+              themePreset={themePreset}
+              height="320px"
+            />
+          </div>
+          <Form
+            form={publishForm}
+            layout="vertical"
+            onFinish={(v) => publishGrayMutation.mutate(v)}
+            className="grid grid-cols-1 md:grid-cols-2 gap-x-4"
+          >
+            <Form.Item
+              name="releaseTitle"
+              label={t('publish.releaseTitle')}
+              rules={[{ required: true }]}
+            >
+              <Input className="apollo-mono" data-testid="gray-publish-title-input" />
+            </Form.Item>
+            <Form.Item name="releaseComment" label={t('publish.releaseComment')}>
+              <Input data-testid="gray-publish-comment-input" />
+            </Form.Item>
+            {branchLock?.isLocked && branchLock.isEmergencyPublishAllowed && (
+              <Form.Item
+                name="isEmergencyPublish"
+                valuePropName="checked"
+                className="md:col-span-2 mb-0"
+              >
+                <Checkbox>{t('publish.emergencyPublish')}</Checkbox>
+              </Form.Item>
+            )}
+          </Form>
+        </div>
+      </Modal>
+
+      {/* Full Merge & Publish to Master Modal */}
+      <Modal
+        open={mergeModalOpen}
+        title={
+          <Space>
+            <MergeCellsOutlined style={{ color: token.colorPrimary }} />
+            <span>{t('grayscale.mergeModalTitle')}</span>
+          </Space>
+        }
+        width={980}
+        okText={t('grayscale.fullMerge')}
+        cancelText={t('common.cancel')}
+        confirmLoading={mergeMutation.isPending}
+        onCancel={() => setMergeModalOpen(false)}
+        onOk={() => mergeForm.submit()}
+        destroyOnHidden
+      >
+        <div className="flex flex-col gap-3 mt-3">
+          <Typography.Text type="secondary" className="text-xs">
+            {t('grayscale.branchDiffSubtitle')}
+          </Typography.Text>
+          <div
+            className="rounded-lg overflow-hidden"
+            style={{ border: `1px solid ${token.colorBorderSecondary}` }}
+          >
+            <MonacoDiffViewer
+              original={mergeDiffTexts.original}
+              modified={mergeDiffTexts.modified}
+              language={formatToMonacoLanguage(masterNamespace.format)}
+              themePreset={themePreset}
+              height="320px"
+            />
+          </div>
+          <Form
+            form={mergeForm}
+            layout="vertical"
+            initialValues={{
+              deleteBranch: true,
+              isEmergencyPublish: false,
+              releaseComment: '',
+            }}
+            onFinish={(v) => mergeMutation.mutate(v)}
+            className="grid grid-cols-1 md:grid-cols-2 gap-x-4"
+          >
+            <Form.Item
+              name="releaseTitle"
+              label={t('publish.releaseTitle')}
+              rules={[{ required: true }]}
+            >
+              <Input className="apollo-mono" data-testid="gray-merge-title-input" />
+            </Form.Item>
+            <Form.Item name="releaseComment" label={t('publish.releaseComment')}>
+              <Input data-testid="gray-merge-comment-input" />
+            </Form.Item>
+            <Form.Item name="deleteBranch" valuePropName="checked" className="md:col-span-2 mb-0">
+              <Checkbox data-testid="gray-merge-delete-branch-checkbox">
+                {t('grayscale.mergeDeleteBranchLabel')}
+              </Checkbox>
+            </Form.Item>
+          </Form>
+        </div>
+      </Modal>
+    </div>
+  );
+}
