@@ -174,6 +174,7 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
     void refetchAll();
     void refetchMine();
     void refetchFavs();
+    void queryClient.invalidateQueries({ queryKey: ['favorites', currentUser?.userId] });
   };
 
   const emptyMessage =

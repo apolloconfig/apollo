@@ -22,7 +22,7 @@ import {
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Alert, Button, Card, Empty, Input, Skeleton, Space, Tag, Typography, theme } from 'antd';
 import dayjs from 'dayjs';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fetchNamespaceCommits } from '@/api/phase2';
 import type { CommitChangeSets, CommitDTO, ConfigFormat } from '@/api/types';
@@ -64,12 +64,14 @@ export function CommitHistoryTab({
   const [extraCommits, setExtraCommits] = useState<CommitDTO[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const generationRef = useRef(0);
 
   const scopeKey = `${env}::${appId}::${clusterName}::${namespaceName}::${appliedKey}`;
 
   // Reset pagination whenever target namespace or filter changes
   useEffect(() => {
     if (!scopeKey) return;
+    generationRef.current += 1;
     setLoadedPage(0);
     setExtraCommits([]);
     setHasMore(false);
@@ -98,34 +100,37 @@ export function CommitHistoryTab({
 
   useEffect(() => {
     if (!firstPageCommits) return;
+    generationRef.current += 1;
     setLoadedPage(0);
     setExtraCommits([]);
     setHasMore(firstPageCommits.length >= PAGE_SIZE);
     setLoadMoreError(null);
   }, [firstPageCommits]);
 
-  // Load More ONLY advances loadedPage on success so failed pages can be retried cleanly
+  // Load More ONLY advances loadedPage on success and ignores stale completions/errors
+  // from before a namespace switch or first-page refresh reset.
   const loadMoreMutation = useMutation({
-    mutationFn: async (nextPage: number) => {
+    mutationFn: async (vars: { nextPage: number; scope: string; generation: number }) => {
       const items = await fetchNamespaceCommits({
         appId,
         env,
         clusterName,
         namespaceName,
         key: appliedKey || undefined,
-        page: nextPage,
+        page: vars.nextPage,
         size: PAGE_SIZE,
       });
-      return { items, nextPage, scope: scopeKey };
+      return { items, ...vars };
     },
-    onSuccess: ({ items, nextPage, scope }) => {
-      if (scope !== scopeKey) return;
+    onSuccess: ({ items, nextPage, scope, generation }) => {
+      if (scope !== scopeKey || generation !== generationRef.current) return;
       setLoadedPage(nextPage);
       setExtraCommits((prev) => [...prev, ...items]);
       setHasMore(items.length >= PAGE_SIZE);
       setLoadMoreError(null);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, vars) => {
+      if (vars.scope !== scopeKey || vars.generation !== generationRef.current) return;
       setLoadMoreError(err.message || t('errors.requestFailed'));
     },
   });
@@ -324,7 +329,13 @@ export function CommitHistoryTab({
             {hasMore ? (
               <Button
                 loading={loadMoreMutation.isPending}
-                onClick={() => loadMoreMutation.mutate(loadedPage + 1)}
+                onClick={() =>
+                  loadMoreMutation.mutate({
+                    nextPage: loadedPage + 1,
+                    scope: scopeKey,
+                    generation: generationRef.current,
+                  })
+                }
                 data-testid="commits-load-more-btn"
               >
                 {loadMoreError ? t('errors.retryBtn') : t('commits.loadMore')}

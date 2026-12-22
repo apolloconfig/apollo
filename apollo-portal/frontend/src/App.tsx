@@ -145,7 +145,7 @@ function AuthenticatedPortal({
 
   const favoriteAppIds = useMemo(() => new Set(favorites.map((f) => f.appId)), [favorites]);
 
-  if (userError) {
+  if (userError && !currentUser) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
         <Result

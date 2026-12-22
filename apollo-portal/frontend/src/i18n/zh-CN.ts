@@ -469,6 +469,9 @@ export const zhCN = {
     openTarget: '前往目标工作台',
     noChangesForTarget: '目标集群配置已一致，无需变更。',
     draftReminder: '同步操作会在目标集群生成未发布草稿，不会自动触发发布。',
+    partialSyncTitle: '部分同步完成（{{count}} 个目标集群已成功）：{{message}}',
+    partialSyncDesc: '部分集群已写入草稿，后续集群发生错误。请重新预览差异后再重试剩余目标集群。',
+    repreviewBtn: '重新预览差异',
   },
   globalSearch: {
     title: '全局配置搜索',

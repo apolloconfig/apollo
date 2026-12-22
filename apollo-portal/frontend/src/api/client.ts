@@ -257,10 +257,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   });
 
   const contentType = response.headers.get('content-type') ?? '';
+  const isHtmlResponse = contentType.includes('text/html');
+  const isAuthRedirectUrl = /\/(signin|v2\/signin|login\.html|oauth2\/|login\/)/i.test(
+    response.url ?? '',
+  );
   const hitSignInRedirect =
     response.status === 401 ||
-    (response.redirected && response.url.includes('/signin')) ||
-    (!expectText && contentType.includes('text/html'));
+    (response.redirected && isAuthRedirectUrl) ||
+    (response.ok && !expectText && isHtmlResponse && (response.redirected || isAuthRedirectUrl));
 
   if (hitSignInRedirect) {
     if (skipAuthRedirect) {
@@ -284,6 +288,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       }
     }
     throw new ApiError(message, response.status, payload);
+  }
+
+  if (!expectText && isHtmlResponse) {
+    throw new ApiError(`Unexpected HTML response (HTTP ${response.status})`, response.status);
   }
 
   if (response.status === 204) {
