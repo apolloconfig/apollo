@@ -41,6 +41,8 @@ interface ReleaseHistoryTabProps {
   env: string;
   appId: string;
   clusterName: string;
+  /** Optional gray branch cluster name; queries history under parent `clusterName` and filters to this branch. */
+  branchName?: string;
   namespaceName: string;
   format: ConfigFormat;
   themePreset: ThemePreset;
@@ -73,6 +75,7 @@ export function ReleaseHistoryTab({
   env,
   appId,
   clusterName,
+  branchName,
   namespaceName,
   format,
   themePreset,
@@ -86,6 +89,10 @@ export function ReleaseHistoryTab({
     releaseTitle: string;
   } | null>(null);
 
+  const activeCluster = branchName || clusterName;
+
+  // ReleaseService.branchRelease records gray release histories under the parent clusterName
+  // with the child branch stored in `branchName`, whereas active releases live under `activeCluster`.
   const {
     data: histories = [],
     isLoading,
@@ -104,12 +111,12 @@ export function ReleaseHistoryTab({
   });
 
   const { data: activeReleases = [], refetch: refetchActive } = useQuery({
-    queryKey: ['active-releases', env, appId, clusterName, namespaceName],
+    queryKey: ['active-releases', env, appId, activeCluster, namespaceName],
     queryFn: () =>
       fetchActiveReleases({
         env,
         appId,
-        clusterName,
+        clusterName: activeCluster,
         namespaceName,
         page: 0,
         size: 5,
@@ -121,12 +128,11 @@ export function ReleaseHistoryTab({
   // Resolve previous release ID for history Diff inspection
   const inspectBaseId = useMemo(() => {
     if (!inspectTarget) return 0;
-    if (
-      inspectTarget.operation === 2 &&
-      inspectTarget.previousReleaseId === 0 &&
-      typeof inspectTarget.operationContext?.baseReleaseId === 'number'
-    ) {
-      return inspectTarget.operationContext.baseReleaseId;
+    if (inspectTarget.operation === 2 && inspectTarget.previousReleaseId === 0) {
+      const baseId = Number(inspectTarget.operationContext?.baseReleaseId ?? 0);
+      if (Number.isFinite(baseId) && baseId > 0) {
+        return baseId;
+      }
     }
     return inspectTarget.previousReleaseId || 0;
   }, [inspectTarget]);
@@ -137,17 +143,22 @@ export function ReleaseHistoryTab({
     enabled: Boolean(inspectTarget && inspectBaseId > 0),
   });
 
+  const scopedHistories = useMemo(() => {
+    if (!branchName) return histories;
+    return histories.filter((h) => h.branchName === branchName);
+  }, [histories, branchName]);
+
   const filteredHistories = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return histories;
-    return histories.filter(
+    if (!q) return scopedHistories;
+    return scopedHistories.filter(
       (h) =>
         (h.releaseTitle ?? '').toLowerCase().includes(q) ||
         (h.releaseComment ?? '').toLowerCase().includes(q) ||
         (h.operator ?? '').toLowerCase().includes(q) ||
         (h.operatorDisplayName ?? '').toLowerCase().includes(q),
     );
-  }, [histories, searchText]);
+  }, [scopedHistories, searchText]);
 
   const inspectOriginalText = useMemo(() => {
     if (!inspectTarget || inspectBaseId === 0) return '';
@@ -244,7 +255,7 @@ export function ReleaseHistoryTab({
           currentActiveRelease &&
             row.releaseId !== currentActiveRelease.id &&
             !row.isReleaseAbandoned &&
-            row.branchName === clusterName,
+            row.branchName === activeCluster,
         );
         return (
           <Space size={6}>

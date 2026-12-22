@@ -79,7 +79,6 @@ import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
 import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
 import type { ThemePreset } from '@/theme/presets';
 import {
-  buildPrePublishDiffTexts,
   formatToMonacoLanguage,
   getVisibleTableItems,
   isPropertiesFormat,
@@ -224,11 +223,12 @@ export function GrayscaleTab({
     void refetchBranchLock();
     void refetchBranchActive();
     void queryClient.invalidateQueries({
-      queryKey: ['release-histories', env, appId, branchName, namespaceName],
+      queryKey: ['release-histories', env, appId, clusterName, namespaceName],
     });
   };
 
   const masterReleaseConfig = masterActiveReleases[0]?.configurations ?? {};
+  const latestBranchReleaseConfig = branchActiveReleases[0]?.configurations;
   const branchItems = useMemo(() => getVisibleTableItems(branch?.items), [branch?.items]);
   const branchDraftCount = branch?.extendInfo?.itemModifiedCnt ?? 0;
   const masterDraftCount = masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
@@ -394,18 +394,33 @@ export function GrayscaleTab({
     onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
   });
 
-  const branchDiff = useMemo(() => buildPrePublishDiffTexts(branch ?? undefined), [branch]);
-  const mergeDiffTexts = useMemo(() => {
+  // Effective gray configuration matches ReleaseService.publishBranchNamespace:
+  // start from the active master release and overlay non-deleted branch items,
+  // so reverted/deleted branch overrides fall back to master rather than showing as deletions.
+  const effectiveGrayConfig = useMemo(() => {
     const mergedConfig: Record<string, string> = { ...masterReleaseConfig };
     for (const item of branch?.items ?? []) {
       if (!item.key || item.extendInfo?.isDeleted) continue;
       mergedConfig[item.key] = item.value ?? '';
     }
+    return mergedConfig;
+  }, [masterReleaseConfig, branch?.items]);
+
+  const branchDiff = useMemo(() => {
+    const baseline = latestBranchReleaseConfig ?? masterReleaseConfig;
     return {
-      original: serializeConfigurationsToText(masterReleaseConfig, masterNamespace.format),
-      modified: serializeConfigurationsToText(mergedConfig, masterNamespace.format),
+      original: serializeConfigurationsToText(baseline, masterNamespace.format),
+      modified: serializeConfigurationsToText(effectiveGrayConfig, masterNamespace.format),
     };
-  }, [masterReleaseConfig, branch?.items, masterNamespace.format]);
+  }, [latestBranchReleaseConfig, masterReleaseConfig, effectiveGrayConfig, masterNamespace.format]);
+
+  const mergeDiffTexts = useMemo(
+    () => ({
+      original: serializeConfigurationsToText(masterReleaseConfig, masterNamespace.format),
+      modified: serializeConfigurationsToText(effectiveGrayConfig, masterNamespace.format),
+    }),
+    [masterReleaseConfig, effectiveGrayConfig, masterNamespace.format],
+  );
 
   const openAddRuleModal = () => {
     setEditingRuleIdx(null);
@@ -989,7 +1004,8 @@ export function GrayscaleTab({
               <ReleaseHistoryTab
                 env={env}
                 appId={appId}
-                clusterName={branchName}
+                clusterName={clusterName}
+                branchName={branchName}
                 namespaceName={namespaceName}
                 format={masterNamespace.format}
                 themePreset={themePreset}
