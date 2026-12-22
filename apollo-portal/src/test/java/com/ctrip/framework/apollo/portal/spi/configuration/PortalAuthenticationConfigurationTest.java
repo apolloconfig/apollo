@@ -605,6 +605,31 @@ class PortalAuthenticationConfigurationTest {
     });
   }
 
+  @Test
+  void shouldHandleModernUiEntryAndV2LogoutUnderOidc() {
+    withProfiles("github,oidc").run(context -> {
+      Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+
+      // Unauthenticated GET /v2/ under OIDC enters OAuth2 login (NOT password form /v2/signin)
+      MockHttpServletRequest unauthV2 = new MockHttpServletRequest("GET", "/v2/");
+      unauthV2.setServletPath("/v2/");
+      unauthV2.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+      MockHttpServletResponse unauthResp = filter(chain, unauthV2);
+      assertThat(unauthResp.getStatus()).isEqualTo(302);
+      assertThat(unauthResp.getRedirectedUrl()).contains("/oauth2/authorization/test");
+      assertThat(unauthResp.getRedirectedUrl()).doesNotContain("/v2/signin");
+
+      // Authenticated GET /v2/logout invalidates the session under OIDC
+      MockHttpSession session = authenticatedSession();
+      MockHttpServletRequest v2Logout = new MockHttpServletRequest("GET", "/v2/logout");
+      v2Logout.setServletPath("/v2/logout");
+      v2Logout.setSession(session);
+      MockHttpServletResponse logoutResp = filter(chain, v2Logout);
+      assertThat(logoutResp.getStatus()).isEqualTo(302);
+      assertThat(session.isInvalid()).isTrue();
+    });
+  }
+
   private static MockHttpSession authenticatedSession() {
     MockHttpSession session = new MockHttpSession();
     session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,

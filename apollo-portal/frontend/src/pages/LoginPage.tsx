@@ -14,13 +14,14 @@
  * limitations under the License.
  */
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Input, Typography, theme } from 'antd';
-import { type FormEvent, useEffect, useState } from 'react';
+import { Alert, Button, Card, Input, Space, Typography, theme } from 'antd';
+import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   buildUrl,
   type CsrfTokenPayload,
   getLegacySignInUrl,
+  getPortalEntryUrl,
   loadPrefixPath,
   loadSignInCsrfToken,
 } from '@/api/client';
@@ -57,20 +58,23 @@ export function LoginPage({
   const hasError = searchParams.has('error') || hash.includes('error');
   const hasLogout = searchParams.has('logout') || hash.includes('logout');
 
-  useEffect(() => {
-    let active = true;
-    void (async () => {
+  const [retryingCsrf, setRetryingCsrf] = useState(false);
+
+  const initSecurity = useCallback(async () => {
+    setRetryingCsrf(true);
+    try {
       await loadPrefixPath();
       const loadedCsrf = await loadSignInCsrfToken();
-      if (active) {
-        setCsrf(loadedCsrf);
-        setReady(true);
-      }
-    })();
-    return () => {
-      active = false;
-    };
+      setCsrf(loadedCsrf);
+    } finally {
+      setReady(true);
+      setRetryingCsrf(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void initSecurity();
+  }, [initSecurity]);
 
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     if (!username.trim() || !password) {
@@ -136,6 +140,39 @@ export function LoginPage({
               className="mb-4"
               title={t('login.logoutBanner')}
               data-testid="login-logout-alert"
+            />
+          )}
+
+          {ready && !csrf.token && (
+            <Alert
+              type="error"
+              showIcon
+              className="mb-4"
+              title={t('login.csrfErrorTitle')}
+              description={
+                <div className="flex flex-col gap-2">
+                  <span>{t('login.csrfErrorDesc')}</span>
+                  <Space size={8} wrap>
+                    <Button
+                      size="small"
+                      loading={retryingCsrf}
+                      onClick={() => void initSecurity()}
+                      data-testid="login-csrf-retry-btn"
+                    >
+                      {t('login.retryInit')}
+                    </Button>
+                    <Button
+                      size="small"
+                      type="primary"
+                      href={getPortalEntryUrl()}
+                      data-testid="login-sso-entry-btn"
+                    >
+                      {t('login.ssoEntry')}
+                    </Button>
+                  </Space>
+                </div>
+              }
+              data-testid="login-csrf-error-alert"
             />
           )}
 

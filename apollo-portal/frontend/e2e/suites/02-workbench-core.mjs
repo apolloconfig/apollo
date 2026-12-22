@@ -374,8 +374,8 @@ export async function runWorkbenchCoreSuite(browser, cfg) {
           if (text.includes(clientIp)) return true;
           // Trigger manual refresh button in InstancesTab while ConfigService flushes instance cache
           browser.eval(`(() => {
-          const btn = Array.from(document.querySelectorAll('button')).find((b) => /refresh|刷新/i.test(b.textContent || ''));
-          if (btn) btn.click();
+          const btn = document.querySelector('[data-testid="instances-refresh-btn"]');
+          if (btn && !btn.disabled) btn.click();
         })()`);
           return false;
         },

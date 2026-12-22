@@ -87,6 +87,7 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<InputRef>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const isAppScoped =
     location.pathname.startsWith('/apps/') && location.pathname.length > '/apps/'.length;
@@ -378,6 +379,11 @@ export function CommandPalette({
     }
   }, [flatEntries.length, selectedIndex]);
 
+  useEffect(() => {
+    if (!open) return;
+    itemRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, selectedIndex]);
+
   const executeEntry = (entry: PaletteEntry) => {
     if (entry.kind === 'app') {
       onClose();
@@ -399,6 +405,10 @@ export function CommandPalette({
         setSelectedIndex((prev) => (prev - 1 + flatEntries.length) % flatEntries.length);
       }
     } else if (e.key === 'Enter' && flatEntries[selectedIndex]) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a')) {
+        return;
+      }
       e.preventDefault();
       executeEntry(flatEntries[selectedIndex]);
     }
@@ -458,6 +468,9 @@ export function CommandPalette({
                       return (
                         <button
                           key={app.appId}
+                          ref={(el) => {
+                            itemRefs.current[index] = el;
+                          }}
                           type="button"
                           onMouseEnter={() => setSelectedIndex(index)}
                           onClick={() => executeEntry({ kind: 'app', app })}
@@ -506,6 +519,9 @@ export function CommandPalette({
                       return (
                         <button
                           key={cmd.id}
+                          ref={(el) => {
+                            itemRefs.current[flatIdx] = el;
+                          }}
                           type="button"
                           onMouseEnter={() => setSelectedIndex(flatIdx)}
                           onClick={() => executeEntry({ kind: 'command', command: cmd })}

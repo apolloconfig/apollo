@@ -56,6 +56,7 @@ function clickSegmentedIndex(browser, testId, index) {
  * @param {import('../helpers.mjs').DEFAULT_CONFIG & { runId: string }} cfg
  */
 export async function runPhase3GovernanceSuite(browser, cfg) {
+  const ownerUser = cfg.username;
   const testAppId = `e2e-p3-${cfg.runId}`;
   const testCluster = 'del-cluster';
   const testUser = `e2eusr${cfg.runId}`;
@@ -85,8 +86,8 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
     await browser.waitForTestId('system-admin-users-panel', 20_000);
     await browser.waitForTestId('users-search-input');
 
-    browser.fillTestId('users-search-input', 'apollo');
-    await browser.waitForBodyText('apollo');
+    browser.fillTestId('users-search-input', ownerUser);
+    await browser.waitForBodyText(ownerUser);
     browser.fillTestId('users-search-input', '');
     browser.screenshot('04-system-admin-users.png', 'System Admin Users tab');
 
@@ -116,7 +117,12 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
     }
   });
 
-  const targetRoleUser = localUserCreated ? testUser : 'apollo';
+  const envFallbackRoleUser = (process.env.E2E_ROLE_TARGET_USER || '').trim();
+  const targetRoleUser = localUserCreated ? testUser : envFallbackRoleUser;
+  assert(
+    Boolean(targetRoleUser) && targetRoleUser !== ownerUser,
+    `Local user creation is unavailable; set non-owner E2E_ROLE_TARGET_USER (different from "${ownerUser}") to run role-assignment tests.`,
+  );
 
   await step(
     'App Settings & Permissions: update app, App Masters add/remove + last-master guard, Namespace roles',
@@ -145,32 +151,30 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
       browser.clickTestId('app-manage-tab-masters');
       await browser.waitForTestId('app-masters-table', 15_000);
       await browser.waitForTestId('last-master-protection-alert');
-      browser.clickTestId('remove-master-apollo');
+      browser.clickTestId(`remove-master-${ownerUser}`);
       await browser.waitForVisible('.ant-modal-confirm', 8_000);
       await browser.clickButtonByText('OK', '.ant-modal-confirm').catch(async () => {
         browser.press('Escape');
       });
       await browser.waitModalClosed();
-      await browser.waitForTestId('remove-master-apollo');
+      await browser.waitForTestId(`remove-master-${ownerUser}`);
       browser.screenshot('04-app-manage-masters.png', 'App Masters tab with last-master guard');
 
-      if (localUserCreated) {
-        await browser.selectAntOption(testid('assign-master-user-select'), testUser, {
-          searchText: testUser,
-        });
-        await pollUntil(async () => browser.isEnabled(testid('assign-master-btn')), {
-          timeoutMs: 8_000,
-          label: 'assign-master-btn enabled',
-        });
-        browser.clickTestId('assign-master-btn');
-        await browser.waitForTestId(`remove-master-${testUser}`, 15_000);
+      await browser.selectAntOption(testid('assign-master-user-select'), targetRoleUser, {
+        searchText: targetRoleUser,
+      });
+      await pollUntil(async () => browser.isEnabled(testid('assign-master-btn')), {
+        timeoutMs: 8_000,
+        label: 'assign-master-btn enabled',
+      });
+      browser.clickTestId('assign-master-btn');
+      await browser.waitForTestId(`remove-master-${targetRoleUser}`, 15_000);
 
-        // Now remove the added master and confirm last-master guard returns
-        browser.clickTestId(`remove-master-${testUser}`);
-        await browser.confirmPopconfirm();
-        await browser.waitForHidden(testid(`remove-master-${testUser}`), 15_000);
-        await browser.waitForTestId('last-master-protection-alert');
-      }
+      // Now remove the added master and confirm last-master guard returns
+      browser.clickTestId(`remove-master-${targetRoleUser}`);
+      await browser.confirmPopconfirm();
+      await browser.waitForHidden(testid(`remove-master-${targetRoleUser}`), 15_000);
+      await browser.waitForTestId('last-master-protection-alert');
 
       // Namespace Permissions tab: assign & remove ModifyNamespace + ReleaseNamespace
       browser.clickTestId('app-manage-tab-permissions');
@@ -279,7 +283,7 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
       await browser.selectAntOption(testid('consumer-org-select'), /.+/);
       browser.fill(
         '[data-testid="consumer-owner-input"] input, input[data-testid="consumer-owner-input"]',
-        'apollo',
+        ownerUser,
       );
       await browser.clickModalPrimary();
 
@@ -418,7 +422,7 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
     // Test search filter mode (index 1 = search) and reset
     clickSegmentedIndex(browser, 'audit-mode-switch', 1);
     await browser.waitForTestId('audit-search-input');
-    browser.fillTestId('audit-search-input', 'apollo');
+    browser.fillTestId('audit-search-input', ownerUser);
     browser.clickTestId('audit-search-submit-btn');
     await sleep(600);
     browser.clickTestId('audit-reset-btn');

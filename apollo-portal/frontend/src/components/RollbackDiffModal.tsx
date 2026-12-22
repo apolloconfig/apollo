@@ -91,7 +91,10 @@ export function RollbackDiffModal({
       }
       width={1040}
       okText={t('history.confirmRollback')}
-      okButtonProps={{ danger: true, disabled: !currentActiveRelease?.id || isLoading }}
+      okButtonProps={{
+        danger: true,
+        disabled: !currentActiveRelease?.id || !targetRelease || isLoading,
+      }}
       cancelText={t('common.cancel')}
       confirmLoading={mutation.isPending}
       onCancel={onClose}

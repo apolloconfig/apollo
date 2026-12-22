@@ -23,7 +23,7 @@ import {
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
   Button,
@@ -37,7 +37,7 @@ import {
 } from 'antd';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { addFavorite, fetchAllApps, fetchFavorites, fetchMyApps, removeFavorite } from '@/api/apps';
 import type { FavoriteDTO, OpenAppDTO, OpenUserInfoDTO } from '@/api/types';
 
@@ -48,14 +48,17 @@ interface AppsPageProps {
   onOpenCreateApp: () => void;
 }
 
+const REMOTE_PAGE_SIZE = 200;
+const GRID_PAGE_SIZE = 60;
+
 export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const [activeTab, setActiveTab] = useState<AppTab>('all');
   const [searchText, setSearchText] = useState('');
+  const [visibleCount, setVisibleCount] = useState(GRID_PAGE_SIZE);
 
   const {
     data: allApps = [],
@@ -67,23 +70,38 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
   });
 
   const {
-    data: myApps = [],
+    data: myAppsPages,
     isLoading: mineLoading,
+    hasNextPage: hasMoreMyApps,
+    isFetchingNextPage: fetchingMoreMyApps,
+    fetchNextPage: fetchMoreMyApps,
     refetch: refetchMine,
-  } = useQuery({
+  } = useInfiniteQuery({
     queryKey: ['apps', 'mine'],
-    queryFn: () => fetchMyApps(0, 200),
+    queryFn: ({ pageParam }) => fetchMyApps(pageParam, REMOTE_PAGE_SIZE),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length >= REMOTE_PAGE_SIZE ? allPages.length : undefined,
   });
 
   const {
-    data: favorites = [],
+    data: favPages,
     isLoading: favLoading,
+    hasNextPage: hasMoreFavs,
+    isFetchingNextPage: fetchingMoreFavs,
+    fetchNextPage: fetchMoreFavs,
     refetch: refetchFavs,
-  } = useQuery({
-    queryKey: ['favorites', currentUser?.userId],
-    queryFn: () => fetchFavorites(currentUser!.userId, 0, 200),
+  } = useInfiniteQuery({
+    queryKey: ['favorites-infinite', currentUser?.userId],
+    queryFn: ({ pageParam }) => fetchFavorites(currentUser!.userId, pageParam, REMOTE_PAGE_SIZE),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length >= REMOTE_PAGE_SIZE ? allPages.length : undefined,
     enabled: Boolean(currentUser?.userId),
   });
+
+  const myApps = useMemo(() => myAppsPages?.pages.flat() ?? [], [myAppsPages]);
+  const favorites = useMemo(() => favPages?.pages.flat() ?? [], [favPages]);
 
   const favoriteByAppId = useMemo(() => {
     const map = new Map<string, FavoriteDTO>();
@@ -108,6 +126,7 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
       if (!result) return;
       message.success(result.added ? t('apps.favoriteAdded') : t('apps.favoriteRemoved'));
       void queryClient.invalidateQueries({ queryKey: ['favorites'] });
+      void queryClient.invalidateQueries({ queryKey: ['favorites-infinite'] });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -201,7 +220,10 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
       <div className="apollo-surface rounded-xl p-3.5 mb-5 flex flex-wrap items-center justify-between gap-3">
         <Segmented
           value={activeTab}
-          onChange={(val) => setActiveTab(val as AppTab)}
+          onChange={(val) => {
+            setActiveTab(val as AppTab);
+            setVisibleCount(GRID_PAGE_SIZE);
+          }}
           options={[
             { label: `${t('apps.tabAll')} (${allApps.length})`, value: 'all' },
             { label: `${t('apps.tabMine')} (${myApps.length})`, value: 'mine' },
@@ -214,7 +236,10 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
           prefix={<SearchOutlined className="opacity-50" />}
           placeholder={t('apps.searchPlaceholder')}
           value={searchText}
-          onChange={(e) => setSearchText(e.target.value)}
+          onChange={(e) => {
+            setSearchText(e.target.value);
+            setVisibleCount(GRID_PAGE_SIZE);
+          }}
           style={{ width: 320, maxWidth: '100%' }}
           data-testid="apps-search-input"
         />
@@ -238,78 +263,112 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
           </Empty>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {displayedApps.map((app) => {
-            const isFav = favoriteByAppId.has(app.appId);
-            return (
-              <div
-                key={app.appId}
-                data-testid={`app-card-${app.appId}`}
-                onClick={() => navigate(`/apps/${encodeURIComponent(app.appId)}`)}
-                className="apollo-surface apollo-app-card rounded-xl p-4 cursor-pointer transition-all hover:-translate-y-0.5 group flex flex-col justify-between gap-3"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <Tooltip title={app.appId} mouseEnterDelay={0.4}>
-                        <div className="apollo-mono apollo-app-card-id font-semibold text-[15px] truncate transition-colors">
-                          {app.appId}
-                        </div>
-                      </Tooltip>
-                      <Tooltip title={app.name} mouseEnterDelay={0.4}>
-                        <div className="text-xs opacity-70 truncate mt-0.5">{app.name}</div>
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {displayedApps.slice(0, visibleCount).map((app) => {
+              const isFav = favoriteByAppId.has(app.appId);
+              const appHref = `/apps/${encodeURIComponent(app.appId)}`;
+              return (
+                <article
+                  key={app.appId}
+                  data-testid={`app-card-${app.appId}`}
+                  className="relative apollo-surface apollo-app-card rounded-xl p-4 cursor-pointer transition-all hover:-translate-y-0.5 group flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <Tooltip title={app.appId} mouseEnterDelay={0.4}>
+                          <Link
+                            to={appHref}
+                            className="apollo-mono apollo-app-card-id font-semibold text-[15px] truncate transition-colors block no-underline text-inherit after:absolute after:inset-0 after:content-['']"
+                          >
+                            {app.appId}
+                          </Link>
+                        </Tooltip>
+                        <Tooltip title={app.name} mouseEnterDelay={0.4}>
+                          <div className="text-xs opacity-70 truncate mt-0.5">{app.name}</div>
+                        </Tooltip>
+                      </div>
+
+                      <Tooltip title={isFav ? t('apps.favoriteRemove') : t('apps.favoriteAdd')}>
+                        <Button
+                          type="text"
+                          size="small"
+                          className="relative z-10"
+                          data-testid={`favorite-btn-${app.appId}`}
+                          icon={
+                            isFav ? (
+                              <StarFilled style={{ color: '#f59e0b' }} />
+                            ) : (
+                              <StarOutlined style={{ opacity: 0.45 }} />
+                            )
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleFavoriteMutation.mutate(app.appId);
+                          }}
+                        />
                       </Tooltip>
                     </div>
-
-                    <Tooltip title={isFav ? t('apps.favoriteRemove') : t('apps.favoriteAdd')}>
-                      <Button
-                        type="text"
-                        size="small"
-                        data-testid={`favorite-btn-${app.appId}`}
-                        icon={
-                          isFav ? (
-                            <StarFilled style={{ color: '#f59e0b' }} />
-                          ) : (
-                            <StarOutlined style={{ opacity: 0.45 }} />
-                          )
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleFavoriteMutation.mutate(app.appId);
-                        }}
-                      />
-                    </Tooltip>
                   </div>
-                </div>
 
-                <div
-                  className="pt-3 flex items-center justify-between gap-2 text-xs"
-                  style={{ borderTop: '1px solid var(--apollo-border)' }}
-                >
-                  <div className="flex items-center gap-3 min-w-0 opacity-70">
-                    {app.orgName && (
+                  <div
+                    className="pt-3 flex items-center justify-between gap-2 text-xs"
+                    style={{ borderTop: '1px solid var(--apollo-border)' }}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 opacity-70">
+                      {app.orgName && (
+                        <span className="flex items-center gap-1 truncate">
+                          <TeamOutlined />
+                          <span className="truncate">{app.orgName}</span>
+                        </span>
+                      )}
                       <span className="flex items-center gap-1 truncate">
-                        <TeamOutlined />
-                        <span className="truncate">{app.orgName}</span>
+                        <UserOutlined />
+                        <span className="truncate">{app.ownerDisplayName || app.ownerName}</span>
                       </span>
-                    )}
-                    <span className="flex items-center gap-1 truncate">
-                      <UserOutlined />
-                      <span className="truncate">{app.ownerDisplayName || app.ownerName}</span>
+                    </div>
+
+                    <span
+                      className="font-medium flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100"
+                      style={{ color: 'var(--apollo-primary)' }}
+                    >
+                      <ArrowRightOutlined />
                     </span>
                   </div>
+                </article>
+              );
+            })}
+          </div>
 
-                  <span
-                    className="font-medium flex items-center gap-1 shrink-0 opacity-80 group-hover:opacity-100"
-                    style={{ color: 'var(--apollo-primary)' }}
-                  >
-                    <ArrowRightOutlined />
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+          {(displayedApps.length > visibleCount ||
+            (activeTab === 'mine' && hasMoreMyApps) ||
+            (activeTab === 'favorites' && hasMoreFavs)) && (
+            <div className="mt-6 flex flex-col items-center gap-2">
+              <Typography.Text type="secondary" className="text-xs">
+                {t('apps.showingCount', {
+                  shown: Math.min(visibleCount, displayedApps.length),
+                  total: displayedApps.length,
+                })}
+              </Typography.Text>
+              <Button
+                loading={fetchingMoreMyApps || fetchingMoreFavs}
+                onClick={() => {
+                  if (displayedApps.length > visibleCount) {
+                    setVisibleCount((c) => c + GRID_PAGE_SIZE);
+                  } else if (activeTab === 'mine' && hasMoreMyApps) {
+                    void fetchMoreMyApps().then(() => setVisibleCount((c) => c + GRID_PAGE_SIZE));
+                  } else if (activeTab === 'favorites' && hasMoreFavs) {
+                    void fetchMoreFavs().then(() => setVisibleCount((c) => c + GRID_PAGE_SIZE));
+                  }
+                }}
+                data-testid="apps-load-more-btn"
+              >
+                {t('apps.loadMore')}
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

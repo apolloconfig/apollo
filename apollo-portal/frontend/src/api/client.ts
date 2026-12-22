@@ -55,7 +55,14 @@ export function getSignInUrl(): string {
   if (import.meta.env.DEV) {
     return '/#/signin';
   }
-  return buildUrl('/v2/signin');
+  return buildUrl('/v2/');
+}
+
+export function getPortalEntryUrl(): string {
+  if (import.meta.env.DEV) {
+    return '/';
+  }
+  return buildUrl('/v2/');
 }
 
 export function getLegacySignInUrl(): string {
@@ -85,17 +92,30 @@ export function encodeBase64UrlKey(key: string): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function inferPrefixPathFromLocation(): string {
+  const pathname = window.location.pathname;
+  const stripped = pathname.replace(/\/v2(?:\/(?:index\.html|signin|login))?\/?$/, '');
+  if (stripped === pathname) {
+    return '';
+  }
+  return stripped.replace(/\/+$/, '');
+}
+
 export async function loadPrefixPath(): Promise<string> {
   if (prefixLoaded) {
     return cachedPrefixPath;
   }
+  const inferred = inferPrefixPathFromLocation();
   const pathname = window.location.pathname;
-  const candidates = /\/v2\/(signin|login)\/?$/.test(pathname)
-    ? ['../prefix-path', '/prefix-path']
-    : /\/v2\/?$/.test(pathname)
+  const rawCandidates = [
+    ...(inferred ? [`${inferred}/prefix-path`] : []),
+    ...(/\/v2(?:\/(?:index\.html|signin|login))?\/?$/.test(pathname)
       ? ['../prefix-path', '/prefix-path']
-      : ['prefix-path', '/prefix-path'];
+      : ['prefix-path', '/prefix-path']),
+  ];
+  const candidates = Array.from(new Set(rawCandidates));
 
+  let loadedFromServer = false;
   try {
     for (const candidate of candidates) {
       const res = await fetch(candidate, {
@@ -107,14 +127,19 @@ export async function loadPrefixPath(): Promise<string> {
         if (!contentType.includes('text/html')) {
           const text = (await res.text()).trim();
           cachedPrefixPath = text.replace(/\/+$/, '');
+          loadedFromServer = true;
           break;
         }
       }
     }
   } catch {
-    cachedPrefixPath = '';
-  } finally {
+    // Keep prefixLoaded=false on transient network/5xx error so a later retry can succeed
+  }
+
+  if (loadedFromServer) {
     prefixLoaded = true;
+  } else if (inferred && !cachedPrefixPath) {
+    cachedPrefixPath = inferred;
   }
   return cachedPrefixPath;
 }

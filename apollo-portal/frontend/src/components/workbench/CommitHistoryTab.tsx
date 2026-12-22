@@ -19,8 +19,8 @@ import {
   SearchOutlined,
   UserOutlined,
 } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
-import { Button, Card, Empty, Input, Skeleton, Space, Tag, Typography, theme } from 'antd';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Alert, Button, Card, Empty, Input, Skeleton, Space, Tag, Typography, theme } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -60,22 +60,29 @@ export function CommitHistoryTab({
 
   const [keyInput, setKeyInput] = useState('');
   const [appliedKey, setAppliedKey] = useState('');
-  const [page, setPage] = useState(0);
-  const [allCommits, setAllCommits] = useState<CommitDTO[]>([]);
+  const [loadedPage, setLoadedPage] = useState(0);
+  const [extraCommits, setExtraCommits] = useState<CommitDTO[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
 
   const scopeKey = `${env}::${appId}::${clusterName}::${namespaceName}::${appliedKey}`;
 
   // Reset pagination whenever target namespace or filter changes
   useEffect(() => {
     if (!scopeKey) return;
-    setPage(0);
-    setAllCommits([]);
+    setLoadedPage(0);
+    setExtraCommits([]);
     setHasMore(false);
+    setLoadMoreError(null);
   }, [scopeKey]);
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['namespace-commits', env, appId, clusterName, namespaceName, appliedKey, page],
+  const {
+    data: firstPageCommits,
+    isLoading,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ['namespace-commits', env, appId, clusterName, namespaceName, appliedKey, 0],
     queryFn: () =>
       fetchNamespaceCommits({
         appId,
@@ -83,26 +90,51 @@ export function CommitHistoryTab({
         clusterName,
         namespaceName,
         key: appliedKey || undefined,
-        page,
+        page: 0,
         size: PAGE_SIZE,
       }),
     enabled: Boolean(env && appId && clusterName && namespaceName),
   });
 
   useEffect(() => {
-    if (!data) return;
-    setHasMore(data.length >= PAGE_SIZE);
-    if (page === 0) {
-      setAllCommits(data);
-    } else {
-      setAllCommits((prev) => [...prev, ...data]);
-    }
-  }, [data, page]);
+    if (!firstPageCommits) return;
+    setLoadedPage(0);
+    setExtraCommits([]);
+    setHasMore(firstPageCommits.length >= PAGE_SIZE);
+    setLoadMoreError(null);
+  }, [firstPageCommits]);
+
+  // Load More ONLY advances loadedPage on success so failed pages can be retried cleanly
+  const loadMoreMutation = useMutation({
+    mutationFn: async (nextPage: number) => {
+      const items = await fetchNamespaceCommits({
+        appId,
+        env,
+        clusterName,
+        namespaceName,
+        key: appliedKey || undefined,
+        page: nextPage,
+        size: PAGE_SIZE,
+      });
+      return { items, nextPage, scope: scopeKey };
+    },
+    onSuccess: ({ items, nextPage, scope }) => {
+      if (scope !== scopeKey) return;
+      setLoadedPage(nextPage);
+      setExtraCommits((prev) => [...prev, ...items]);
+      setHasMore(items.length >= PAGE_SIZE);
+      setLoadMoreError(null);
+    },
+    onError: (err: Error) => {
+      setLoadMoreError(err.message || t('errors.requestFailed'));
+    },
+  });
+
+  const allCommits = [...(firstPageCommits ?? []), ...extraCommits];
 
   const handleSearch = () => {
     const trimmed = keyInput.trim();
     if (trimmed === appliedKey) {
-      setPage(0);
       void refetch();
     } else {
       setAppliedKey(trimmed);
@@ -127,7 +159,7 @@ export function CommitHistoryTab({
               style={{ width: 280, maxWidth: '100%' }}
               data-testid="commit-key-filter"
             />
-            <Button onClick={handleSearch} loading={isFetching && page === 0}>
+            <Button onClick={handleSearch} loading={isFetching}>
               {t('common.search')}
             </Button>
           </Space>
@@ -135,19 +167,12 @@ export function CommitHistoryTab({
           <span />
         )}
 
-        <Button
-          icon={<ReloadOutlined />}
-          loading={isFetching && page === 0}
-          onClick={() => {
-            setPage(0);
-            void refetch();
-          }}
-        >
+        <Button icon={<ReloadOutlined />} loading={isFetching} onClick={() => void refetch()}>
           {t('common.refresh')}
         </Button>
       </div>
 
-      {isLoading && page === 0 ? (
+      {isLoading ? (
         <Skeleton active paragraph={{ rows: 5 }} />
       ) : allCommits.length === 0 ? (
         <div className="py-10">
@@ -293,14 +318,16 @@ export function CommitHistoryTab({
             );
           })}
 
+          {loadMoreError && <Alert type="error" showIcon title={loadMoreError} />}
+
           <div className="flex justify-center pt-1">
             {hasMore ? (
               <Button
-                loading={isFetching && page > 0}
-                onClick={() => setPage((p) => p + 1)}
+                loading={loadMoreMutation.isPending}
+                onClick={() => loadMoreMutation.mutate(loadedPage + 1)}
                 data-testid="commits-load-more-btn"
               >
-                {t('commits.loadMore')}
+                {loadMoreError ? t('errors.retryBtn') : t('commits.loadMore')}
               </Button>
             ) : (
               <Typography.Text type="secondary" className="text-xs">

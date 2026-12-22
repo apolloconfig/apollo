@@ -45,7 +45,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { createItem, deleteItem, updateItem } from '@/api/config';
@@ -117,6 +117,7 @@ export function ConfigTableTab({
   const [inspectFormat, setInspectFormat] = useState<'pretty' | 'raw'>('pretty');
   const [form] = Form.useForm<ItemFormValues>();
   const watchedType = (Form.useWatch('type', form) ?? 0) as ItemType;
+  const modalSessionRef = useRef(0);
 
   useEffect(() => {
     if (initialFilter) {
@@ -201,7 +202,15 @@ export function ConfigTableTab({
   }, [mergedRows, filterText, draftsOnly]);
 
   const saveMutation = useMutation({
-    mutationFn: async (values: ItemFormValues) => {
+    mutationFn: async ({
+      values,
+      sessionId,
+      isEdit,
+    }: {
+      values: ItemFormValues;
+      sessionId: number;
+      isEdit: boolean;
+    }) => {
       const payload = {
         env,
         appId,
@@ -212,21 +221,23 @@ export function ConfigTableTab({
         type: values.type ?? 0,
         comment: values.comment ?? '',
       };
-      if (editingItem) {
+      if (isEdit) {
         await updateItem(payload);
-        return 'updated';
+        return { mode: 'updated' as const, sessionId };
       }
       await createItem(payload);
-      return 'created';
+      return { mode: 'created' as const, sessionId };
     },
-    onSuccess: (mode) => {
+    onSuccess: ({ mode, sessionId }) => {
       message.success(
         mode === 'created' ? t('configTable.itemCreated') : t('configTable.itemUpdated'),
       );
-      setModalOpen(false);
-      setEditingItem(null);
-      setOverrideCreateKey(null);
-      form.resetFields();
+      if (sessionId === modalSessionRef.current) {
+        setModalOpen(false);
+        setEditingItem(null);
+        setOverrideCreateKey(null);
+        form.resetFields();
+      }
       onChanged();
     },
     onError: (err: Error) => {
@@ -254,6 +265,7 @@ export function ConfigTableTab({
   });
 
   const openAddModal = () => {
+    modalSessionRef.current += 1;
     setEditingItem(null);
     setOverrideCreateKey(null);
     form.resetFields();
@@ -262,6 +274,7 @@ export function ConfigTableTab({
   };
 
   const openOverrideCreateModal = (parentItem: TableRowItem) => {
+    modalSessionRef.current += 1;
     setEditingItem(null);
     setOverrideCreateKey(parentItem.key);
     form.resetFields();
@@ -275,6 +288,7 @@ export function ConfigTableTab({
   };
 
   const openEditModal = (item: OpenItemDTO) => {
+    modalSessionRef.current += 1;
     setEditingItem(item);
     setOverrideCreateKey(null);
     form.setFieldsValue({
@@ -855,8 +869,10 @@ export function ConfigTableTab({
         cancelText={t('common.cancel')}
         confirmLoading={saveMutation.isPending}
         onCancel={() => {
+          modalSessionRef.current += 1;
           setModalOpen(false);
           setEditingItem(null);
+          setOverrideCreateKey(null);
         }}
         onOk={() => form.submit()}
         width={620}
@@ -867,7 +883,13 @@ export function ConfigTableTab({
           layout="vertical"
           className="mt-4"
           initialValues={{ type: 0, value: '', comment: '' }}
-          onFinish={(values) => saveMutation.mutate(values)}
+          onFinish={(values) =>
+            saveMutation.mutate({
+              values,
+              sessionId: modalSessionRef.current,
+              isEdit: Boolean(editingItem),
+            })
+          }
         >
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3">
             <Form.Item

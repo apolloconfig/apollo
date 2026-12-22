@@ -172,6 +172,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     },
     onSuccess: (action) => {
       void queryClient.invalidateQueries({ queryKey: ['favorites', currentUser?.userId] });
+      void queryClient.invalidateQueries({ queryKey: ['favorites-infinite', currentUser?.userId] });
       if (action === 'added') message.success(t('apps.favoriteAdded'));
       if (action === 'removed') message.success(t('apps.favoriteRemoved'));
     },
@@ -419,11 +420,20 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
 
   const unpublishedCount = selectedNamespaceObj?.extendInfo?.itemModifiedCnt ?? 0;
   const isConfigHidden = Boolean(selectedNamespaceObj?.extendInfo?.isConfigHidden);
+  const lockedBySelf = Boolean(
+    namespaceLock?.isLocked &&
+      namespaceLock.lockedBy &&
+      currentUser?.userId &&
+      namespaceLock.lockedBy === currentUser.userId,
+  );
   const lockedByOther = Boolean(
     namespaceLock?.isLocked &&
       namespaceLock.lockedBy &&
       currentUser?.userId &&
       namespaceLock.lockedBy !== currentUser.userId,
+  );
+  const publishBlockedBySelfLock = Boolean(
+    lockedBySelf && !namespaceLock?.isEmergencyPublishAllowed,
   );
 
   const namespaceMoreMenu: MenuProps = {
@@ -778,17 +788,23 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                   </Popconfirm>
                 )}
 
-                <Button
-                  type="primary"
-                  icon={<CloudUploadOutlined />}
-                  disabled={unpublishedCount === 0 || isConfigHidden || lockedByOther}
-                  onClick={() => setPublishOpen(true)}
-                  data-testid="publish-cta-btn"
+                <Tooltip
+                  title={
+                    publishBlockedBySelfLock ? t('workbench.lockedSelfPublishDisabled') : undefined
+                  }
                 >
-                  {unpublishedCount > 0
-                    ? t('workbench.publishChanges', { count: unpublishedCount })
-                    : t('workbench.publishCta')}
-                </Button>
+                  <Button
+                    type="primary"
+                    icon={<CloudUploadOutlined />}
+                    disabled={unpublishedCount === 0 || isConfigHidden || publishBlockedBySelfLock}
+                    onClick={() => setPublishOpen(true)}
+                    data-testid="publish-cta-btn"
+                  >
+                    {unpublishedCount > 0
+                      ? t('workbench.publishChanges', { count: unpublishedCount })
+                      : t('workbench.publishCta')}
+                  </Button>
+                </Tooltip>
 
                 <Dropdown menu={namespaceMoreMenu} trigger={['click']} placement="bottomRight">
                   <Button
@@ -804,11 +820,17 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
             {namespaceLock?.isLocked && namespaceLock.lockedBy && (
               <div className="px-5 pt-3">
                 <Alert
-                  type={lockedByOther ? 'error' : 'warning'}
+                  type="warning"
                   showIcon
                   icon={<LockOutlined />}
                   title={t('workbench.lockedBy', { user: namespaceLock.lockedBy })}
-                  description={lockedByOther ? t('workbench.lockedReadOnlyHint') : undefined}
+                  description={
+                    lockedByOther
+                      ? t('workbench.lockedReviewPublishHint')
+                      : publishBlockedBySelfLock
+                        ? t('workbench.lockedSelfPublishDisabled')
+                        : undefined
+                  }
                 />
               </div>
             )}

@@ -18,7 +18,7 @@ Modern React + TypeScript + Ant Design 6 frontend for Apollo Configuration Cente
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js >= 20.19.0 or >= 22.12.0
 - `pnpm` 9+
 
 ## Local Development

@@ -83,7 +83,9 @@ async function ensureThemePopoverOpen(browser) {
  * @param {import('../helpers.mjs').DEFAULT_CONFIG & { runId: string }} cfg
  */
 export async function runAuthThemeSuite(browser, cfg) {
-  const origin = new URL(cfg.portalBaseUrl).origin;
+  const portalUrl = new URL(cfg.portalBaseUrl);
+  const contextPath = portalUrl.pathname.replace(/\/v2(?:\/.*)?$/, '').replace(/\/+$/, '');
+  const legacySignInUrl = `${portalUrl.origin}${contextPath}/signin`;
 
   await step('Unauthenticated /v2/ redirects to /v2/signin', async () => {
     browser.open(cfg.portalBaseUrl);
@@ -414,7 +416,7 @@ export async function runAuthThemeSuite(browser, cfg) {
   });
 
   await step('Legacy /signin remains untouched and functional', async () => {
-    browser.open(`${origin}/signin`);
+    browser.open(legacySignInUrl);
     await browser.waitForVisible('input[name="username"]', 15_000);
     await sleep(300);
     const isModernForm = browser.eval('Boolean(document.querySelector("#v2-login-form"))');

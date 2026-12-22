@@ -171,21 +171,23 @@ public class AuthConfiguration {
 
   private static AuthenticationSuccessHandler createFormLoginSuccessHandler(
       HttpSessionRequestCache requestCache) {
-    SavedRequestAwareAuthenticationSuccessHandler defaultHandler =
+    SavedRequestAwareAuthenticationSuccessHandler modernSavedRequestHandler =
         new SavedRequestAwareAuthenticationSuccessHandler();
-    defaultHandler.setRequestCache(requestCache);
-    defaultHandler.setDefaultTargetUrl("/");
-    defaultHandler.setAlwaysUseDefaultTargetUrl(false);
+    modernSavedRequestHandler.setRequestCache(requestCache);
+    modernSavedRequestHandler.setDefaultTargetUrl("/v2/");
+    modernSavedRequestHandler.setAlwaysUseDefaultTargetUrl(false);
 
-    SimpleUrlAuthenticationSuccessHandler modernUiHandler =
-        new SimpleUrlAuthenticationSuccessHandler("/v2/");
+    SimpleUrlAuthenticationSuccessHandler legacyHandler =
+        new SimpleUrlAuthenticationSuccessHandler("/");
+    legacyHandler.setAlwaysUseDefaultTargetUrl(true);
 
     return (request, response, authentication) -> {
-      if (requestCache.getRequest(request, response) == null && isModernUiAuthRequest(request)) {
-        modernUiHandler.onAuthenticationSuccess(request, response, authentication);
+      if (isModernUiAuthRequest(request)) {
+        modernSavedRequestHandler.onAuthenticationSuccess(request, response, authentication);
         return;
       }
-      defaultHandler.onAuthenticationSuccess(request, response, authentication);
+      requestCache.removeRequest(request, response);
+      legacyHandler.onAuthenticationSuccess(request, response, authentication);
     };
   }
 
@@ -619,11 +621,21 @@ public class AuthConfiguration {
               this.clientRegistrationRepository)));
       http.oauth2Client(Customizer.withDefaults());
       http.logout(configure -> {
-        configure.logoutUrl("/user/logout");
-        OidcClientInitiatedLogoutSuccessHandler logoutSuccessHandler =
+        configure.logoutRequestMatcher(LOGOUT_REQUEST_MATCHER);
+        OidcClientInitiatedLogoutSuccessHandler legacyLogoutSuccessHandler =
             new OidcClientInitiatedLogoutSuccessHandler(this.clientRegistrationRepository);
-        logoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}");
-        configure.logoutSuccessHandler(logoutSuccessHandler);
+        legacyLogoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}");
+        OidcClientInitiatedLogoutSuccessHandler modernUiLogoutSuccessHandler =
+            new OidcClientInitiatedLogoutSuccessHandler(this.clientRegistrationRepository);
+        modernUiLogoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}/v2/");
+        modernUiLogoutSuccessHandler.setDefaultTargetUrl("/v2/");
+        configure.logoutSuccessHandler((request, response, authentication) -> {
+          if (isModernUiAuthRequest(request)) {
+            modernUiLogoutSuccessHandler.onLogoutSuccess(request, response, authentication);
+            return;
+          }
+          legacyLogoutSuccessHandler.onLogoutSuccess(request, response, authentication);
+        });
       });
       // make jwt optional
       String jwtIssuerUri = this.oauth2ResourceServerProperties.getJwt().getIssuerUri();

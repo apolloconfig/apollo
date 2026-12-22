@@ -42,6 +42,13 @@ function selectSuites(spec) {
     .map((s) => s.trim())
     .filter(Boolean);
 
+  if (tokens.length === 0) {
+    const valid = ALL_SUITES.map((s) => s.id).join(', ');
+    throw new Error(
+      `Invalid E2E_SUITES "${spec}": no suites selected. Valid suites: all, ${valid}`,
+    );
+  }
+
   const selected = [];
   for (const token of tokens) {
     const match = ALL_SUITES.find(

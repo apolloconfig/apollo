@@ -90,6 +90,18 @@ export function getVisibleTableItems(items: OpenItemDTO[] | undefined): OpenItem
   return items.filter((item) => item.key !== '');
 }
 
+/**
+ * Escapes backslashes before newlines/carriage returns/tabs so literal `\n`
+ * stays visually distinct from actual newline characters in diff views.
+ */
+export function escapePropertiesDiffValue(val: string): string {
+  return val
+    .replace(/\\/g, '\\\\')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t');
+}
+
 export function buildPrePublishDiffTexts(namespace: OpenNamespaceDTO | undefined): {
   original: string;
   modified: string;
@@ -143,10 +155,10 @@ export function buildPrePublishDiffTexts(namespace: OpenNamespaceDTO | undefined
 
     if (!ext?.isNewlyAdded) {
       const oldVal = ext?.isModified || ext?.isDeleted ? (ext.oldValue ?? '') : (item.value ?? '');
-      originalLines.push(`${item.key} = ${oldVal.replace(/\n/g, '\\n')}`);
+      originalLines.push(`${item.key} = ${escapePropertiesDiffValue(oldVal)}`);
     }
     if (!ext?.isDeleted) {
-      modifiedLines.push(`${item.key} = ${(item.value ?? '').replace(/\n/g, '\\n')}`);
+      modifiedLines.push(`${item.key} = ${escapePropertiesDiffValue(item.value ?? '')}`);
     }
   }
 
@@ -169,7 +181,7 @@ export function serializeConfigurationsToText(
   }
   return Object.keys(configurations)
     .sort((a, b) => a.localeCompare(b))
-    .map((key) => `${key} = ${(configurations[key] ?? '').replace(/\n/g, '\\n')}`)
+    .map((key) => `${key} = ${escapePropertiesDiffValue(configurations[key] ?? '')}`)
     .join('\n');
 }
 

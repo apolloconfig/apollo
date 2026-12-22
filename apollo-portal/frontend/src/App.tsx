@@ -15,7 +15,7 @@
  */
 import { StyleProvider } from '@ant-design/cssinjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, ConfigProvider, Spin, theme } from 'antd';
+import { App as AntdApp, Button, ConfigProvider, Result, Spin, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCNLocale from 'antd/locale/zh_CN';
 import { useEffect, useMemo, useState } from 'react';
@@ -82,6 +82,7 @@ function AuthenticatedPortal({
   onPrimaryColorChange,
   onResetPrimaryColor,
 }: PortalProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [prefixReady, setPrefixReady] = useState(false);
@@ -93,7 +94,13 @@ function AuthenticatedPortal({
     void loadPrefixPath().finally(() => setPrefixReady(true));
   }, []);
 
-  const { data: currentUser, isLoading: userLoading } = useQuery({
+  const {
+    data: currentUser,
+    isLoading: userLoading,
+    isError: userError,
+    error: userErrorObj,
+    refetch: refetchUser,
+  } = useQuery({
     queryKey: ['current-user'],
     queryFn: fetchCurrentUser,
     enabled: prefixReady,
@@ -137,6 +144,25 @@ function AuthenticatedPortal({
   });
 
   const favoriteAppIds = useMemo(() => new Set(favorites.map((f) => f.appId)), [favorites]);
+
+  if (userError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center px-4">
+        <Result
+          status="error"
+          title={t('errors.loadUserTitle')}
+          subTitle={
+            userErrorObj instanceof Error ? userErrorObj.message : t('errors.requestFailed')
+          }
+          extra={
+            <Button type="primary" onClick={() => void refetchUser()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   if (!prefixReady || userLoading || !currentUser) {
     return (
