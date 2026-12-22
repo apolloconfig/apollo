@@ -167,6 +167,29 @@ export function MonacoDiffViewer({
     }
   }, [wrapLines]);
 
+  // Detach DiffEditorWidget models BEFORE disposing them to prevent both
+  // monaco-editor@0.52's "TextModel got disposed before DiffEditorWidget model got reset"
+  // error and orphaned TextModel leaks across modal/route unmounts.
+  useEffect(() => {
+    return () => {
+      const editor = diffEditorRef.current;
+      diffEditorRef.current = null;
+      if (!editor) return;
+      const model = editor.getModel();
+      try {
+        editor.setModel(null);
+      } catch {
+        // Editor may already be disposed
+      }
+      if (model?.original && !model.original.isDisposed()) {
+        model.original.dispose();
+      }
+      if (model?.modified && !model.modified.isDisposed()) {
+        model.modified.dispose();
+      }
+    };
+  }, []);
+
   return (
     <div className="flex flex-col">
       {showControls && (

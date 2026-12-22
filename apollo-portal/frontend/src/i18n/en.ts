@@ -126,6 +126,11 @@ export const en = {
     logoutBanner: 'You have been signed out successfully.',
     legacyLink: 'Use legacy sign-in page',
     csrfMissing: 'Initializing security token...',
+    csrfErrorTitle: 'Unable to initialize form sign-in',
+    csrfErrorDesc:
+      'Security token could not be loaded (your portal may use SSO / OIDC, or the server was temporarily unreachable).',
+    retryInit: 'Retry',
+    ssoEntry: 'Continue via Portal / SSO Entry',
   },
   commandPalette: {
     title: 'Quick Switcher',
@@ -164,6 +169,8 @@ export const en = {
     emptyMine: 'You do not own any applications yet.',
     emptyFavorites: 'No favorite applications yet. Star an app for quick access.',
     emptyAll: 'No matching applications found.',
+    loadMore: 'Load more applications',
+    showingCount: 'Showing {{shown}} of {{total}}',
   },
   workbench: {
     environment: 'Environment',
@@ -242,6 +249,10 @@ export const en = {
     noChangesToPublish: 'No unpublished changes',
     lockedBy: 'Locked by {{user}} — publish or revoke changes to unlock.',
     lockedReadOnlyHint: 'Another user currently holds the edit lock on this namespace.',
+    lockedReviewPublishHint:
+      'Another authorized reviewer may review and publish these changes, or the editor may revoke drafts.',
+    lockedSelfPublishDisabled:
+      'Two-person review lock is active: you modified this namespace and cannot self-publish.',
     revokeChanges: 'Revoke Drafts',
     revokeConfirmTitle: 'Revoke all unpublished changes?',
     revokeConfirmDesc:
@@ -324,6 +335,7 @@ export const en = {
     confirmPublish: 'Confirm Publish',
     publishSuccess: 'Release published successfully',
     emergencyPublish: 'Emergency Publish',
+    emergencyPublishRequired: 'Check Emergency Publish to publish your own locked modifications.',
     lockedSelfWarning:
       'You are the last modifier of this namespace. If emergency publish is enabled, you may check Emergency Publish below.',
     noPreviousRelease: 'First release for this namespace',
@@ -379,6 +391,8 @@ export const en = {
     unauthorizedRedirect: 'Session expired. Redirecting to sign in...',
     loadAppsFailed: 'Failed to load applications',
     loadWorkbenchFailed: 'Failed to load workspace data',
+    loadUserTitle: 'Failed to load user session',
+    retryBtn: 'Retry',
   },
   grayscale: {
     emptyTitle: 'No Active Grayscale Branch',

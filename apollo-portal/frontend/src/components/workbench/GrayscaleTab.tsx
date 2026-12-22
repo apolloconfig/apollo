@@ -167,6 +167,7 @@ export function GrayscaleTab({
   const [mergeForm] = Form.useForm<ReleaseFormValues>();
 
   const watchedApplyAll = Form.useWatch('applyAll', ruleForm) ?? false;
+  const watchedGrayEmergency = Form.useWatch('isEmergencyPublish', publishForm) ?? false;
 
   useEffect(() => {
     setItemsViewMode(isProps ? 'table' : 'text');
@@ -233,11 +234,23 @@ export function GrayscaleTab({
   const masterDraftCount = masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
   const ruleItems = branchRules?.ruleItems ?? [];
 
+  const lockedBySelf = Boolean(
+    branchLock?.isLocked &&
+      branchLock.lockedBy &&
+      currentUser?.userId &&
+      branchLock.lockedBy === currentUser.userId,
+  );
   const lockedByOther = Boolean(
     branchLock?.isLocked &&
       branchLock.lockedBy &&
       currentUser?.userId &&
       branchLock.lockedBy !== currentUser.userId,
+  );
+  const grayPublishBlockedBySelfLock = Boolean(
+    lockedBySelf && !branchLock?.isEmergencyPublishAllowed,
+  );
+  const grayModalSelfPublishBlocked = Boolean(
+    lockedBySelf && (!branchLock?.isEmergencyPublishAllowed || !watchedGrayEmergency),
   );
 
   // Mutations
@@ -751,24 +764,30 @@ export function GrayscaleTab({
             {t('common.refresh')}
           </Button>
 
-          <Button
-            size="small"
-            type="primary"
-            icon={<CloudUploadOutlined />}
-            disabled={branchDraftCount === 0 || lockedByOther}
-            onClick={() => {
-              publishForm.setFieldsValue({
-                releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray`,
-                releaseComment: '',
-                isEmergencyPublish: false,
-                deleteBranch: false,
-              });
-              setPublishModalOpen(true);
-            }}
-            data-testid="gray-publish-btn"
+          <Tooltip
+            title={
+              grayPublishBlockedBySelfLock ? t('workbench.lockedSelfPublishDisabled') : undefined
+            }
           >
-            {t('grayscale.grayPublish')}
-          </Button>
+            <Button
+              size="small"
+              type="primary"
+              icon={<CloudUploadOutlined />}
+              disabled={branchDraftCount === 0 || grayPublishBlockedBySelfLock}
+              onClick={() => {
+                publishForm.setFieldsValue({
+                  releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray`,
+                  releaseComment: '',
+                  isEmergencyPublish: false,
+                  deleteBranch: false,
+                });
+                setPublishModalOpen(true);
+              }}
+              data-testid="gray-publish-btn"
+            >
+              {t('grayscale.grayPublish')}
+            </Button>
+          </Tooltip>
 
           <Button
             size="small"
@@ -1133,6 +1152,7 @@ export function GrayscaleTab({
         }
         width={980}
         okText={t('grayscale.grayPublish')}
+        okButtonProps={{ disabled: grayModalSelfPublishBlocked }}
         cancelText={t('common.cancel')}
         confirmLoading={publishGrayMutation.isPending}
         onCancel={() => setPublishModalOpen(false)}
@@ -1140,6 +1160,7 @@ export function GrayscaleTab({
         destroyOnHidden
       >
         <div className="flex flex-col gap-3 mt-3">
+          {lockedBySelf && <Alert type="warning" showIcon title={t('publish.lockedSelfWarning')} />}
           <div
             className="rounded-lg overflow-hidden"
             style={{ border: `1px solid ${token.colorBorderSecondary}` }}
@@ -1168,7 +1189,7 @@ export function GrayscaleTab({
             <Form.Item name="releaseComment" label={t('publish.releaseComment')}>
               <Input data-testid="gray-publish-comment-input" />
             </Form.Item>
-            {branchLock?.isLocked && branchLock.isEmergencyPublishAllowed && (
+            {lockedBySelf && branchLock?.isEmergencyPublishAllowed && (
               <Form.Item
                 name="isEmergencyPublish"
                 valuePropName="checked"

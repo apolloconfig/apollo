@@ -337,12 +337,19 @@ export class AgentBrowser {
 
   isVisible(selector) {
     const resp = this.exec(['is', 'visible', selector], { allowFailure: true });
-    return Boolean(resp?.visible ?? resp?.data?.visible);
+    if (resp && resp.success === false) {
+      const errMsg = String(resp.error || '');
+      if (/element not found/i.test(errMsg)) {
+        return false;
+      }
+      throw new Error(`agent-browser is visible ${selector} failed: ${errMsg}`);
+    }
+    return Boolean(resp?.visible);
   }
 
   isEnabled(selector) {
-    const resp = this.exec(['is', 'enabled', selector], { allowFailure: true });
-    return Boolean(resp?.enabled ?? resp?.data?.enabled);
+    const data = this.exec(['is', 'enabled', selector]);
+    return Boolean(data?.enabled);
   }
 
   click(selector) {

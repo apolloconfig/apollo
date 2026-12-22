@@ -46,6 +46,7 @@ import type { OpenNamespaceDTO } from '@/api/types';
 import { MonacoDiffViewer } from '@/components/MonacoConfigEditor';
 import type { ThemePreset } from '@/theme/presets';
 import {
+  escapePropertiesDiffValue,
   extractNamespaceSourceText,
   formatToMonacoLanguage,
   isPropertiesFormat,
@@ -79,7 +80,7 @@ function buildTargetDiffText(ns?: OpenNamespaceDTO): string {
     .filter((i) => i.key !== '' && !i.extendInfo?.isDeleted)
     .slice()
     .sort((a, b) => a.key.localeCompare(b.key))
-    .map((i) => `${i.key} = ${(i.value ?? '').replace(/\n/g, '\\n')}`)
+    .map((i) => `${i.key} = ${escapePropertiesDiffValue(i.value ?? '')}`)
     .join('\n');
 }
 

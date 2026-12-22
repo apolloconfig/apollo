@@ -46,7 +46,19 @@ import {
   fetchSingleNamespace,
   syncNamespaceItems,
 } from '@/api/phase2';
-import type { OpenItemDiffDTO, OpenItemDTO, OpenNamespaceIdentifier } from '@/api/types';
+import type {
+  OpenItemDiffDTO,
+  OpenItemDTO,
+  OpenNamespaceIdentifier,
+  OpenNamespaceSyncDTO,
+} from '@/api/types';
+
+interface SyncPreviewSnapshot {
+  sourceEnv: string;
+  sourceCluster: string;
+  sourceNs: string;
+  syncItems: OpenNamespaceSyncDTO['syncItems'];
+}
 
 export function ConfigSyncPage() {
   const { t } = useTranslation();
@@ -64,6 +76,7 @@ export function ConfigSyncPage() {
   const [skipOverwrites, setSkipOverwrites] = useState(false);
   const [step, setStep] = useState<0 | 1>(0);
   const [diffResults, setDiffResults] = useState<OpenItemDiffDTO[]>([]);
+  const [previewSnapshot, setPreviewSnapshot] = useState<SyncPreviewSnapshot | null>(null);
   const [syncCompletedTargets, setSyncCompletedTargets] = useState<OpenNamespaceIdentifier[]>([]);
 
   const { data: envClusters = [], isLoading: envLoading } = useQuery({
@@ -132,8 +145,16 @@ export function ConfigSyncPage() {
     setSelectedKeys(activeSourceItems.map((i) => i.key));
     setStep(0);
     setDiffResults([]);
+    setPreviewSnapshot(null);
     setSyncCompletedTargets([]);
   }, [activeSourceItems]);
+
+  const invalidatePreview = () => {
+    setStep(0);
+    setDiffResults([]);
+    setPreviewSnapshot(null);
+    setSyncCompletedTargets([]);
+  };
 
   const availableTargets = useMemo(
     () => clusterPairs.filter((p) => !(p.env === sourceEnv && p.cluster === sourceCluster)),
@@ -146,7 +167,7 @@ export function ConfigSyncPage() {
     setTargetPairs((prev) => prev.filter((k) => validSet.has(k)));
   }, [availableTargets]);
 
-  const buildPayload = (excludeOverwriteKeys?: Set<string>) => {
+  const buildPayload = (): OpenNamespaceSyncDTO => {
     const syncToNamespaces: OpenNamespaceIdentifier[] = targetPairs.map((pair) => {
       const [env, clusterName] = pair.split('::');
       return {
@@ -158,7 +179,7 @@ export function ConfigSyncPage() {
     });
     const selectedSet = new Set(selectedKeys);
     const syncItems = activeSourceItems
-      .filter((i) => selectedSet.has(i.key) && !excludeOverwriteKeys?.has(i.key))
+      .filter((i) => selectedSet.has(i.key))
       .map((i) => ({
         key: i.key,
         value: i.value ?? '',
@@ -170,16 +191,26 @@ export function ConfigSyncPage() {
   };
 
   const previewMutation = useMutation({
-    mutationFn: () =>
-      diffSyncItems({
+    mutationFn: async () => {
+      const payload = buildPayload();
+      const snapshot: SyncPreviewSnapshot = {
+        sourceEnv,
+        sourceCluster,
+        sourceNs,
+        syncItems: payload.syncItems,
+      };
+      const diffs = await diffSyncItems({
         env: sourceEnv,
         appId,
         clusterName: sourceCluster,
         namespaceName: sourceNs,
-        payload: buildPayload(),
-      }),
-    onSuccess: (diffs) => {
-      setDiffResults(diffs ?? []);
+        payload,
+      });
+      return { diffs: diffs ?? [], snapshot };
+    },
+    onSuccess: ({ diffs, snapshot }) => {
+      setDiffResults(diffs);
+      setPreviewSnapshot(snapshot);
       setStep(1);
       setSyncCompletedTargets([]);
     },
@@ -190,23 +221,53 @@ export function ConfigSyncPage() {
 
   const syncMutation = useMutation({
     mutationFn: async () => {
-      const overwriteKeys = new Set<string>();
+      if (!previewSnapshot) {
+        throw new Error(t('errors.requestFailed'));
+      }
+      const syncedTargets: OpenNamespaceIdentifier[] = [];
+
       if (skipOverwrites) {
-        for (const d of diffResults) {
-          for (const upd of d.updateItems ?? []) {
-            overwriteKeys.add(upd.key);
-          }
+        // Compute non-overwritten keys independently per target so overwriting keys
+        // in one target never suppress creating missing keys in another target.
+        for (const diff of diffResults) {
+          const targetOverwriteKeys = new Set((diff.updateItems ?? []).map((item) => item.key));
+          const targetCreateKeys = new Set((diff.createItems ?? []).map((item) => item.key));
+          const perTargetItems = previewSnapshot.syncItems.filter(
+            (item) => targetCreateKeys.has(item.key) && !targetOverwriteKeys.has(item.key),
+          );
+          if (perTargetItems.length === 0) continue;
+          await syncNamespaceItems({
+            env: previewSnapshot.sourceEnv,
+            appId,
+            clusterName: previewSnapshot.sourceCluster,
+            namespaceName: previewSnapshot.sourceNs,
+            payload: {
+              syncToNamespaces: [diff.namespace],
+              syncItems: perTargetItems,
+            },
+          });
+          syncedTargets.push(diff.namespace);
+        }
+      } else {
+        const targetsWithChanges = diffResults
+          .filter((d) => (d.createItems?.length ?? 0) + (d.updateItems?.length ?? 0) > 0)
+          .map((d) => d.namespace);
+        if (targetsWithChanges.length > 0) {
+          await syncNamespaceItems({
+            env: previewSnapshot.sourceEnv,
+            appId,
+            clusterName: previewSnapshot.sourceCluster,
+            namespaceName: previewSnapshot.sourceNs,
+            payload: {
+              syncToNamespaces: targetsWithChanges,
+              syncItems: previewSnapshot.syncItems,
+            },
+          });
+          syncedTargets.push(...targetsWithChanges);
         }
       }
-      const payload = buildPayload(overwriteKeys);
-      await syncNamespaceItems({
-        env: sourceEnv,
-        appId,
-        clusterName: sourceCluster,
-        namespaceName: sourceNs,
-        payload,
-      });
-      return payload.syncToNamespaces;
+
+      return syncedTargets;
     },
     onSuccess: (targets) => {
       message.success(t('syncPage.syncSuccess'));
@@ -332,6 +393,7 @@ export function ConfigSyncPage() {
                   const [env, cluster] = val.split('::');
                   setSourceEnv(env);
                   setSourceCluster(cluster);
+                  invalidatePreview();
                 }}
                 options={clusterPairs.map((p) => ({ value: p.key, label: p.label }))}
                 data-testid="sync-source-cluster"
@@ -345,7 +407,10 @@ export function ConfigSyncPage() {
               <Select
                 className="w-full"
                 value={sourceNs || undefined}
-                onChange={setSourceNs}
+                onChange={(ns) => {
+                  setSourceNs(ns);
+                  invalidatePreview();
+                }}
                 options={namespacesMeta.map((n) => ({
                   value: n.namespaceName,
                   label: n.namespaceName,
@@ -362,7 +427,10 @@ export function ConfigSyncPage() {
                 mode="multiple"
                 className="w-full"
                 value={targetPairs}
-                onChange={setTargetPairs}
+                onChange={(vals) => {
+                  setTargetPairs(vals);
+                  invalidatePreview();
+                }}
                 placeholder={t('syncPage.targetsPlaceholder')}
                 options={availableTargets.map((p) => ({ value: p.key, label: p.label }))}
                 data-testid="sync-targets-select"
@@ -409,7 +477,10 @@ export function ConfigSyncPage() {
             <Space wrap size={12}>
               <Checkbox
                 checked={skipOverwrites}
-                onChange={(e) => setSkipOverwrites(e.target.checked)}
+                onChange={(e) => {
+                  setSkipOverwrites(e.target.checked);
+                  setSyncCompletedTargets([]);
+                }}
                 data-testid="sync-skip-overwrites"
               >
                 {t('syncPage.skipOverwrites')}
@@ -420,11 +491,12 @@ export function ConfigSyncPage() {
             </Space>
 
             <Space>
-              <Button onClick={() => setStep(0)}>{t('syncPage.backBtn')}</Button>
+              <Button onClick={invalidatePreview}>{t('syncPage.backBtn')}</Button>
               <Button
                 type="primary"
                 icon={<SyncOutlined />}
                 disabled={
+                  !previewSnapshot ||
                   diffResults.reduce(
                     (acc, d) =>
                       acc +

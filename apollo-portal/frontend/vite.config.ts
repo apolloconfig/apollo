@@ -19,6 +19,13 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type ProxyOptions } from 'vite';
 
 const APOLLO_PORTAL_TARGET = process.env.APOLLO_PORTAL_URL || 'http://127.0.0.1:8070';
+const APOLLO_CONTEXT_PATH = (() => {
+  try {
+    return new URL(APOLLO_PORTAL_TARGET).pathname.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+})();
 
 const proxyPaths = [
   '/openapi',
@@ -59,8 +66,15 @@ const proxyPaths = [
   '/views',
 ];
 
+const allProxyKeys = Array.from(
+  new Set([
+    ...proxyPaths,
+    ...(APOLLO_CONTEXT_PATH ? proxyPaths.map((p) => `${APOLLO_CONTEXT_PATH}${p}`) : []),
+  ]),
+);
+
 const proxyConfig: Record<string, ProxyOptions> = Object.fromEntries(
-  proxyPaths.map((p) => [
+  allProxyKeys.map((p) => [
     p,
     {
       target: APOLLO_PORTAL_TARGET,
@@ -73,18 +87,22 @@ const proxyConfig: Record<string, ProxyOptions> = Object.fromEntries(
           if (location?.startsWith(APOLLO_PORTAL_TARGET)) {
             proxyRes.headers.location = location.slice(APOLLO_PORTAL_TARGET.length) || '/';
           }
+          const normalizedLoc =
+            APOLLO_CONTEXT_PATH && proxyRes.headers.location?.startsWith(APOLLO_CONTEXT_PATH)
+              ? proxyRes.headers.location.slice(APOLLO_CONTEXT_PATH.length) || '/'
+              : proxyRes.headers.location;
           // Keep Vite dev redirects on the SPA login hash route cleanly
           if (
-            proxyRes.headers.location === '/v2/signin?error' ||
-            proxyRes.headers.location === '/v2/signin?logout' ||
-            proxyRes.headers.location === '/v2/signin'
+            normalizedLoc === '/v2/signin?error' ||
+            normalizedLoc === '/v2/signin?logout' ||
+            normalizedLoc === '/v2/signin'
           ) {
-            const qs = proxyRes.headers.location.includes('?')
-              ? proxyRes.headers.location.slice(proxyRes.headers.location.indexOf('?'))
+            const qs = normalizedLoc.includes('?')
+              ? normalizedLoc.slice(normalizedLoc.indexOf('?'))
               : '';
             proxyRes.headers.location = `/${qs}#/signin`;
           }
-          if (proxyRes.headers.location === '/v2/' || proxyRes.headers.location === '/v2') {
+          if (normalizedLoc === '/v2/' || normalizedLoc === '/v2') {
             proxyRes.headers.location = '/';
           }
         });

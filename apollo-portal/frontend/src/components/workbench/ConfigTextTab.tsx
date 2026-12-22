@@ -16,7 +16,7 @@
 import { CheckCircleOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons';
 import { useMutation } from '@tanstack/react-query';
 import { Alert, App as AntdApp, Button, Space, Tag, Typography } from 'antd';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { saveNamespaceText, validateNamespaceSyntax } from '@/api/config';
 import type { OpenNamespaceDTO } from '@/api/types';
@@ -56,8 +56,10 @@ export function ConfigTextTab({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const draftRevisionRef = useRef(0);
 
   useEffect(() => {
+    draftRevisionRef.current += 1;
     setDraftText(serverText);
     setSyntaxFeedback(null);
   }, [serverText]);
@@ -67,20 +69,24 @@ export function ConfigTextTab({
   const normalizedFormat = normalizeFormat(namespace.format);
 
   const validateMutation = useMutation({
-    mutationFn: () =>
-      validateNamespaceSyntax({
+    mutationFn: async (revision: number) => {
+      await validateNamespaceSyntax({
         env,
         appId,
         clusterName,
         namespaceName: namespace.namespaceName,
         configText: draftText,
         format: normalizedFormat,
-      }),
-    onSuccess: () => {
+      });
+      return revision;
+    },
+    onSuccess: (revision) => {
+      if (revision !== draftRevisionRef.current) return;
       setSyntaxFeedback({ type: 'success', text: t('configText.syntaxValid') });
       message.success(t('configText.syntaxValid'));
     },
-    onError: (err: Error) => {
+    onError: (err: Error, revision) => {
+      if (revision !== draftRevisionRef.current) return;
       setSyntaxFeedback({
         type: 'error',
         text: err.message || t('configText.syntaxInvalid'),
@@ -135,6 +141,7 @@ export function ConfigTextTab({
               size="middle"
               icon={<UndoOutlined />}
               onClick={() => {
+                draftRevisionRef.current += 1;
                 setDraftText(serverText);
                 setSyntaxFeedback(null);
               }}
@@ -146,7 +153,7 @@ export function ConfigTextTab({
           <Button
             icon={<CheckCircleOutlined />}
             loading={validateMutation.isPending}
-            onClick={() => validateMutation.mutate()}
+            onClick={() => validateMutation.mutate(draftRevisionRef.current)}
             data-testid="syntax-check-btn"
           >
             {t('configText.syntaxCheck')}
@@ -183,6 +190,7 @@ export function ConfigTextTab({
         <MonacoCodeEditor
           value={draftText}
           onChange={(val) => {
+            draftRevisionRef.current += 1;
             setDraftText(val);
             if (syntaxFeedback) setSyntaxFeedback(null);
           }}

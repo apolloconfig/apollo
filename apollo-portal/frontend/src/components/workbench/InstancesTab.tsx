@@ -210,7 +210,11 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
           />
         </Space>
 
-        <Button icon={<ReloadOutlined />} onClick={handleRefresh}>
+        <Button
+          icon={<ReloadOutlined />}
+          onClick={handleRefresh}
+          data-testid="instances-refresh-btn"
+        >
           {t('common.refresh')}
         </Button>
       </div>

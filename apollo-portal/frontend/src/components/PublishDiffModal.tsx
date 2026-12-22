@@ -59,10 +59,14 @@ export function PublishDiffModal({
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const [form] = Form.useForm<PublishFormValues>();
+  const watchedEmergency = Form.useWatch('isEmergencyPublish', form) ?? false;
 
   const diffData = useMemo(() => buildPrePublishDiffTexts(namespace), [namespace]);
   const isSelfLocked = Boolean(
     lock?.isLocked && lock.lockedBy && currentUser?.userId && lock.lockedBy === currentUser.userId,
+  );
+  const selfPublishBlocked = Boolean(
+    isSelfLocked && (!lock?.isEmergencyPublishAllowed || !watchedEmergency),
   );
 
   useEffect(() => {
@@ -114,6 +118,7 @@ export function PublishDiffModal({
       }
       width={1040}
       okText={t('publish.confirmPublish')}
+      okButtonProps={{ disabled: selfPublishBlocked }}
       cancelText={t('common.cancel')}
       confirmLoading={mutation.isPending}
       onCancel={onClose}

@@ -29,9 +29,9 @@ services:
       dockerfile: scripts/dev/Dockerfile.modern-ui
     container_name: apollo-modern-ui
     ports:
-      - "8070:8070"
-      - "8080:8080"
-      - "8090:8090"
+      - "${APOLLO_BIND_HOST:-127.0.0.1}:8070:8070"
+      - "${APOLLO_BIND_HOST:-127.0.0.1}:8080:8080"
+      - "${APOLLO_BIND_HOST:-127.0.0.1}:8090:8090"
     environment:
       SPRING_PROFILES_ACTIVE: "github,database-discovery,auth"
       SPRING_SQL_CONFIG_INIT_MODE: "always"

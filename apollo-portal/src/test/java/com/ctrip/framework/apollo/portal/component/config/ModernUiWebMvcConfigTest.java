@@ -213,6 +213,29 @@ class ModernUiWebMvcConfigTest {
         .endsWith("/signin?#/logout");
   }
 
+  @Test
+  void shouldNotLetCachedV2RequestHijackLegacySignIn() throws Exception {
+    // Unauthenticated visit to /v2/ caches /v2/ in the session
+    HttpResponse<String> unauthV2 = send(request("/v2/"));
+    assertThat(unauthV2.statusCode()).isEqualTo(302);
+    assertThat(unauthV2.headers().firstValue(HttpHeaders.LOCATION)).contains("/v2/signin");
+    String sessionCookie = extractSessionCookie(unauthV2);
+
+    // User instead logs in through legacy /signin (without ui=v2) -> MUST land on /, NOT /v2/
+    HttpResponse<String> legacySigninPage =
+        send(request("/signin").header(HttpHeaders.COOKIE, sessionCookie));
+    assertThat(legacySigninPage.statusCode()).isEqualTo(200);
+    String csrf = URLEncoder.encode(extractPattern(CSRF_INPUT_PATTERN, legacySigninPage.body()),
+        StandardCharsets.UTF_8);
+
+    HttpResponse<String> legacyLogin = send(request("/signin")
+        .header(HttpHeaders.COOKIE, sessionCookie)
+        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+        .POST(HttpRequest.BodyPublishers.ofString("username=apollo&password=admin&_csrf=" + csrf)));
+    assertThat(legacyLogin.statusCode()).isEqualTo(302);
+    assertThat(legacyLogin.headers().firstValue(HttpHeaders.LOCATION)).contains("/");
+  }
+
   private HttpRequest.Builder request(String path) {
     return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
         .timeout(Duration.ofSeconds(10));
