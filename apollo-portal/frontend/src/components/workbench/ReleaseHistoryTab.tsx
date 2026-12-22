@@ -20,7 +20,7 @@ import {
   RollbackOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Empty, Input, Modal, Skeleton, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -71,6 +71,70 @@ function getOperationMeta(
   }
 }
 
+const HISTORY_PAGE_SIZE = 50;
+const MAX_PARENT_SCAN_PAGES = 10;
+
+async function fetchMergedBranchHistories(params: {
+  env: string;
+  appId: string;
+  parentClusterName: string;
+  branchName: string;
+  namespaceName: string;
+}): Promise<ReleaseHistoryBO[]> {
+  const { env, appId, parentClusterName, branchName, namespaceName } = params;
+
+  // ReleaseService.rollbackTo stores gray rollback records under the branch cluster,
+  // while ReleaseService.branchRelease stores gray publish records under the parent cluster.
+  const branchOwnPromise = fetchReleaseHistories({
+    env,
+    appId,
+    clusterName: branchName,
+    namespaceName,
+    page: 0,
+    size: HISTORY_PAGE_SIZE,
+  }).catch(() => [] as ReleaseHistoryBO[]);
+
+  // Scan parent cluster pages beyond page 0 so branch releases are still found
+  // even when the master cluster has >50 releases.
+  const parentMatched: ReleaseHistoryBO[] = [];
+  for (let page = 0; page < MAX_PARENT_SCAN_PAGES; page++) {
+    const batch = await fetchReleaseHistories({
+      env,
+      appId,
+      clusterName: parentClusterName,
+      namespaceName,
+      page,
+      size: HISTORY_PAGE_SIZE,
+    });
+    for (const entry of batch) {
+      if (entry.branchName === branchName) {
+        parentMatched.push(entry);
+      }
+    }
+    if (batch.length < HISTORY_PAGE_SIZE || parentMatched.length >= HISTORY_PAGE_SIZE) {
+      break;
+    }
+  }
+
+  const branchOwn = await branchOwnPromise;
+  const deduped = new Map<string, ReleaseHistoryBO>();
+  for (const entry of [...parentMatched, ...branchOwn]) {
+    const key = entry.id
+      ? `id:${entry.id}`
+      : `${entry.releaseId}:${entry.operation}:${entry.releaseTime ?? ''}`;
+    if (!deduped.has(key)) {
+      deduped.set(key, entry);
+    }
+  }
+
+  return Array.from(deduped.values()).sort((a, b) => {
+    const ta = a.releaseTime ? Date.parse(a.releaseTime) : 0;
+    const tb = b.releaseTime ? Date.parse(b.releaseTime) : 0;
+    if (tb !== ta) return tb - ta;
+    return (b.id ?? 0) - (a.id ?? 0);
+  });
+}
+
 export function ReleaseHistoryTab({
   env,
   appId,
@@ -82,6 +146,7 @@ export function ReleaseHistoryTab({
   onRolledBack,
 }: ReleaseHistoryTabProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [searchText, setSearchText] = useState('');
   const [inspectTarget, setInspectTarget] = useState<ReleaseHistoryBO | null>(null);
   const [rollbackTarget, setRollbackTarget] = useState<{
@@ -91,27 +156,33 @@ export function ReleaseHistoryTab({
 
   const activeCluster = branchName || clusterName;
 
-  // ReleaseService.branchRelease records gray release histories under the parent clusterName
-  // with the child branch stored in `branchName`, whereas active releases live under `activeCluster`.
   const {
     data: histories = [],
     isLoading,
     refetch,
   } = useQuery({
-    queryKey: ['release-histories', env, appId, clusterName, namespaceName],
+    queryKey: ['release-histories', env, appId, clusterName, namespaceName, branchName ?? 'master'],
     queryFn: () =>
-      fetchReleaseHistories({
-        env,
-        appId,
-        clusterName,
-        namespaceName,
-        page: 0,
-        size: 50,
-      }),
+      branchName
+        ? fetchMergedBranchHistories({
+            env,
+            appId,
+            parentClusterName: clusterName,
+            branchName,
+            namespaceName,
+          })
+        : fetchReleaseHistories({
+            env,
+            appId,
+            clusterName,
+            namespaceName,
+            page: 0,
+            size: HISTORY_PAGE_SIZE,
+          }),
   });
 
   const { data: activeReleases = [], refetch: refetchActive } = useQuery({
-    queryKey: ['active-releases', env, appId, activeCluster, namespaceName],
+    queryKey: ['active-releases', env, appId, activeCluster, namespaceName, 0, 5],
     queryFn: () =>
       fetchActiveReleases({
         env,
@@ -143,22 +214,17 @@ export function ReleaseHistoryTab({
     enabled: Boolean(inspectTarget && inspectBaseId > 0),
   });
 
-  const scopedHistories = useMemo(() => {
-    if (!branchName) return histories;
-    return histories.filter((h) => h.branchName === branchName);
-  }, [histories, branchName]);
-
   const filteredHistories = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return scopedHistories;
-    return scopedHistories.filter(
+    if (!q) return histories;
+    return histories.filter(
       (h) =>
         (h.releaseTitle ?? '').toLowerCase().includes(q) ||
         (h.releaseComment ?? '').toLowerCase().includes(q) ||
         (h.operator ?? '').toLowerCase().includes(q) ||
         (h.operatorDisplayName ?? '').toLowerCase().includes(q),
     );
-  }, [scopedHistories, searchText]);
+  }, [histories, searchText]);
 
   const inspectOriginalText = useMemo(() => {
     if (!inspectTarget || inspectBaseId === 0) return '';
@@ -292,6 +358,17 @@ export function ReleaseHistoryTab({
   const handleRefresh = () => {
     void refetch();
     void refetchActive();
+    void queryClient.invalidateQueries({
+      queryKey: ['active-releases', env, appId, activeCluster, namespaceName],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['release-histories', env, appId, clusterName, namespaceName],
+    });
+    if (branchName) {
+      void queryClient.invalidateQueries({
+        queryKey: ['release-histories', env, appId, branchName, namespaceName],
+      });
+    }
   };
 
   return (

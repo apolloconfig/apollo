@@ -196,18 +196,28 @@ export function GrayscaleTab({
     enabled: hasBranch,
   });
 
-  const { data: masterActiveReleases = [] } = useQuery({
-    queryKey: ['active-releases', env, appId, clusterName, namespaceName],
+  const masterReleaseQuery = useQuery({
+    queryKey: ['active-releases', env, appId, clusterName, namespaceName, 0, 1],
     queryFn: () =>
       fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
   });
+  const masterActiveReleases = masterReleaseQuery.data ?? [];
 
-  const { data: branchActiveReleases = [], refetch: refetchBranchActive } = useQuery({
-    queryKey: ['active-releases', env, appId, branchName, namespaceName],
+  const branchReleaseQuery = useQuery({
+    queryKey: ['active-releases', env, appId, branchName, namespaceName, 0, 1],
     queryFn: () =>
       fetchActiveReleases({ env, appId, clusterName: branchName, namespaceName, page: 0, size: 1 }),
     enabled: hasBranch,
   });
+  const branchActiveReleases = branchReleaseQuery.data ?? [];
+
+  const releasesReady =
+    masterReleaseQuery.isSuccess &&
+    !masterReleaseQuery.isFetching &&
+    branchReleaseQuery.isSuccess &&
+    !branchReleaseQuery.isFetching;
+  const releasesLoading = masterReleaseQuery.isFetching || branchReleaseQuery.isFetching;
+  const releasesError = masterReleaseQuery.isError || branchReleaseQuery.isError;
 
   const latestBranchReleaseId = branchActiveReleases[0]?.id;
   const { data: branchInstancesPage, isLoading: branchInstancesLoading } = useQuery({
@@ -221,9 +231,19 @@ export function GrayscaleTab({
     void refetchBranch();
     void refetchRules();
     void refetchBranchLock();
-    void refetchBranchActive();
+    void masterReleaseQuery.refetch();
+    void branchReleaseQuery.refetch();
+    void queryClient.invalidateQueries({
+      queryKey: ['active-releases', env, appId, clusterName, namespaceName],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['active-releases', env, appId, branchName, namespaceName],
+    });
     void queryClient.invalidateQueries({
       queryKey: ['release-histories', env, appId, clusterName, namespaceName],
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['release-histories', env, appId, branchName, namespaceName],
     });
   };
 
@@ -781,14 +801,19 @@ export function GrayscaleTab({
 
           <Tooltip
             title={
-              grayPublishBlockedBySelfLock ? t('workbench.lockedSelfPublishDisabled') : undefined
+              grayPublishBlockedBySelfLock
+                ? t('workbench.lockedSelfPublishDisabled')
+                : releasesError
+                  ? t('errors.requestFailed')
+                  : undefined
             }
           >
             <Button
               size="small"
               type="primary"
               icon={<CloudUploadOutlined />}
-              disabled={branchDraftCount === 0 || grayPublishBlockedBySelfLock}
+              loading={releasesLoading && branchDraftCount > 0}
+              disabled={branchDraftCount === 0 || grayPublishBlockedBySelfLock || !releasesReady}
               onClick={() => {
                 publishForm.setFieldsValue({
                   releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray`,
@@ -804,23 +829,26 @@ export function GrayscaleTab({
             </Button>
           </Tooltip>
 
-          <Button
-            size="small"
-            icon={<MergeCellsOutlined />}
-            disabled={masterDraftCount > 0}
-            onClick={() => {
-              mergeForm.setFieldsValue({
-                releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray-merge`,
-                releaseComment: '',
-                isEmergencyPublish: false,
-                deleteBranch: true,
-              });
-              setMergeModalOpen(true);
-            }}
-            data-testid="gray-merge-btn"
-          >
-            {t('grayscale.fullMerge')}
-          </Button>
+          <Tooltip title={releasesError ? t('errors.requestFailed') : undefined}>
+            <Button
+              size="small"
+              icon={<MergeCellsOutlined />}
+              loading={releasesLoading && masterDraftCount === 0}
+              disabled={masterDraftCount > 0 || !releasesReady}
+              onClick={() => {
+                mergeForm.setFieldsValue({
+                  releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray-merge`,
+                  releaseComment: '',
+                  isEmergencyPublish: false,
+                  deleteBranch: true,
+                });
+                setMergeModalOpen(true);
+              }}
+              data-testid="gray-merge-btn"
+            >
+              {t('grayscale.fullMerge')}
+            </Button>
+          </Tooltip>
 
           <Popconfirm
             title={t('grayscale.deleteBranchTitle')}
@@ -1168,7 +1196,7 @@ export function GrayscaleTab({
         }
         width={980}
         okText={t('grayscale.grayPublish')}
-        okButtonProps={{ disabled: grayModalSelfPublishBlocked }}
+        okButtonProps={{ disabled: grayModalSelfPublishBlocked || !releasesReady }}
         cancelText={t('common.cancel')}
         confirmLoading={publishGrayMutation.isPending}
         onCancel={() => setPublishModalOpen(false)}
@@ -1229,6 +1257,7 @@ export function GrayscaleTab({
         }
         width={980}
         okText={t('grayscale.fullMerge')}
+        okButtonProps={{ disabled: !releasesReady }}
         cancelText={t('common.cancel')}
         confirmLoading={mergeMutation.isPending}
         onCancel={() => setMergeModalOpen(false)}
