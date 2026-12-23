@@ -19,11 +19,16 @@ package com.ctrip.framework.apollo.biz.repository;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import com.ctrip.framework.apollo.biz.BizTestConfiguration;
 import com.ctrip.framework.apollo.biz.entity.AccessKey;
+import com.ctrip.framework.apollo.biz.entity.Namespace;
 import com.ctrip.framework.apollo.biz.service.AccessKeyService;
+import com.ctrip.framework.apollo.biz.service.AppNamespaceService;
+import com.ctrip.framework.apollo.biz.service.NamespaceService;
+import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.entity.App;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import java.sql.Timestamp;
@@ -34,6 +39,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.FileSystemResource;
@@ -71,6 +78,48 @@ class PostgresqlReleaseCleanupTest {
   private PlatformTransactionManager transactions;
 
   @Test
+  void namespaceCaseCollisionReturnsDuplicateError(@Autowired NamespaceService service) {
+    jdbc.update("""
+        INSERT INTO "Namespace" ("AppId", "ClusterName", "NamespaceName")
+        VALUES ('Billing', 'default', 'Flags')
+        """);
+    Namespace namespace = new Namespace();
+    namespace.setAppId("Billing");
+    namespace.setClusterName("default");
+    namespace.setNamespaceName("flags");
+    namespace.setDataChangeCreatedBy("apollo");
+    namespace.setDataChangeLastModifiedBy("apollo");
+    BadRequestException error =
+        assertThrows(BadRequestException.class, () -> service.save(namespace));
+    assertEquals(BadRequestException.namespaceAlreadyExists("flags").getMessage(),
+        error.getMessage());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void appNamespaceCaseCollisionReturnsDuplicateError(boolean shared,
+      @Autowired AppNamespaceService service) {
+    jdbc.update("""
+        INSERT INTO "AppNamespace" ("AppId", "Name", "IsPublic") VALUES (?, 'Flags', ?)
+        """, shared ? "Other" : "Billing", shared);
+    AppNamespace namespace = new AppNamespace();
+    namespace.setAppId("Billing");
+    namespace.setName("flags");
+    namespace.setFormat("properties");
+    namespace.setPublic(shared);
+    namespace.setDataChangeCreatedBy("apollo");
+    BadRequestException error =
+        assertThrows(BadRequestException.class, () -> service.createAppNamespace(namespace));
+    assertEquals(BadRequestException.appNamespaceAlreadyExists("Billing", "flags").getMessage(),
+        error.getMessage());
+  }
+
+  private int cleanup(List<Long> ids) {
+    var candidates = releases.lockCleanupCandidates(ids);
+    return candidates.isEmpty() ? 0 : releases.deletePhysicallyIfUnreferencedByIdIn(candidates);
+  }
+
+  @Test
   void cleanupPreservesReferencesAndIncludesSoftDeletedRows() {
     jdbc.update("""
         INSERT INTO "Release" ("Id", "ReleaseKey", "Configurations", "IsDeleted") VALUES
@@ -86,12 +135,12 @@ class PostgresqlReleaseCleanupTest {
         INSERT INTO "GrayReleaseRule" ("Id", "ReleaseId", "BranchStatus") VALUES (901, 904, 1)
         """);
 
-    assertEquals(1, releases.deletePhysicallyIfUnreferencedByIdIn(List.of(901L, 902L, 903L, 904L)));
+    assertEquals(1, cleanup(List.of(901L, 902L, 903L, 904L)));
     assertEquals(List.of(902L, 903L, 904L), jdbc.queryForList("""
         SELECT "Id" FROM "Release" WHERE "Id" BETWEEN 901 AND 904 ORDER BY "Id"
         """, Long.class));
     assertEquals(1, history.deletePhysicallyByIdIn(List.of(901L)));
-    assertEquals(2, releases.deletePhysicallyIfUnreferencedByIdIn(List.of(902L, 903L, 904L)));
+    assertEquals(2, cleanup(List.of(902L, 903L, 904L)));
   }
 
   @Test
@@ -107,7 +156,7 @@ class PostgresqlReleaseCleanupTest {
         VALUES (905, 905, '{}')
         """));
     try {
-      assertEquals(0, releases.deletePhysicallyIfUnreferencedByIdIn(List.of(905L)));
+      assertEquals(0, cleanup(List.of(905L)));
     } finally {
       concurrent.executeWithoutResult(
           status -> jdbc.update("DELETE FROM \"ReleaseHistory\" WHERE \"Id\" = 905"));
@@ -129,7 +178,7 @@ class PostgresqlReleaseCleanupTest {
         CompletableFuture<Integer> result =
             CompletableFuture.supplyAsync(() -> separate.execute(cleanupStatus -> {
               backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
-              return releases.deletePhysicallyIfUnreferencedByIdIn(List.of(906L));
+              return cleanup(List.of(906L));
             }));
         awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
         jdbc.update(
@@ -167,7 +216,7 @@ class PostgresqlReleaseCleanupTest {
         CompletableFuture<Integer> result =
             CompletableFuture.supplyAsync(() -> separate.execute(cleanupStatus -> {
               backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
-              return releases.deletePhysicallyIfUnreferencedByIdIn(List.of(908L));
+              return cleanup(List.of(908L));
             }));
         awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
         jdbc.update("""
@@ -204,7 +253,7 @@ class PostgresqlReleaseCleanupTest {
         CompletableFuture<Integer> result =
             CompletableFuture.supplyAsync(() -> separate.execute(cleanupStatus -> {
               backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
-              return releases.deletePhysicallyIfUnreferencedByIdIn(List.of(909L));
+              return cleanup(List.of(909L));
             }));
         awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
         jdbc.update(

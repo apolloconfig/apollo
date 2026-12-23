@@ -220,9 +220,12 @@ public class ReleaseHistoryService {
       transactionManager.execute(new TransactionCallbackWithoutResult() {
         @Override
         protected void doInTransactionWithoutResult(TransactionStatus status) {
+          // Match namespace deletion's Release -> ReleaseHistory lock order.
+          var candidates = releaseRepository.lockCleanupCandidates(releaseIds);
           releaseHistoryRepository.deletePhysicallyByIdIn(releaseHistoryIds);
-          if (!releaseIds.isEmpty()) {
-            releaseRepository.deletePhysicallyIfUnreferencedByIdIn(releaseIds);
+          if (!candidates.isEmpty()) {
+            // Recheck references in a fresh statement after any lock wait.
+            releaseRepository.deletePhysicallyIfUnreferencedByIdIn(candidates);
           }
         }
       });

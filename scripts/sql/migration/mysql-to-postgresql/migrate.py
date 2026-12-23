@@ -110,6 +110,48 @@ def check_case_collisions(source, source_business):
                 )
 
 
+def check_reference_casing(source, source_business):
+    """Check known owners only. External identities need not have a local Users row."""
+    def spellings(table, column, condition="1"):
+        name = mysql_identifier(source_business[table])
+        # DISTINCT under a case-insensitive source collation would hide a bad spelling.
+        with source.cursor() as cursor:
+            cursor.execute(
+                f"SELECT DISTINCT CONVERT({mysql_identifier(column)} USING utf8mb4) "
+                f"COLLATE utf8mb4_bin FROM {name} WHERE {condition}"
+            )
+            return {value for value, in cursor if value is not None}
+
+    def check(owner, key, condition, references):
+        if owner not in source_business:
+            return
+        names = spellings(owner, key, condition)
+        if not names:
+            return
+        folded = {name.lower() for name in names}
+        for table, column in references:
+            if table not in source_business:
+                continue
+            active = "1" if table == "Authorities" else "`IsDeleted` = 0"
+            for value in spellings(table, column, active):
+                if value not in names and value.lower() in folded:
+                    raise MigrationError(
+                        f"{table}.{column}: casing differs from {owner}.{key}; "
+                        "correct the reference before migrating to PostgreSQL"
+                    )
+
+    check("App", "AppId", "`IsDeleted` = 0", [
+        (table, "AppId") for table in
+        ("AccessKey", "Cluster", "AppNamespace", "Namespace", "Release", "GrayReleaseRule")
+    ])
+    check("Users", "Username", "1", [
+        ("UserRole", "UserId"), ("UserToken", "UserId"), ("Authorities", "Username")
+    ])
+    check("AppNamespace", "Name", "`IsDeleted` = 0 AND `IsPublic` = 1", [
+        ("Namespace", "NamespaceName")
+    ])
+
+
 def normalized_row(row, types, is_datetime, source_tz):
     result = []
     for value, data_type, col_is_datetime in zip(row, types, is_datetime, strict=True):
@@ -238,6 +280,7 @@ def migrate(source, target, apply, source_timezone=None):
         raise MigrationError("Expected matching Apollo tables in both databases")
     check_server_config(source, source_business["ServerConfig"])
     check_case_collisions(source, source_business)
+    check_reference_casing(source, source_business)
     relations = sql.SQL(", ").join(map(sql.Identifier, tables))
     target.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE NOWAIT").format(relations))
     # The target must be initialized with the seedless installation script.

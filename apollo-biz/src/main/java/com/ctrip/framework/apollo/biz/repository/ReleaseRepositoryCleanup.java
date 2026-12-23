@@ -22,5 +22,8 @@ import java.util.Collection;
 public interface ReleaseRepositoryCleanup {
   boolean anyRollbackReleaseUnavailable(Collection<Long> ids);
 
+  Collection<Long> lockCleanupCandidates(Collection<Long> ids);
+
+  /** Pass only candidates locked in the same transaction before deleting history. */
   int deletePhysicallyIfUnreferencedByIdIn(Collection<Long> ids);
 }

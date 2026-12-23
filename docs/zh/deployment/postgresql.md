@@ -6,8 +6,8 @@
 
 解压服务安装包后，Config Service 和 Admin Service 安装包仅包含 `sql/postgresql-default/apolloconfigdb.sql`，Portal 安装包仅包含 `sql/postgresql-default/apolloportaldb.sql`。Assembly 安装包将两份脚本一并打包在 JAR 内的 `BOOT-INF/classes/META-INF/sql/profiles/postgresql-default/` 目录下（可通过 `jar xf` 提取，或直接使用对应版本的源码仓库）。下面的命令使用源码目录路径。
 
-    psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
-    psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
+    PGOPTIONS="-c timezone=UTC" psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
+    PGOPTIONS="-c timezone=UTC" psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
 
 Config Service 和 Admin Service 使用 `SPRING_PROFILES_ACTIVE=github,database-discovery,postgresql` 并连接同一个 Config 库。Portal 使用 `SPRING_PROFILES_ACTIVE=github,auth,postgresql` 并连接 Portal 库。请把 `postgresql` 放在最后，以覆盖 `github` 引入的 MySQL 连接初始化设置。
 

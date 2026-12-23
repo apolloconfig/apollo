@@ -47,6 +47,17 @@ public class ReleaseRepositoryCleanupImpl implements ReleaseRepositoryCleanup {
   }
 
   @Override
+  public Collection<Long> lockCleanupCandidates(Collection<Long> ids) {
+    if (ids.isEmpty() || !isPostgreSql()) {
+      return ids;
+    }
+    return entityManager.createNativeQuery("""
+        SELECT "Id" FROM "Release" WHERE "Id" IN (:ids)
+        ORDER BY "Id" FOR UPDATE
+        """, Long.class).setParameter("ids", ids).getResultList();
+  }
+
+  @Override
   public int deletePhysicallyIfUnreferencedByIdIn(Collection<Long> ids) {
     String query = "DELETE FROM `Release` WHERE `Id` IN (:ids) "
         + "AND NOT EXISTS (SELECT 1 FROM `ReleaseHistory` h "
@@ -56,16 +67,6 @@ public class ReleaseRepositoryCleanupImpl implements ReleaseRepositoryCleanup {
         + "AND NOT EXISTS (SELECT 1 FROM `GrayReleaseRule` g "
         + "WHERE g.`IsDeleted` = false AND g.`BranchStatus` = 1 "
         + "AND g.`ReleaseId` = `Release`.`Id`)";
-    if (isPostgreSql()) {
-      // Lock candidates before evaluating the reference guards in a fresh statement snapshot.
-      ids = entityManager.createNativeQuery("""
-          SELECT "Id" FROM "Release" WHERE "Id" IN (:ids)
-          ORDER BY "Id" FOR UPDATE
-          """, Long.class).setParameter("ids", ids).getResultList();
-      if (ids.isEmpty()) {
-        return 0;
-      }
-    }
     var dialect = entityManager.getEntityManagerFactory().unwrap(SessionFactoryImplementor.class)
         .getJdbcServices().getDialect();
     if (dialect.openQuote() != '`') {

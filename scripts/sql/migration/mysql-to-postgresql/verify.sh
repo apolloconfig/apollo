@@ -119,6 +119,55 @@ with connect_mysql("ApolloConfigDB") as source:
         with source.cursor() as cursor:
             cursor.execute("DROP TABLE `_VerifyCaseCluster`")
 
+# Mix correct and incorrect spellings in the same column on case-insensitive MySQL.
+# Exercise the full preflight, including table name folding, before any target writes.
+def reject_reference(database, fixture, table, column, wrong, correct, apply=False):
+    with connect_mysql(database) as source, source.cursor() as cursor:
+        cursor.execute(fixture)
+        row_id = cursor.lastrowid
+        source.commit()
+        try:
+            with psycopg.connect(dbname=database.lower()) as target:
+                try:
+                    migrate(source, target, apply, source_timezone="UTC")
+                    raise AssertionError(f"Expected rejection of {table}.{column}")
+                except MigrationError as error:
+                    assert f"{table}.{column}" in str(error), str(error)
+                    assert wrong not in str(error), str(error)
+        finally:
+            source.rollback()
+            cursor.execute(f"UPDATE `{table}` SET `{column}` = %s WHERE Id = %s", (correct, row_id))
+            source.commit()
+
+with connect_mysql("ApolloConfigDB") as source, source.cursor() as cursor:
+    cursor.execute("INSERT INTO App (AppId) VALUES ('Billing')")
+    cursor.execute("INSERT INTO AppNamespace (AppId, Name, IsPublic) VALUES ('Billing', 'TEST.Flags', 1)")
+    cursor.execute("INSERT INTO Cluster (AppId, Name) VALUES ('Billing', 'default')")
+    cursor.execute("INSERT INTO AccessKey (AppId, IsDeleted, DeletedAt) VALUES ('billing', 1, 1)")
+    source.commit()
+
+for table in ("AccessKey", "Cluster", "Namespace", "AppNamespace", "GrayReleaseRule"):
+    reject_reference("ApolloConfigDB", f"INSERT INTO `{table}` (AppId) VALUES ('billing')",
+                     table, "AppId", "billing", "Billing")
+reject_reference("ApolloConfigDB",
+                 "INSERT INTO `Release` (AppId, ReleaseKey, Configurations) VALUES ('billing', 'fixture', '{}')",
+                 "Release", "AppId", "billing", "Billing")
+reject_reference("ApolloConfigDB",
+                 "INSERT INTO Namespace (AppId, NamespaceName) VALUES ('other', 'TEST.flags')",
+                 "Namespace", "NamespaceName", "TEST.flags", "TEST.Flags")
+reject_reference("ApolloPortalDB", "INSERT INTO UserRole (UserId, RoleId) VALUES ('APOLLO', 1)",
+                 "UserRole", "UserId", "APOLLO", "apollo")
+reject_reference("ApolloPortalDB", "INSERT INTO Authorities (Username, Authority) VALUES ('APOLLO', 'fixture')",
+                 "Authorities", "Username", "APOLLO", "apollo")
+reject_reference("ApolloPortalDB",
+                 "INSERT INTO UserToken (UserId, TokenHash, TokenPrefix, Expires) VALUES ('APOLLO', 'hash2', 'prefix2', NOW())",
+                 "UserToken", "UserId", "APOLLO", "apollo", apply=True)
+
+# A valid external identity may have no corresponding local account.
+with connect_mysql("ApolloPortalDB") as source, source.cursor() as cursor:
+    cursor.execute("INSERT INTO UserRole (UserId, RoleId) VALUES ('external-user', 1)")
+    source.commit()
+
 # Preflight must reject non-null DATETIME columns when --source-timezone is omitted.
 with connect_mysql("ApolloPortalDB") as source, psycopg.connect(dbname="apolloportaldb") as target:
     try:
@@ -135,21 +184,21 @@ with psycopg.connect(dbname="apolloconfigdb") as target:
     config = target.execute('SELECT "Configurations" FROM "Release" WHERE "Id" = 43').fetchone()[0]
     assert json.loads(config)["value"] == "蓝é" * 6000
     assert target.execute('SELECT "PreviousReleaseId" FROM "ReleaseHistory"').fetchone() == (42,)
-    assert target.execute('SELECT "ReleaseId" FROM "GrayReleaseRule"').fetchone() == (43,)
+    assert target.execute('SELECT "ReleaseId" FROM "GrayReleaseRule" WHERE "Id" = 1').fetchone() == (43,)
     assert target.execute("""
         INSERT INTO "Release" ("ReleaseKey", "Configurations") VALUES ('new', '{}') RETURNING "Id"
-        """).fetchone() == (44,)
+        """).fetchone() == (45,)
     assert target.execute("""
         INSERT INTO "ReleaseMessage" ("Message") VALUES ('fixture') RETURNING "Id"
         """).fetchone() == (200,)
 with psycopg.connect(dbname="apolloportaldb") as target:
-    assert target.execute('SELECT "Username", "Authority" FROM "Authorities"').fetchone() == (
+    assert target.execute('SELECT "Username", "Authority" FROM "Authorities" WHERE "Id" = 1').fetchone() == (
         "apollo", "ROLE_user")
     assert target.execute(
         'SELECT "ConsumerId", "Token", "Expires" FROM "ConsumerToken"').fetchone() == (
         21, "fixture-migration-token", datetime.datetime(2026, 12, 15, 10, 0, 0))
     assert target.execute(
-        'SELECT "TokenPrefix", "Expires", "LastUsedTime", "RevokedAt" FROM "UserToken"').fetchone() == (
+        'SELECT "TokenPrefix", "Expires", "LastUsedTime", "RevokedAt" FROM "UserToken" WHERE "Id" = 1').fetchone() == (
         "ap_fixture",
         datetime.datetime(2026, 12, 15, 10, 0, 0),
         datetime.datetime(2026, 12, 15, 9, 30, 0),

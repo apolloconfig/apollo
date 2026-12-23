@@ -6,8 +6,8 @@ Create separate databases for Config and Portal. Apply `scripts/sql/profiles/pos
 
 In an extracted service package, the Config Service and Admin Service packages contain only `sql/postgresql-default/apolloconfigdb.sql`, and the Portal package contains only `sql/postgresql-default/apolloportaldb.sql`. The Assembly package bundles both scripts inside its JAR under `BOOT-INF/classes/META-INF/sql/profiles/postgresql-default/` (you can extract them with `jar xf` or use the matching source checkout). The commands below use source checkout paths.
 
-    psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
-    psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
+    PGOPTIONS="-c timezone=UTC" psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloconfigdb -f scripts/sql/profiles/postgresql-default/apolloconfigdb.sql
+    PGOPTIONS="-c timezone=UTC" psql --single-transaction --set=ON_ERROR_STOP=1 -d apolloportaldb -f scripts/sql/profiles/postgresql-default/apolloportaldb.sql
 
 Start Config Service and Admin Service with `SPRING_PROFILES_ACTIVE=github,database-discovery,postgresql` and the same Config JDBC URL. Start Portal with `SPRING_PROFILES_ACTIVE=github,auth,postgresql` and the Portal JDBC URL. Keep `postgresql` last to override the MySQL connection initialization setting inherited from `github`.
 
