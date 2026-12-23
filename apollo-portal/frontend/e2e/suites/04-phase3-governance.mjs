@@ -164,7 +164,7 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
         searchText: targetRoleUser,
       });
       await pollUntil(async () => browser.isEnabled(testid('assign-master-btn')), {
-        timeoutMs: 8_000,
+        timeoutMs: 10_000,
         label: 'assign-master-btn enabled',
       });
       browser.clickTestId('assign-master-btn');
@@ -189,11 +189,19 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
       await browser.selectAntOption(testid('assign-modify-user-select'), targetRoleUser, {
         searchText: targetRoleUser,
       });
+      await pollUntil(async () => browser.isEnabled(testid('assign-modify-role-btn')), {
+        timeoutMs: 10_000,
+        label: 'assign-modify-role-btn enabled',
+      });
       browser.clickTestId('assign-modify-role-btn');
       await browser.waitForTestId(`remove-modify-user-${targetRoleUser}`, 15_000);
 
       await browser.selectAntOption(testid('assign-release-user-select'), targetRoleUser, {
         searchText: targetRoleUser,
+      });
+      await pollUntil(async () => browser.isEnabled(testid('assign-release-role-btn')), {
+        timeoutMs: 10_000,
+        label: 'assign-release-role-btn enabled',
       });
       browser.clickTestId('assign-release-role-btn');
       await browser.waitForTestId(`remove-release-user-${targetRoleUser}`, 15_000);

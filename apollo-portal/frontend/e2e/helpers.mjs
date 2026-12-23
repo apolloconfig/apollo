@@ -573,74 +573,149 @@ export class AgentBrowser {
    */
   async selectAntOption(selectSelector, matchText, opts = {}) {
     await this.waitForVisible(selectSelector);
-    await sleep(200);
-    this.click(selectSelector);
-
-    if (opts.searchText) {
-      await sleep(150);
-      const hasInput = this.eval(
-        `Boolean(document.querySelector(${JSON.stringify(selectSelector)} + ' input'))`,
-      );
-      if (hasInput) {
-        this.fill(`${selectSelector} input`, opts.searchText);
-      }
-    }
-
     const patternStr = matchText instanceof RegExp ? matchText.source : null;
     const patternFlags = matchText instanceof RegExp ? matchText.flags : null;
     const literalStr = matchText instanceof RegExp ? null : String(matchText);
 
-    let attempts = 0;
-    await pollUntil(
-      async () => {
-        attempts += 1;
-        const found = this.eval(`(() => {
-          document.querySelectorAll('[data-e2e-ant-opt="1"]').forEach((n) => n.removeAttribute('data-e2e-ant-opt'));
+    const openAndSearch = async () => {
+      await sleep(180);
+      this.click(selectSelector);
+      if (opts.searchText) {
+        await sleep(150);
+        const hasInput = this.eval(
+          `Boolean(document.querySelector(${JSON.stringify(selectSelector)} + ' input'))`,
+        );
+        if (hasInput) {
+          this.fill(`${selectSelector} input`, opts.searchText);
+          // Allow debounced remote user/item search (e.g. 250ms debounce) to trigger before matching options
+          await sleep(350);
+        }
+      }
+    };
+
+    const tagMatchingOption = () =>
+      this.eval(`(() => {
+        document.querySelectorAll('[data-e2e-ant-opt="1"]').forEach((n) => n.removeAttribute('data-e2e-ant-opt'));
+        const dropdowns = Array.from(document.querySelectorAll('.ant-select-dropdown'))
+          .filter((d) => !d.classList.contains('ant-select-dropdown-hidden') && d.getBoundingClientRect().height > 0);
+        const dropdown = dropdowns[dropdowns.length - 1];
+        if (!dropdown) return 'closed';
+        if (dropdown.querySelector('.ant-spin-spinning, .ant-spin')) return 'loading';
+        const options = Array.from(
+          dropdown.querySelectorAll('.ant-select-item-option:not(.ant-select-item-option-disabled)'),
+        );
+        const regex = ${patternStr ? `new RegExp(${JSON.stringify(patternStr)}, ${JSON.stringify(patternFlags || '')})` : 'null'};
+        const literal = ${JSON.stringify(literalStr)};
+        const target = options.find((opt) => {
+          const rect = opt.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return false;
+          const text = (opt.textContent || '').trim();
+          return regex ? regex.test(text) : text.includes(literal);
+        });
+        if (!target) return 'no-match';
+        target.setAttribute('data-e2e-ant-opt', '1');
+        target.scrollIntoView({ block: 'nearest' });
+        return 'ok';
+      })()`);
+
+    const isSelectionCommitted = () =>
+      Boolean(
+        this.eval(`(() => {
+          const sel = document.querySelector(${JSON.stringify(selectSelector)});
+          if (!sel) return false;
+          const regex = ${patternStr ? `new RegExp(${JSON.stringify(patternStr)}, ${JSON.stringify(patternFlags || '')})` : 'null'};
+          const literal = ${JSON.stringify(literalStr)};
+          const matches = (t) => (regex ? regex.test(t) : t.includes(literal));
+          const valueNodes = Array.from(
+            sel.querySelectorAll(
+              '.ant-select-selection-item, .ant-select-content-has-value, .ant-select-selection-overflow-item',
+            ),
+          );
+          if (valueNodes.some((n) => matches((n.textContent || '').trim()))) return true;
+          const dropdowns = Array.from(document.querySelectorAll('.ant-select-dropdown'))
+            .filter((d) => !d.classList.contains('ant-select-dropdown-hidden') && d.getBoundingClientRect().height > 0);
+          const dd = dropdowns[dropdowns.length - 1];
+          if (dd) {
+            const selectedOpts = Array.from(dd.querySelectorAll('.ant-select-item-option-selected'));
+            if (selectedOpts.some((o) => matches((o.textContent || '').trim()))) return true;
+          }
+          return false;
+        })()`),
+      );
+
+    for (let selectRound = 0; selectRound < 2; selectRound += 1) {
+      await openAndSearch();
+
+      let attempts = 0;
+      await pollUntil(
+        async () => {
+          attempts += 1;
+          const found = tagMatchingOption();
+          if (found === 'ok') return true;
+          if (found === 'closed' && attempts % 3 === 0) {
+            // Re-trigger open via mousedown + click on AntD 6 Select trigger if modal animation swallowed 1st click
+            this.eval(`(() => {
+              const sel = document.querySelector(${JSON.stringify(selectSelector)});
+              if (!sel) return;
+              const target = sel.querySelector('input, .ant-select-content') || sel;
+              target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              target.click();
+            })()`);
+            if (opts.searchText) {
+              await sleep(120);
+              const hasInput = this.eval(
+                `Boolean(document.querySelector(${JSON.stringify(selectSelector)} + ' input'))`,
+              );
+              if (hasInput) {
+                this.fill(`${selectSelector} input`, opts.searchText);
+              }
+            }
+          }
+          return false;
+        },
+        { timeoutMs: 12_000, intervalMs: 250, label: `AntD option ${String(matchText)}` },
+      );
+
+      // Let AntD Select dropdown slide animation settle, then re-tag in case async search re-rendered options
+      await sleep(180);
+      tagMatchingOption();
+      try {
+        this.click('[data-e2e-ant-opt="1"]');
+      } catch {
+        this.eval(`(() => {
           const dropdowns = Array.from(document.querySelectorAll('.ant-select-dropdown'))
             .filter((d) => !d.classList.contains('ant-select-dropdown-hidden') && d.getBoundingClientRect().height > 0);
           const dropdown = dropdowns[dropdowns.length - 1];
-          if (!dropdown) return 'closed';
-          const options = Array.from(dropdown.querySelectorAll('.ant-select-item-option'));
+          if (!dropdown) return;
           const regex = ${patternStr ? `new RegExp(${JSON.stringify(patternStr)}, ${JSON.stringify(patternFlags || '')})` : 'null'};
           const literal = ${JSON.stringify(literalStr)};
-          const target = options.find((opt) => {
-            const text = (opt.textContent || '').trim();
-            return regex ? regex.test(text) : text.includes(literal);
-          });
-          if (!target) return 'no-match';
-          target.setAttribute('data-e2e-ant-opt', '1');
-          target.scrollIntoView({ block: 'nearest' });
-          return 'ok';
+          const opt =
+            document.querySelector('[data-e2e-ant-opt="1"]') ||
+            Array.from(dropdown.querySelectorAll('.ant-select-item-option:not(.ant-select-item-option-disabled)')).find(
+              (o) => {
+                const t = (o.textContent || '').trim();
+                return regex ? regex.test(t) : t.includes(literal);
+              },
+            );
+          if (opt) {
+            opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            opt.click();
+          }
         })()`);
-        if (found === 'ok') return true;
-        if (found === 'closed' && attempts % 3 === 0) {
-          // Re-trigger open via mousedown + click on AntD 6 Select trigger if modal animation swallowed 1st click
-          this.eval(`(() => {
-            const sel = document.querySelector(${JSON.stringify(selectSelector)});
-            if (!sel) return;
-            const target = sel.querySelector('input, .ant-select-content') || sel;
-            target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-            target.click();
-          })()`);
-        }
-        return false;
-      },
-      { timeoutMs: 12_000, intervalMs: 250, label: `AntD option ${String(matchText)}` },
-    );
+      }
+      this.eval(
+        `document.querySelectorAll('[data-e2e-ant-opt="1"]').forEach((n) => n.removeAttribute('data-e2e-ant-opt'))`,
+      );
 
-    // Let AntD Select dropdown slide animation settle before clicking option
-    await sleep(180);
-    try {
-      this.click('[data-e2e-ant-opt="1"]');
-    } catch {
-      this.eval(`(() => {
-        const opt = document.querySelector('[data-e2e-ant-opt="1"]');
-        if (opt) opt.click();
-      })()`);
+      const committed = await pollUntil(async () => isSelectionCommitted(), {
+        timeoutMs: 2_500,
+        intervalMs: 150,
+        label: `AntD selection committed (${String(matchText)})`,
+      })
+        .then(() => true)
+        .catch(() => false);
+      if (committed) break;
     }
-    this.eval(
-      `document.querySelectorAll('[data-e2e-ant-opt="1"]').forEach((n) => n.removeAttribute('data-e2e-ant-opt'))`,
-    );
 
     if (opts.closeAfter) {
       this.press('Escape');
