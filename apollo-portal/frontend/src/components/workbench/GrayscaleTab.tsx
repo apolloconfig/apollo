@@ -100,6 +100,8 @@ interface GrayscaleTabProps {
   masterNamespace: OpenNamespaceDTO;
   currentUser?: OpenUserInfoDTO;
   themePreset: ThemePreset;
+  canModify?: boolean;
+  canRelease?: boolean;
   onMasterChanged: () => void;
 }
 
@@ -143,6 +145,8 @@ export function GrayscaleTab({
   masterNamespace,
   currentUser,
   themePreset,
+  canModify = true,
+  canRelease = true,
   onMasterChanged,
 }: GrayscaleTabProps) {
   const { t } = useTranslation();
@@ -319,9 +323,36 @@ export function GrayscaleTab({
         }
       }
 
-      const inherited = getVisibleTableItems(masterNamespace.items).filter(
-        (m) => !m.extendInfo?.isDeleted && !branchKeySet.has(m.key),
-      );
+      // Derive inherited master items strictly from the PUBLISHED master release snapshot
+      // (masterReleaseConfig) so unpublished master edits/additions never leak into gray
+      // inheritance and unpublished master deletions stay visible until published.
+      const inherited: OpenItemDTO[] = [];
+      if (masterReleaseQuery.isSuccess) {
+        const publishedKeys = Object.keys(masterReleaseConfig).sort((a, b) => a.localeCompare(b));
+        for (const key of publishedKeys) {
+          if (branchKeySet.has(key)) continue;
+          const masterItem = masterItemsMap.get(key);
+          inherited.push({
+            key,
+            value: masterReleaseConfig[key] ?? '',
+            type: masterItem?.type ?? 0,
+            comment: masterItem?.comment ?? '',
+          });
+        }
+      } else {
+        for (const m of getVisibleTableItems(masterNamespace.items)) {
+          if (branchKeySet.has(m.key) || m.extendInfo?.isNewlyAdded) continue;
+          const publishedValue =
+            m.extendInfo?.isModified || m.extendInfo?.isDeleted
+              ? (m.extendInfo.oldValue ?? '')
+              : (m.value ?? '');
+          inherited.push({
+            ...m,
+            value: publishedValue,
+            extendInfo: undefined,
+          });
+        }
+      }
 
       return {
         branchItems: items,
@@ -372,6 +403,9 @@ export function GrayscaleTab({
       currentUser?.userId &&
       branchLock.lockedBy !== currentUser.userId,
   );
+  const grayEditDisabled = lockedByOther || !canModify;
+  const canEditGrayRules = canModify || canRelease;
+  const canDeleteBranch = canRelease || (!latestBranchReleaseId && canModify);
   const grayPublishBlockedBySelfLock = Boolean(
     lockedBySelf && !branchLock?.isEmergencyPublishAllowed,
   );
@@ -628,15 +662,18 @@ export function GrayscaleTab({
             </div>
           }
         >
-          <Button
-            type="primary"
-            icon={<BranchesOutlined />}
-            loading={createBranchMutation.isPending}
-            onClick={() => createBranchMutation.mutate()}
-            data-testid="create-branch-btn"
-          >
-            {t('grayscale.createBranch')}
-          </Button>
+          <Tooltip title={!canModify ? t('workbench.noModifyPermission') : undefined}>
+            <Button
+              type="primary"
+              icon={<BranchesOutlined />}
+              disabled={!canModify}
+              loading={createBranchMutation.isPending}
+              onClick={() => createBranchMutation.mutate()}
+              data-testid="create-branch-btn"
+            >
+              {t('grayscale.createBranch')}
+            </Button>
+          </Tooltip>
         </Empty>
       </div>
     );
@@ -747,12 +784,12 @@ export function GrayscaleTab({
         if (item.extendInfo?.isDeleted) return <span className="text-xs opacity-40">—</span>;
         return (
           <Space size={4}>
-            <Tooltip title={t('common.edit')}>
+            <Tooltip title={!canModify ? t('workbench.noModifyPermission') : t('common.edit')}>
               <Button
                 type="text"
                 size="small"
                 icon={<EditOutlined />}
-                disabled={lockedByOther}
+                disabled={grayEditDisabled}
                 onClick={() => {
                   setEditingItem(item);
                   setOverrideMasterKey(null);
@@ -780,17 +817,23 @@ export function GrayscaleTab({
               }
               okButtonProps={{ danger: true }}
               onConfirm={() => deleteBranchItemMutation.mutate(item.key)}
-              disabled={lockedByOther}
+              disabled={grayEditDisabled}
             >
               <Tooltip
-                title={item._masterExists ? t('grayscale.changeRevert') : t('common.delete')}
+                title={
+                  !canModify
+                    ? t('workbench.noModifyPermission')
+                    : item._masterExists
+                      ? t('grayscale.changeRevert')
+                      : t('common.delete')
+                }
               >
                 <Button
                   type="text"
                   size="small"
                   danger
                   icon={item._masterExists ? <RollbackOutlined /> : <DeleteOutlined />}
-                  disabled={lockedByOther}
+                  disabled={grayEditDisabled}
                   data-testid={`branch-delete-item-${item.key}`}
                 />
               </Tooltip>
@@ -838,27 +881,29 @@ export function GrayscaleTab({
       key: 'actions',
       width: 96,
       render: (_, item) => (
-        <Button
-          type="link"
-          size="small"
-          className="px-0 text-xs"
-          disabled={lockedByOther}
-          onClick={() => {
-            setEditingItem(null);
-            setOverrideMasterKey(item.key);
-            itemForm.resetFields();
-            itemForm.setFieldsValue({
-              key: item.key,
-              value: item.value ?? '',
-              type: item.type ?? 0,
-              comment: item.comment ?? '',
-            });
-            setItemModalOpen(true);
-          }}
-          data-testid={`gray-override-master-${item.key}`}
-        >
-          {t('grayscale.overrideInGray')}
-        </Button>
+        <Tooltip title={!canModify ? t('workbench.noModifyPermission') : undefined}>
+          <Button
+            type="link"
+            size="small"
+            className="px-0 text-xs"
+            disabled={grayEditDisabled}
+            onClick={() => {
+              setEditingItem(null);
+              setOverrideMasterKey(item.key);
+              itemForm.resetFields();
+              itemForm.setFieldsValue({
+                key: item.key,
+                value: item.value ?? '',
+                type: item.type ?? 0,
+                comment: item.comment ?? '',
+              });
+              setItemModalOpen(true);
+            }}
+            data-testid={`gray-override-master-${item.key}`}
+          >
+            {t('grayscale.overrideInGray')}
+          </Button>
+        </Tooltip>
       ),
     },
   ];
@@ -919,12 +964,14 @@ export function GrayscaleTab({
             type="text"
             size="small"
             icon={<EditOutlined />}
+            disabled={!canEditGrayRules}
             onClick={() => openEditRuleModal(idx, rule)}
             data-testid={`edit-rule-${rule.clientAppId}`}
           />
           <Popconfirm
             title={t('grayscale.deleteRule')}
             okButtonProps={{ danger: true }}
+            disabled={!canEditGrayRules}
             onConfirm={() => {
               const next = ruleItems.filter((_, i) => i !== idx);
               saveRulesMutation.mutate(next);
@@ -934,6 +981,7 @@ export function GrayscaleTab({
               type="text"
               size="small"
               danger
+              disabled={!canEditGrayRules}
               icon={<DeleteOutlined />}
               data-testid={`delete-rule-${rule.clientAppId}`}
             />
@@ -1011,11 +1059,13 @@ export function GrayscaleTab({
 
           <Tooltip
             title={
-              grayPublishBlockedBySelfLock
-                ? t('workbench.lockedSelfPublishDisabled')
-                : releasesError
-                  ? t('errors.requestFailed')
-                  : undefined
+              !canRelease
+                ? t('workbench.noReleasePermission')
+                : grayPublishBlockedBySelfLock
+                  ? t('workbench.lockedSelfPublishDisabled')
+                  : releasesError
+                    ? t('errors.requestFailed')
+                    : undefined
             }
           >
             <Button
@@ -1023,7 +1073,12 @@ export function GrayscaleTab({
               type="primary"
               icon={<CloudUploadOutlined />}
               loading={releasesLoading && branchDraftCount > 0}
-              disabled={branchDraftCount === 0 || grayPublishBlockedBySelfLock || !releasesReady}
+              disabled={
+                branchDraftCount === 0 ||
+                !canRelease ||
+                grayPublishBlockedBySelfLock ||
+                !releasesReady
+              }
               onClick={() => {
                 publishForm.setFieldsValue({
                   releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray`,
@@ -1041,20 +1096,27 @@ export function GrayscaleTab({
 
           <Tooltip
             title={
-              masterDraftCount > 0
-                ? t('grayscale.mergeMasterDraftGuard', { count: masterDraftCount })
-                : activeBranchItemsCount === 0
-                  ? t('grayscale.mergeEmptyBranchGuard')
-                  : releasesError
-                    ? t('errors.requestFailed')
-                    : undefined
+              !canRelease
+                ? t('workbench.noReleasePermission')
+                : masterDraftCount > 0
+                  ? t('grayscale.mergeMasterDraftGuard', { count: masterDraftCount })
+                  : activeBranchItemsCount === 0
+                    ? t('grayscale.mergeEmptyBranchGuard')
+                    : releasesError
+                      ? t('errors.requestFailed')
+                      : undefined
             }
           >
             <Button
               size="small"
               icon={<MergeCellsOutlined />}
               loading={releasesLoading && masterDraftCount === 0 && activeBranchItemsCount > 0}
-              disabled={masterDraftCount > 0 || activeBranchItemsCount === 0 || !releasesReady}
+              disabled={
+                !canRelease ||
+                masterDraftCount > 0 ||
+                activeBranchItemsCount === 0 ||
+                !releasesReady
+              }
               onClick={() => {
                 mergeForm.setFieldsValue({
                   releaseTitle: `${dayjs().format('YYYYMMDDHHmmss')}-gray-merge`,
@@ -1070,22 +1132,26 @@ export function GrayscaleTab({
             </Button>
           </Tooltip>
 
-          <Popconfirm
-            title={t('grayscale.deleteBranchTitle')}
-            description={t('grayscale.deleteBranchDesc', { branch: branchName })}
-            okButtonProps={{ danger: true }}
-            onConfirm={() => deleteBranchMutation.mutate()}
-          >
-            <Button
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              loading={deleteBranchMutation.isPending}
-              data-testid="delete-branch-btn"
+          <Tooltip title={!canDeleteBranch ? t('workbench.noReleasePermission') : undefined}>
+            <Popconfirm
+              title={t('grayscale.deleteBranchTitle')}
+              description={t('grayscale.deleteBranchDesc', { branch: branchName })}
+              okButtonProps={{ danger: true }}
+              disabled={!canDeleteBranch}
+              onConfirm={() => deleteBranchMutation.mutate()}
             >
-              {t('grayscale.deleteBranch')}
-            </Button>
-          </Popconfirm>
+              <Button
+                size="small"
+                danger
+                disabled={!canDeleteBranch}
+                icon={<DeleteOutlined />}
+                loading={deleteBranchMutation.isPending}
+                data-testid="delete-branch-btn"
+              >
+                {t('grayscale.deleteBranch')}
+              </Button>
+            </Popconfirm>
+          </Tooltip>
         </Space>
       </div>
 
@@ -1132,22 +1198,24 @@ export function GrayscaleTab({
                   <Tag className="apollo-mono m-0">{masterNamespace.format || 'properties'}</Tag>
 
                   {isProps && (
-                    <Button
-                      type="primary"
-                      size="small"
-                      icon={<PlusOutlined />}
-                      disabled={lockedByOther}
-                      onClick={() => {
-                        setEditingItem(null);
-                        setOverrideMasterKey(null);
-                        itemForm.resetFields();
-                        itemForm.setFieldsValue({ key: '', value: '', type: 0, comment: '' });
-                        setItemModalOpen(true);
-                      }}
-                      data-testid="branch-add-item-btn"
-                    >
-                      {t('configTable.addItem')}
-                    </Button>
+                    <Tooltip title={!canModify ? t('workbench.noModifyPermission') : undefined}>
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={<PlusOutlined />}
+                        disabled={grayEditDisabled}
+                        onClick={() => {
+                          setEditingItem(null);
+                          setOverrideMasterKey(null);
+                          itemForm.resetFields();
+                          itemForm.setFieldsValue({ key: '', value: '', type: 0, comment: '' });
+                          setItemModalOpen(true);
+                        }}
+                        data-testid="branch-add-item-btn"
+                      >
+                        {t('configTable.addItem')}
+                      </Button>
+                    </Tooltip>
                   )}
                 </div>
 
@@ -1160,6 +1228,7 @@ export function GrayscaleTab({
                     namespace={branch}
                     fallbackInitialText={nonPropsFallbackText}
                     themePreset={themePreset}
+                    canModify={canModify}
                     lockedByOther={lockedByOther}
                     onSaved={refreshAllBranchData}
                   />
@@ -1258,6 +1327,7 @@ export function GrayscaleTab({
                     <Button
                       type="primary"
                       size="small"
+                      disabled={!canEditGrayRules}
                       icon={<PlusOutlined />}
                       onClick={openAddRuleModal}
                       data-testid="add-gray-rule-btn"
@@ -1302,6 +1372,7 @@ export function GrayscaleTab({
                 namespaceName={namespaceName}
                 format={masterNamespace.format}
                 themePreset={themePreset}
+                canRelease={canRelease}
                 onRolledBack={refreshAllBranchData}
               />
             ),

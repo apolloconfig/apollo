@@ -15,7 +15,17 @@
  */
 import { CheckCircleOutlined, LinkOutlined, SaveOutlined, UndoOutlined } from '@ant-design/icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Alert, App as AntdApp, Button, Collapse, Empty, Space, Tag, Typography } from 'antd';
+import {
+  Alert,
+  App as AntdApp,
+  Button,
+  Collapse,
+  Empty,
+  Space,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -40,6 +50,7 @@ interface ConfigTextTabProps {
   /** Optional initial text fallback (e.g. seeding a newly created non-properties grayscale branch from master). */
   fallbackInitialText?: string;
   themePreset: ThemePreset;
+  canModify?: boolean;
   lockedByOther: boolean;
   onSaved: () => void;
 }
@@ -51,11 +62,13 @@ export function ConfigTextTab({
   namespace,
   fallbackInitialText,
   themePreset,
+  canModify = true,
   lockedByOther,
   onSaved,
 }: ConfigTextTabProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
+  const isReadOnly = lockedByOther || !canModify;
 
   const rawServerText = useMemo(() => extractNamespaceSourceText(namespace), [namespace]);
   const serverText =
@@ -188,16 +201,18 @@ export function ConfigTextTab({
             {t('configText.syntaxCheck')}
           </Button>
 
-          <Button
-            type="primary"
-            icon={<SaveOutlined />}
-            disabled={lockedByOther || !isDirty}
-            loading={saveMutation.isPending}
-            onClick={() => saveMutation.mutate()}
-            data-testid="save-text-btn"
-          >
-            {t('configText.saveChanges')}
-          </Button>
+          <Tooltip title={!canModify ? t('workbench.noModifyPermission') : undefined}>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              disabled={isReadOnly || !isDirty}
+              loading={saveMutation.isPending}
+              onClick={() => saveMutation.mutate()}
+              data-testid="save-text-btn"
+            >
+              {t('configText.saveChanges')}
+            </Button>
+          </Tooltip>
         </Space>
       </div>
 
@@ -226,7 +241,7 @@ export function ConfigTextTab({
           language={formatToMonacoLanguage(normalizedFormat)}
           themePreset={themePreset}
           height="520px"
-          readOnly={lockedByOther}
+          readOnly={isReadOnly}
         />
       </div>
 

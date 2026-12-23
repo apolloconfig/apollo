@@ -152,6 +152,16 @@ export interface OpenAppNamespaceDTO {
   dataChangeLastModifiedTime?: string;
 }
 
+export interface OpenNamespaceUsageDTO {
+  namespaceName: string;
+  appId: string;
+  clusterName: string;
+  envName: string;
+  instanceCount: number;
+  branchInstanceCount: number;
+  linkedNamespaceCount: number;
+}
+
 export interface OpenNamespaceLockDTO {
   namespaceName: string;
   isLocked: boolean;

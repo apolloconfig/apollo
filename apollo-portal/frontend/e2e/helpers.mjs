@@ -649,8 +649,17 @@ export class AgentBrowser {
           document.activeElement.blur();
         }
         document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        document.body.click();
       })()`);
-      await sleep(200);
+      await pollUntil(
+        async () =>
+          this.eval(`(() => {
+            const open = Array.from(document.querySelectorAll('.ant-select-dropdown'))
+              .filter((d) => !d.classList.contains('ant-select-dropdown-hidden') && d.getBoundingClientRect().height > 0);
+            return open.length === 0;
+          })()`),
+        { timeoutMs: 4_000, intervalMs: 120, label: 'AntD Select dropdown closed' },
+      ).catch(() => {});
     }
   }
 

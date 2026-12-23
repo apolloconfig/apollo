@@ -66,6 +66,12 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { addFavorite, fetchAppDetail, fetchFavorites, removeFavorite } from '@/api/apps';
 import {
+  checkAppPermission,
+  checkNamespaceEffectivePermission,
+  checkRootPermission,
+  fetchPageSettings,
+} from '@/api/auth';
+import {
   fetchClusterReleaseStatus,
   fetchEnvClusterInfo,
   fetchNamespaceLock,
@@ -73,16 +79,13 @@ import {
   revokeNamespaceChanges,
 } from '@/api/config';
 import { createMissingNamespaces, fetchMissEnvs, fetchMissingNamespaces } from '@/api/governance';
-import {
-  deleteNamespaceInCluster,
-  exportNamespaceItemsFile,
-  importNamespaceItemsFile,
-} from '@/api/phase2';
+import { exportNamespaceItemsFile, importNamespaceItemsFile } from '@/api/phase2';
 import type { OpenUserInfoDTO } from '@/api/types';
 import { PublishDiffModal } from '@/components/PublishDiffModal';
 import { CommitHistoryTab } from '@/components/workbench/CommitHistoryTab';
 import { ConfigTableTab } from '@/components/workbench/ConfigTableTab';
 import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
+import { DeleteNamespaceModal } from '@/components/workbench/DeleteNamespaceModal';
 import { GrayscaleTab } from '@/components/workbench/GrayscaleTab';
 import { InstancesTab } from '@/components/workbench/InstancesTab';
 import { NamespaceTreePanel } from '@/components/workbench/NamespaceTreePanel';
@@ -99,7 +102,7 @@ interface WorkbenchPageProps {
 
 export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) {
   const { t } = useTranslation();
-  const { message, modal } = AntdApp.useApp();
+  const { message } = AntdApp.useApp();
   const { token } = theme.useToken();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -109,6 +112,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const [publishOpen, setPublishOpen] = useState(false);
   const [importNsModalOpen, setImportNsModalOpen] = useState(false);
   const [importNsFileList, setImportNsFileList] = useState<UploadFile[]>([]);
+  const [deleteNsModalOpen, setDeleteNsModalOpen] = useState(false);
 
   const paramEnv = searchParams.get('env') ?? '';
   const paramCluster = searchParams.get('cluster') ?? '';
@@ -400,27 +404,98 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     },
   });
 
-  const deleteNsMutation = useMutation({
-    mutationFn: () =>
-      deleteNamespaceInCluster({
-        appId,
-        env: selectedEnv,
-        clusterName: selectedCluster,
-        namespaceName: selectedNamespace,
-        operator: currentUser?.userId || 'portal-user',
-      }),
-    onSuccess: () => {
-      message.success(t('workbench.deleteNamespaceSuccess'));
-      updateUrlParams({ namespace: '' });
-      void refetchNamespaces();
-    },
-    onError: (err: Error) => {
-      message.error(err.message || t('errors.requestFailed'));
-    },
+  const userId = currentUser?.userId ?? '';
+
+  const { data: rootPerm, isFetched: rootPermFetched } = useQuery({
+    queryKey: ['perm-root', userId],
+    queryFn: () => checkRootPermission(userId),
+    enabled: Boolean(userId),
   });
+  const isSuperAdmin = Boolean(rootPerm?.hasPermission);
+
+  const { data: pageSettings } = useQuery({
+    queryKey: ['page-settings'],
+    queryFn: fetchPageSettings,
+  });
+
+  const { data: appPerms } = useQuery({
+    queryKey: ['app-workbench-perms', appId, userId],
+    queryFn: async () => {
+      const [clusterRes, nsRes, assignRes] = await Promise.allSettled([
+        checkAppPermission(appId, 'CreateCluster', userId),
+        checkAppPermission(appId, 'CreateNamespace', userId),
+        checkAppPermission(appId, 'AssignRole', userId),
+      ]);
+      return {
+        createCluster:
+          clusterRes.status === 'fulfilled' && Boolean(clusterRes.value?.hasPermission),
+        createNamespace: nsRes.status === 'fulfilled' && Boolean(nsRes.value?.hasPermission),
+        assignRole: assignRes.status === 'fulfilled' && Boolean(assignRes.value?.hasPermission),
+      };
+    },
+    enabled: Boolean(appId && userId && rootPermFetched && !isSuperAdmin),
+  });
+
+  const { data: nsEffectivePerms, isFetched: nsPermsFetched } = useQuery({
+    queryKey: [
+      'ns-effective-perms',
+      appId,
+      selectedEnv,
+      selectedCluster,
+      selectedNamespace,
+      userId,
+    ],
+    queryFn: async () => {
+      const [canModify, canRelease] = await Promise.all([
+        checkNamespaceEffectivePermission({
+          appId,
+          env: selectedEnv,
+          clusterName: selectedCluster,
+          namespaceName: selectedNamespace,
+          userId,
+          action: 'modify',
+        }),
+        checkNamespaceEffectivePermission({
+          appId,
+          env: selectedEnv,
+          clusterName: selectedCluster,
+          namespaceName: selectedNamespace,
+          userId,
+          action: 'release',
+        }),
+      ]);
+      return { canModify, canRelease };
+    },
+    enabled: Boolean(
+      appId &&
+        selectedEnv &&
+        selectedCluster &&
+        selectedNamespace &&
+        userId &&
+        rootPermFetched &&
+        !isSuperAdmin,
+    ),
+  });
+
+  const canCreateCluster = isSuperAdmin || Boolean(appPerms?.createCluster);
+  const canCreateNamespace = isSuperAdmin || Boolean(appPerms?.createNamespace);
+  const canAssignRole = isSuperAdmin || Boolean(appPerms?.assignRole);
+  const canDeleteNamespace = canAssignRole;
+  const canCreatePrivateNamespace =
+    isSuperAdmin ||
+    (canCreateNamespace && (pageSettings?.canAppAdminCreatePrivateNamespace ?? true));
+  const canModifyNamespace = isSuperAdmin || Boolean(nsEffectivePerms?.canModify);
+  const canReleaseNamespace = isSuperAdmin || Boolean(nsEffectivePerms?.canRelease);
+  const permissionsResolved =
+    Boolean(userId) && rootPermFetched && (isSuperAdmin || nsPermsFetched);
 
   const unpublishedCount = selectedNamespaceObj?.extendInfo?.itemModifiedCnt ?? 0;
   const isConfigHidden = Boolean(selectedNamespaceObj?.extendInfo?.isConfigHidden);
+  const isLinkedNamespace = Boolean(
+    selectedNamespaceObj?.isPublic &&
+      selectedNamespaceObj?.extendInfo?.parentAppId &&
+      selectedNamespaceObj.extendInfo.parentAppId !== appId,
+  );
   const lockedBySelf = Boolean(
     namespaceLock?.isLocked &&
       namespaceLock.lockedBy &&
@@ -437,13 +512,15 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     lockedBySelf && !namespaceLock?.isEmergencyPublishAllowed,
   );
 
+  const permissionsPageHref = `/apps/${encodeURIComponent(appId)}/manage?tab=permissions&env=${encodeURIComponent(selectedEnv)}&cluster=${encodeURIComponent(selectedCluster)}&namespace=${encodeURIComponent(selectedNamespace)}`;
+
   const namespaceMoreMenu: MenuProps = {
     items: [
       {
         key: 'permissions',
         icon: <SafetyOutlined />,
         label: t('workbench.namespacePermissions'),
-        onClick: () => navigate(`/apps/${encodeURIComponent(appId)}/manage?tab=permissions`),
+        onClick: () => navigate(permissionsPageHref),
       },
       {
         key: 'export',
@@ -456,7 +533,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         key: 'import',
         icon: <CloudUploadOutlined />,
         label: t('workbench.importNamespace'),
-        disabled: isConfigHidden || lockedByOther,
+        disabled: isConfigHidden || lockedByOther || !canModifyNamespace,
         onClick: () => {
           setImportNsFileList([]);
           setImportNsModalOpen(true);
@@ -469,20 +546,11 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
               key: 'delete-ns',
               icon: <DeleteOutlined />,
               danger: true,
-              label: t('workbench.deleteNamespace'),
-              onClick: () => {
-                modal.confirm({
-                  title: t('workbench.deleteNamespaceTitle', { namespace: selectedNamespace }),
-                  content: t('workbench.deleteNamespaceDesc', {
-                    env: selectedEnv,
-                    cluster: selectedCluster,
-                  }),
-                  okText: t('common.delete'),
-                  cancelText: t('common.cancel'),
-                  okButtonProps: { danger: true },
-                  onOk: () => deleteNsMutation.mutateAsync(),
-                });
-              },
+              disabled: !canDeleteNamespace,
+              label: isLinkedNamespace
+                ? t('workbench.unlinkNamespace')
+                : t('workbench.deleteNamespace'),
+              onClick: () => setDeleteNsModalOpen(true),
             },
           ]
         : []),
@@ -502,6 +570,9 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         selectedNamespace={selectedNamespace}
         namespaces={namespaces}
         namespacesLoading={envLoading || namespacesLoading}
+        canCreateCluster={canCreateCluster}
+        canCreateNamespace={canCreateNamespace}
+        canCreatePrivateNamespace={canCreatePrivateNamespace}
         onSelectEnv={(env) => {
           const envInfo = healthyEnvs.find((e) => e.env === env);
           const nextCluster =
@@ -689,6 +760,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                   <Button
                     size="small"
                     type="primary"
+                    disabled={!canCreateNamespace}
                     loading={repairMissingNamespacesMutation.isPending}
                     onClick={() => repairMissingNamespacesMutation.mutate()}
                   >
@@ -769,35 +841,48 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                 </Button>
 
                 {unpublishedCount > 0 && !isConfigHidden && (
-                  <Popconfirm
-                    title={t('workbench.revokeConfirmTitle')}
-                    description={t('workbench.revokeConfirmDesc')}
-                    okText={t('common.confirm')}
-                    cancelText={t('common.cancel')}
-                    okButtonProps={{ danger: true }}
-                    onConfirm={() => revokeMutation.mutate()}
-                    disabled={lockedByOther}
+                  <Tooltip
+                    title={!canModifyNamespace ? t('workbench.noModifyPermission') : undefined}
                   >
-                    <Button
-                      icon={<UndoOutlined />}
-                      loading={revokeMutation.isPending}
-                      disabled={lockedByOther}
-                      data-testid="revoke-drafts-btn"
+                    <Popconfirm
+                      title={t('workbench.revokeConfirmTitle')}
+                      description={t('workbench.revokeConfirmDesc')}
+                      okText={t('common.confirm')}
+                      cancelText={t('common.cancel')}
+                      okButtonProps={{ danger: true }}
+                      onConfirm={() => revokeMutation.mutate()}
+                      disabled={lockedByOther || !canModifyNamespace}
                     >
-                      {t('workbench.revokeChanges')}
-                    </Button>
-                  </Popconfirm>
+                      <Button
+                        icon={<UndoOutlined />}
+                        loading={revokeMutation.isPending}
+                        disabled={lockedByOther || !canModifyNamespace}
+                        data-testid="revoke-drafts-btn"
+                      >
+                        {t('workbench.revokeChanges')}
+                      </Button>
+                    </Popconfirm>
+                  </Tooltip>
                 )}
 
                 <Tooltip
                   title={
-                    publishBlockedBySelfLock ? t('workbench.lockedSelfPublishDisabled') : undefined
+                    !canReleaseNamespace
+                      ? t('workbench.noReleasePermission')
+                      : publishBlockedBySelfLock
+                        ? t('workbench.lockedSelfPublishDisabled')
+                        : undefined
                   }
                 >
                   <Button
                     type="primary"
                     icon={<CloudUploadOutlined />}
-                    disabled={unpublishedCount === 0 || isConfigHidden || publishBlockedBySelfLock}
+                    disabled={
+                      unpublishedCount === 0 ||
+                      isConfigHidden ||
+                      !canReleaseNamespace ||
+                      publishBlockedBySelfLock
+                    }
                     onClick={() => setPublishOpen(true)}
                     data-testid="publish-cta-btn"
                   >
@@ -836,6 +921,47 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
               </div>
             )}
 
+            {/* Effective Permission / Request-Access Guidance Banner */}
+            {permissionsResolved &&
+              !isConfigHidden &&
+              (!canModifyNamespace || !canReleaseNamespace) && (
+                <div className="px-5 pt-3">
+                  <Alert
+                    type="info"
+                    showIcon
+                    icon={<SafetyOutlined />}
+                    data-testid="request-access-banner"
+                    title={t('workbench.requestAccessTitle')}
+                    description={
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span>
+                          {!canModifyNamespace && !canReleaseNamespace
+                            ? t('workbench.requestAccessReadOnly')
+                            : canModifyNamespace
+                              ? t('workbench.requestAccessModifyOnly')
+                              : t('workbench.requestAccessReleaseOnly')}
+                          {appDetail && (appDetail.ownerDisplayName || appDetail.ownerName)
+                            ? ` ${t('workbench.requestAccessOwnerHint', {
+                                owner: appDetail.ownerDisplayName || appDetail.ownerName,
+                              })}`
+                            : ''}
+                        </span>
+                        {canAssignRole && (
+                          <Button
+                            size="small"
+                            type="link"
+                            className="px-0 text-xs"
+                            onClick={() => navigate(permissionsPageHref)}
+                          >
+                            {t('workbench.requestAccessManageLink')}
+                          </Button>
+                        )}
+                      </div>
+                    }
+                  />
+                </div>
+              )}
+
             {/* Main Workspace Tabs */}
             {isConfigHidden ? (
               <div className="py-16 px-6 text-center">
@@ -868,6 +994,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                           clusterName={selectedCluster}
                           namespace={selectedNamespaceObj}
                           currentUser={currentUser}
+                          canModify={canModifyNamespace}
                           lockedByOther={lockedByOther}
                           initialFilter={paramSearch}
                           onChanged={refreshWorkspace}
@@ -891,6 +1018,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                           clusterName={selectedCluster}
                           namespace={selectedNamespaceObj}
                           themePreset={themePreset}
+                          canModify={canModifyNamespace}
                           lockedByOther={lockedByOther}
                           onSaved={refreshWorkspace}
                         />
@@ -912,6 +1040,8 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                           masterNamespace={selectedNamespaceObj}
                           currentUser={currentUser}
                           themePreset={themePreset}
+                          canModify={canModifyNamespace}
+                          canRelease={canReleaseNamespace}
                           onMasterChanged={refreshWorkspace}
                         />
                       ),
@@ -950,6 +1080,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                           namespaceName={selectedNamespaceObj.namespaceName}
                           format={selectedNamespaceObj.format}
                           themePreset={themePreset}
+                          canRelease={canReleaseNamespace}
                           onRolledBack={refreshWorkspace}
                         />
                       ),
@@ -991,6 +1122,22 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         currentUser={currentUser}
         themePreset={themePreset}
         onPublished={refreshWorkspace}
+      />
+
+      {/* Usage-Aware Delete / Unlink Namespace Modal */}
+      <DeleteNamespaceModal
+        open={deleteNsModalOpen}
+        onClose={() => setDeleteNsModalOpen(false)}
+        env={selectedEnv}
+        appId={appId}
+        clusterName={selectedCluster}
+        namespace={selectedNamespaceObj}
+        operator={currentUser?.userId || 'portal-user'}
+        onDeleted={() => {
+          updateUrlParams({ namespace: '' });
+          void refetchNamespaces();
+          void refetchMissingNamespaces();
+        }}
       />
 
       {/* Import Single Namespace File Modal */}

@@ -20,6 +20,7 @@ import { runAuthThemeSuite } from './suites/01-auth-theme.mjs';
 import { runWorkbenchCoreSuite } from './suites/02-workbench-core.mjs';
 import { runPhase2SubpagesSuite } from './suites/03-phase2-subpages.mjs';
 import { runPhase3GovernanceSuite } from './suites/04-phase3-governance.mjs';
+import { runReviewRegressionsSuite } from './suites/05-review-regressions.mjs';
 
 const ALL_SUITES = [
   { id: '01-auth-theme', aliases: ['01', 'auth', 'theme'], fn: runAuthThemeSuite },
@@ -29,6 +30,11 @@ const ALL_SUITES = [
     id: '04-phase3-governance',
     aliases: ['04', 'phase3', 'governance'],
     fn: runPhase3GovernanceSuite,
+  },
+  {
+    id: '05-review-regressions',
+    aliases: ['05', 'review', 'regressions'],
+    fn: runReviewRegressionsSuite,
   },
 ];
 

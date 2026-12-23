@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 import { DesktopOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
-import { Button, Empty, Input, Segmented, Space, Table, Tag } from 'antd';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Card, Empty, Input, Segmented, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next';
 import {
   fetchInstancesByNamespace,
   fetchInstancesByRelease,
+  fetchInstancesNotInReleases,
   fetchNamespaceInstanceCount,
 } from '@/api/instances';
 import { fetchActiveReleases } from '@/api/releases';
@@ -35,22 +36,41 @@ interface InstancesTabProps {
   namespaceName: string;
 }
 
-type InstanceScope = 'all' | 'latest';
+type InstanceScope = 'all' | 'latest' | 'outdated';
+
+interface OutdatedReleaseGroup {
+  releaseId: number;
+  releaseName: string;
+  instances: OpenInstanceDTO[];
+}
+
+function matchesInstanceFilter(inst: OpenInstanceDTO, q: string): boolean {
+  if (!q) return true;
+  return (
+    inst.ip.toLowerCase().includes(q) ||
+    inst.appId.toLowerCase().includes(q) ||
+    (inst.dataCenter ?? '').toLowerCase().includes(q) ||
+    (inst.clusterName ?? '').toLowerCase().includes(q)
+  );
+}
 
 export function InstancesTab({ env, appId, clusterName, namespaceName }: InstancesTabProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [scope, setScope] = useState<InstanceScope>('all');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
   const [filterText, setFilterText] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
-  const { data: activeReleases = [] } = useQuery({
-    queryKey: ['active-releases', env, appId, clusterName, namespaceName],
+  const { data: activeReleases = [], refetch: refetchActiveReleases } = useQuery({
+    queryKey: ['active-releases', env, appId, clusterName, namespaceName, 0, 1],
     queryFn: () =>
       fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
   });
 
-  const latestReleaseId = activeReleases[0]?.id;
+  const latestRelease = activeReleases[0];
+  const latestReleaseId = latestRelease?.id;
 
   const { data: totalNamespaceCount = 0, refetch: refetchCount } = useQuery({
     queryKey: ['instances-count', env, appId, clusterName, namespaceName],
@@ -75,11 +95,7 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
     enabled: scope === 'all',
   });
 
-  const {
-    data: latestInstancesPage,
-    isLoading: latestLoading,
-    refetch: refetchLatest,
-  } = useQuery({
+  const { data: latestInstancesPage, isLoading: latestLoading } = useQuery({
     queryKey: ['instances-by-release', env, latestReleaseId, page, pageSize],
     queryFn: () =>
       fetchInstancesByRelease({
@@ -91,6 +107,26 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
     enabled: scope === 'latest' && Boolean(latestReleaseId),
   });
 
+  const { data: outdatedInstances = [], isLoading: outdatedLoading } = useQuery({
+    queryKey: [
+      'instances-not-in-releases',
+      env,
+      appId,
+      clusterName,
+      namespaceName,
+      latestReleaseId,
+    ],
+    queryFn: () =>
+      fetchInstancesNotInReleases({
+        env,
+        appId,
+        clusterName,
+        namespaceName,
+        releaseIds: latestReleaseId ? [latestReleaseId] : [],
+      }),
+    enabled: scope === 'outdated' && Boolean(latestReleaseId),
+  });
+
   const activePage = scope === 'latest' ? latestInstancesPage : allInstancesPage;
   const instances = activePage?.instances ?? [];
   const total = activePage?.total ?? 0;
@@ -98,14 +134,28 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   const filteredInstances = useMemo(() => {
     const q = filterText.trim().toLowerCase();
     if (!q) return instances;
-    return instances.filter(
-      (inst) =>
-        inst.ip.toLowerCase().includes(q) ||
-        inst.appId.toLowerCase().includes(q) ||
-        (inst.dataCenter ?? '').toLowerCase().includes(q) ||
-        (inst.clusterName ?? '').toLowerCase().includes(q),
-    );
+    return instances.filter((inst) => matchesInstanceFilter(inst, q));
   }, [instances, filterText]);
+
+  const outdatedGroups = useMemo<OutdatedReleaseGroup[]>(() => {
+    const q = filterText.trim().toLowerCase();
+    const groups = new Map<number, OutdatedReleaseGroup>();
+    for (const inst of outdatedInstances) {
+      if (!matchesInstanceFilter(inst, q)) continue;
+      const configsWithRelease = (inst.configs ?? []).filter((c) => Boolean(c.release));
+      if (configsWithRelease.length === 0) continue;
+      for (const cfg of configsWithRelease) {
+        const rel = cfg.release!;
+        let group = groups.get(rel.id);
+        if (!group) {
+          group = { releaseId: rel.id, releaseName: rel.name, instances: [] };
+          groups.set(rel.id, group);
+        }
+        group.instances.push(inst);
+      }
+    }
+    return Array.from(groups.values()).sort((a, b) => b.releaseId - a.releaseId);
+  }, [outdatedInstances, filterText]);
 
   const columns: ColumnsType<OpenInstanceDTO> = [
     {
@@ -169,14 +219,56 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
     },
   ];
 
-  const handleRefresh = () => {
-    void refetchCount();
-    if (scope === 'latest') {
-      void refetchLatest();
-    } else {
-      void refetchAll();
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      // Refresh latest active release ID FIRST so Latest Release & Outdated queries use the updated release ID.
+      const latestRes = await refetchActiveReleases();
+      const freshReleaseId = latestRes.data?.[0]?.id;
+      await Promise.all([
+        refetchCount(),
+        scope === 'all'
+          ? refetchAll()
+          : freshReleaseId
+            ? scope === 'latest'
+              ? queryClient.fetchQuery({
+                  queryKey: ['instances-by-release', env, freshReleaseId, page, pageSize],
+                  queryFn: () =>
+                    fetchInstancesByRelease({
+                      env,
+                      releaseId: freshReleaseId,
+                      page,
+                      size: pageSize,
+                    }),
+                })
+              : queryClient.fetchQuery({
+                  queryKey: [
+                    'instances-not-in-releases',
+                    env,
+                    appId,
+                    clusterName,
+                    namespaceName,
+                    freshReleaseId,
+                  ],
+                  queryFn: () =>
+                    fetchInstancesNotInReleases({
+                      env,
+                      appId,
+                      clusterName,
+                      namespaceName,
+                      releaseIds: [freshReleaseId],
+                    }),
+                })
+            : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
     }
   };
+
+  const hasFilter = filterText.trim().length > 0;
+  const pagedEmptyDescription =
+    hasFilter && instances.length > 0 ? t('instances.emptyFilteredPage') : t('instances.empty');
 
   return (
     <div className="flex flex-col gap-3">
@@ -190,12 +282,29 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
             }}
             options={[
               {
-                label: `${t('instances.allByNamespaceTab')} (${totalNamespaceCount})`,
+                label: (
+                  <span data-testid="instances-scope-all">
+                    {`${t('instances.allByNamespaceTab')} (${totalNamespaceCount})`}
+                  </span>
+                ),
                 value: 'all',
               },
               {
-                label: t('instances.latestReleaseTab'),
+                label: (
+                  <span data-testid="instances-scope-latest">
+                    {t('instances.latestReleaseTab')}
+                  </span>
+                ),
                 value: 'latest',
+                disabled: !latestReleaseId,
+              },
+              {
+                label: (
+                  <span data-testid="instances-scope-outdated">
+                    {t('instances.outdatedReleasesTab')}
+                  </span>
+                ),
+                value: 'outdated',
                 disabled: !latestReleaseId,
               },
             ]}
@@ -206,41 +315,106 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
             placeholder={t('instances.searchPlaceholder')}
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
-            style={{ width: 260, maxWidth: '100%' }}
+            style={{ width: 280, maxWidth: '100%' }}
+            data-testid="instances-filter-input"
           />
         </Space>
 
-        <Button
-          icon={<ReloadOutlined />}
-          onClick={handleRefresh}
-          data-testid="instances-refresh-btn"
-        >
-          {t('common.refresh')}
-        </Button>
+        <Space size={8}>
+          {scope === 'latest' && latestRelease && (
+            <Tag
+              color="blue"
+              className="apollo-mono m-0 text-xs"
+              data-testid="instances-latest-release-tag"
+            >
+              {latestRelease.name}
+            </Tag>
+          )}
+          <Button
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            onClick={() => void handleRefresh()}
+            data-testid="instances-refresh-btn"
+          >
+            {t('common.refresh')}
+          </Button>
+        </Space>
       </div>
 
-      <Table<OpenInstanceDTO>
-        rowKey={(row) => `${row.id}-${row.ip}`}
-        loading={scope === 'latest' ? latestLoading : allLoading}
-        columns={columns}
-        dataSource={filteredInstances}
-        size="middle"
-        pagination={{
-          current: page + 1,
-          pageSize,
-          total,
-          showSizeChanger: true,
-          onChange: (nextPage, nextSize) => {
-            setPage(nextPage - 1);
-            setPageSize(nextSize);
-          },
-        }}
-        locale={{
-          emptyText: (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('instances.empty')} />
-          ),
-        }}
-      />
+      {scope === 'outdated' ? (
+        <div className="flex flex-col gap-3" data-testid="instances-outdated-view">
+          {outdatedLoading ? (
+            <Table<OpenInstanceDTO> loading columns={columns} dataSource={[]} pagination={false} />
+          ) : outdatedGroups.length === 0 ? (
+            <div className="py-8">
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  hasFilter && outdatedInstances.length > 0
+                    ? t('instances.emptyFilteredPage')
+                    : t('instances.emptyOutdated')
+                }
+              />
+            </div>
+          ) : (
+            outdatedGroups.map((group) => (
+              <Card
+                key={group.releaseId}
+                size="small"
+                className="apollo-surface"
+                data-testid={`outdated-release-group-${group.releaseId}`}
+                title={
+                  <Space wrap>
+                    <Typography.Text strong className="apollo-mono text-xs">
+                      {t('instances.outdatedReleaseGroupTitle', {
+                        name: group.releaseName,
+                        id: group.releaseId,
+                      })}
+                    </Typography.Text>
+                    <Tag color="warning" className="m-0 text-xs">
+                      {t('instances.outdatedClientCount', { count: group.instances.length })}
+                    </Tag>
+                  </Space>
+                }
+              >
+                <Table<OpenInstanceDTO>
+                  rowKey={(row) => `${group.releaseId}-${row.id}-${row.ip}`}
+                  columns={columns}
+                  dataSource={group.instances}
+                  size="small"
+                  pagination={{
+                    pageSize: 20,
+                    hideOnSinglePage: group.instances.length <= 20,
+                  }}
+                />
+              </Card>
+            ))
+          )}
+        </div>
+      ) : (
+        <Table<OpenInstanceDTO>
+          rowKey={(row) => `${row.id}-${row.ip}`}
+          loading={scope === 'latest' ? latestLoading : allLoading}
+          columns={columns}
+          dataSource={filteredInstances}
+          size="middle"
+          pagination={{
+            current: page + 1,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            onChange: (nextPage, nextSize) => {
+              setPage(nextPage - 1);
+              setPageSize(nextSize);
+            },
+          }}
+          locale={{
+            emptyText: (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={pagedEmptyDescription} />
+            ),
+          }}
+        />
+      )}
     </div>
   );
 }

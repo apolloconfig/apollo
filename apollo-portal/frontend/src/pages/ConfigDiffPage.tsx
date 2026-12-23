@@ -42,7 +42,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { fetchEnvClusterInfo } from '@/api/config';
 import { fetchNamespacesMeta, fetchSingleNamespace } from '@/api/phase2';
-import type { OpenNamespaceDTO } from '@/api/types';
+import type { OpenEnvClusterInfo, OpenNamespaceDTO } from '@/api/types';
 import { MonacoDiffViewer } from '@/components/MonacoConfigEditor';
 import type { ThemePreset } from '@/theme/presets';
 import {
@@ -55,6 +55,9 @@ import {
 interface ConfigDiffPageProps {
   themePreset: ThemePreset;
 }
+
+const EMPTY_ENV_CLUSTERS: OpenEnvClusterInfo[] = [];
+const EMPTY_NAMESPACES: OpenNamespaceDTO[] = [];
 
 interface DiffTarget {
   env: string;
@@ -112,7 +115,7 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
   const [showComments, setShowComments] = useState(false);
   const [keyFilter, setKeyFilter] = useState('');
 
-  const { data: envClusters = [], isLoading: envLoading } = useQuery({
+  const { data: envClusters = EMPTY_ENV_CLUSTERS, isLoading: envLoading } = useQuery({
     queryKey: ['env-cluster-info', appId],
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId),
@@ -158,13 +161,13 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
     });
   }, [clusterPairs, initialEnv, initialCluster]);
 
-  const { data: leftNamespaces = [] } = useQuery({
+  const { data: leftNamespaces = EMPTY_NAMESPACES } = useQuery({
     queryKey: ['ns-meta', left.env, appId, left.cluster],
     queryFn: () => fetchNamespacesMeta(left.env, appId, left.cluster),
     enabled: Boolean(appId && left.env && left.cluster),
   });
 
-  const { data: rightNamespaces = [] } = useQuery({
+  const { data: rightNamespaces = EMPTY_NAMESPACES } = useQuery({
     queryKey: ['ns-meta', right.env, appId, right.cluster],
     queryFn: () => fetchNamespacesMeta(right.env, appId, right.cluster),
     enabled: Boolean(appId && right.env && right.cluster),
