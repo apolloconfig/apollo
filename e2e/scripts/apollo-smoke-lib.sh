@@ -100,22 +100,32 @@ wait_for_apollo_discovery_path() {
   return 1
 }
 
+apollo_portal_login() {
+  local cookie_file="$1" login_page
+  local csrf_input='name="_csrf"[[:space:]]+value="([^"]+)"'
+
+  login_page="$(apollo_curl -fsS -c "$cookie_file" "${PORTAL_URL}/signin")" || return 1
+  [[ "$login_page" =~ $csrf_input ]] || return 1
+
+  # Send the token with its pre-login session and save the rotated session for the API calls.
+  apollo_curl -fsS -b "$cookie_file" -c "$cookie_file" "${PORTAL_URL}/signin" \
+    --data-urlencode "username=${PORTAL_USERNAME}" \
+    --data-urlencode "password=${PORTAL_PASSWORD}" \
+    --data-urlencode "_csrf=${BASH_REMATCH[1]}" >/dev/null
+}
+
 apollo_warm_up_portal_admin_path() {
   local app_id cookie_file app_payload item_payload release_payload
   local app_status item_status release_status
 
   apollo_require_portal_credentials
-  cookie_file="$(mktemp)"
+  cookie_file="$(mktemp "${TMPDIR:-/tmp}/apollo-portal.XXXXXXXX")" || return 1
   app_id="warmup$(date +%s)$RANDOM"
 
-  apollo_curl -fsS -c "$cookie_file" -b "$cookie_file" \
-    -H 'Content-Type: application/x-www-form-urlencoded' \
-    -X POST "${PORTAL_URL}/signin" \
-    --data-urlencode "username=${PORTAL_USERNAME}" \
-    --data-urlencode "password=${PORTAL_PASSWORD}" >/dev/null 2>&1 || {
+  if ! apollo_portal_login "$cookie_file" 2>/dev/null; then
     rm -f "$cookie_file"
     return 1
-  }
+  fi
 
   app_payload=$(cat <<JSON
 {"appId":"${app_id}","name":"${app_id}","orgId":"TEST1","orgName":"样例部门1","ownerName":"apollo","admins":["apollo"]}
@@ -156,7 +166,7 @@ wait_for_apollo_portal_admin_path() {
           echo "Portal/Admin path is ready (oidc mode)"
           return 0
         fi
-      elif apollo_probe "${PORTAL_URL}/signin" && apollo_warm_up_portal_admin_path; then
+      elif apollo_warm_up_portal_admin_path; then
         echo "Portal/Admin path is ready"
         return 0
       fi

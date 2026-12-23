@@ -46,6 +46,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test Portal readiness login
+        run: bash e2e/scripts/apollo-smoke-lib-test.sh
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

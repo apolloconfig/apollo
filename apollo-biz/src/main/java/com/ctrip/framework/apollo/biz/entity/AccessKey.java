@@ -82,7 +82,7 @@ public class AccessKey extends BaseEntity {
 
   @Override
   public String toString() {
-    return toStringHelper().add("appId", appId).add("secret", secret).add("mode", mode)
-        .add("enabled", enabled).toString();
+    return toStringHelper().add("appId", appId).add("mode", mode).add("enabled", enabled)
+        .toString();
   }
 }
