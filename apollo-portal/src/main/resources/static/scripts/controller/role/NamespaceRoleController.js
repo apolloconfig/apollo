@@ -111,7 +111,7 @@ role_module.controller('NamespaceRoleController',
                                     { userId: toAssignReleaseNamespaceRoleUser, name: user.name });
                             }
 
-                            $('.' + $scope.releaseRoleWidgetId).select2("val", "");
+                            $('.' + $scope.releaseRoleWidgetId).empty().val(null).trigger('change');
                             $scope.releaseRoleSelectedEnv = "";
                         }, function (result) {
                             $scope.ReleaseRoleSubmitBtnDisabled = false;
@@ -145,7 +145,7 @@ role_module.controller('NamespaceRoleController',
                                 $scope.envRolesAssignedUsers[$scope.modifyRoleSelectedEnv].modifyRoleUsers.push(
                                     { userId: toAssignModifyNamespaceRoleUser, name: user.name });
                             }
-                            $('.' + $scope.modifyRoleWidgetId).select2("val", "");
+                            $('.' + $scope.modifyRoleWidgetId).empty().val(null).trigger('change');
                             $scope.modifyRoleSelectedEnv = "";
                         }, function (result) {
                             $scope.modifyRoleSubmitBtnDisabled = false;

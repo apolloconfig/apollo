@@ -513,6 +513,11 @@ async function assignNamespaceRoleViaUiBySearch(page, appId, namespaceName, opti
     ...(targetEnv ? { env: targetEnv } : {}),
   });
 
+  const roleUsersKey = isReleaseRole ? 'releaseRoleUsers' : 'modifyRoleUsers';
+  const memberCountBeforeGrant = targetEnv
+    ? null
+    : await page.locator(`[ng-repeat="user in rolesAssignedUsers.${roleUsersKey}"]`).count();
+
   const grantRoleResponse = waitForApiResponseByFragments(
     page,
     'POST',
@@ -535,6 +540,7 @@ async function assignNamespaceRoleViaUiBySearch(page, appId, namespaceName, opti
     targetEnv,
     selectedUserId,
     selectedUserText,
+    memberCountBeforeGrant,
   };
 }
 
