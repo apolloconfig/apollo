@@ -537,9 +537,25 @@ export function ReleaseHistoryTab({
           hideOnSinglePage: filteredHistories.length <= 20,
         }}
         locale={{
-          emptyText: (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('history.empty')} />
-          ),
+          emptyText:
+            histories.length === 0 && hasNextPage ? (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={t('history.sparseBatchEmpty')}
+              >
+                <Button
+                  type="primary"
+                  size="small"
+                  loading={isFetchingNextPage}
+                  onClick={() => void fetchNextPage()}
+                  data-testid="history-load-more-btn"
+                >
+                  {t('history.loadMoreHistory')}
+                </Button>
+              </Empty>
+            ) : (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('history.empty')} />
+            ),
         }}
       />
 

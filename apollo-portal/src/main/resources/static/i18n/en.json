@@ -15,6 +15,7 @@
   "Common.Nav.UserToken": "Access Tokens",
   "Common.Nav.UserTokenAdmin": "User Token Management",
   "Common.Nav.Logout": "Logout",
+  "Common.SwitchToModernUI": "Modern UI",
   "Common.Department": "Department",
   "Common.Cluster": "Cluster",
   "Common.Environment": "Environment",

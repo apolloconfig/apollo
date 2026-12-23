@@ -413,6 +413,7 @@ export const zhCN = {
     loadMoreHistory: '加载更多历史',
     loadedHistoryCount: '已加载 {{count}} 条记录',
     allHistoryLoaded: '已加载全部历史记录',
+    sparseBatchEmpty: '已加载页中暂未匹配到当前灰度分支的发布记录，可继续加载更早历史。',
     empty: '该命名空间暂无发布记录。',
     latestBadge: '当前生效',
     abandonedBadge: '已回滚',
@@ -549,6 +550,8 @@ export const zhCN = {
     openTarget: '前往目标工作台',
     noChangesForTarget: '目标集群配置已一致，无需变更。',
     draftReminder: '同步操作会在目标集群生成未发布草稿，不会自动触发发布。',
+    concurrencyWarning:
+      '当前预览基于预览时刻的快照；若确认同步前目标集群有并发修改，执行同步时可能会覆盖这些并发变更。',
     partialSyncTitle: '部分同步完成（{{count}} 个目标集群已成功）：{{message}}',
     partialSyncDesc: '部分集群已写入草稿，后续集群发生错误。请重新预览差异后再重试剩余目标集群。',
     repreviewBtn: '重新预览差异',

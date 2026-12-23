@@ -159,6 +159,19 @@ class ModernUiWebMvcConfigTest {
   }
 
   @Test
+  void shouldExposeUnauthenticatedV2AvailabilityEndpoint() throws Exception {
+    HttpResponse<String> availableRes = send(request("/v2/available"));
+    assertThat(availableRes.statusCode()).isEqualTo(200);
+    assertThat(availableRes.headers().firstValue(HttpHeaders.CACHE_CONTROL).orElseThrow())
+        .contains("no-store");
+    assertThat(availableRes.body()).contains("\"available\":true");
+
+    ModernUiSignInController unavailableController = new ModernUiSignInController(null);
+    assertThat(unavailableController.modernUiAvailable().getBody()).containsEntry("available",
+        false);
+  }
+
+  @Test
   void shouldSupportDirectV2CsrfBootstrapAndDirectUiV2Login() throws Exception {
     HttpResponse<String> csrfRes = send(request("/v2/csrf"));
     assertThat(csrfRes.statusCode()).isEqualTo(200);

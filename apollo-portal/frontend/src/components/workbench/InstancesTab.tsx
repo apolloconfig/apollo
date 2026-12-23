@@ -18,7 +18,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Card, Empty, Input, Segmented, Space, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   fetchInstancesByNamespace,
@@ -58,7 +58,10 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [scope, setScope] = useState<InstanceScope>('all');
-  const [page, setPage] = useState(0);
+  const [pageState, setPageState] = useState<{ page: number; releaseId?: number }>({
+    page: 0,
+    releaseId: undefined,
+  });
   const [pageSize, setPageSize] = useState(20);
   const [filterText, setFilterText] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -71,6 +74,8 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
 
   const latestRelease = activeReleases[0];
   const latestReleaseId = latestRelease?.id;
+  // Reset page to 0 immediately whenever latestReleaseId changes on the Latest Release scope.
+  const page = scope === 'latest' && pageState.releaseId !== latestReleaseId ? 0 : pageState.page;
 
   const { data: totalNamespaceCount = 0, refetch: refetchCount } = useQuery({
     queryKey: ['instances-count', env, appId, clusterName, namespaceName],
@@ -130,6 +135,18 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   const activePage = scope === 'latest' ? latestInstancesPage : allInstancesPage;
   const instances = activePage?.instances ?? [];
   const total = activePage?.total ?? 0;
+
+  // Clamp out-of-range page when online instance count shrinks on refresh.
+  useEffect(() => {
+    if (scope === 'outdated') return;
+    if (page > 0 && instances.length === 0 && total > 0) {
+      const lastValidPage = Math.max(0, Math.ceil(total / pageSize) - 1);
+      setPageState({
+        page: lastValidPage,
+        releaseId: scope === 'latest' ? latestReleaseId : undefined,
+      });
+    }
+  }, [scope, page, instances.length, total, pageSize, latestReleaseId]);
 
   const filteredInstances = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -225,6 +242,11 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
       // Refresh latest active release ID FIRST so Latest Release & Outdated queries use the updated release ID.
       const latestRes = await refetchActiveReleases();
       const freshReleaseId = latestRes.data?.[0]?.id;
+      const releaseChanged = scope === 'latest' && freshReleaseId !== latestReleaseId;
+      const targetPage = releaseChanged ? 0 : page;
+      if (releaseChanged) {
+        setPageState({ page: 0, releaseId: freshReleaseId });
+      }
       await Promise.all([
         refetchCount(),
         scope === 'all'
@@ -232,12 +254,12 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
           : freshReleaseId
             ? scope === 'latest'
               ? queryClient.fetchQuery({
-                  queryKey: ['instances-by-release', env, freshReleaseId, page, pageSize],
+                  queryKey: ['instances-by-release', env, freshReleaseId, targetPage, pageSize],
                   queryFn: () =>
                     fetchInstancesByRelease({
                       env,
                       releaseId: freshReleaseId,
-                      page,
+                      page: targetPage,
                       size: pageSize,
                     }),
                 })
@@ -277,8 +299,12 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
           <Segmented
             value={scope}
             onChange={(val) => {
-              setScope(val as InstanceScope);
-              setPage(0);
+              const nextScope = val as InstanceScope;
+              setScope(nextScope);
+              setPageState({
+                page: 0,
+                releaseId: nextScope === 'latest' ? latestReleaseId : undefined,
+              });
             }}
             options={[
               {
@@ -404,7 +430,10 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
             total,
             showSizeChanger: true,
             onChange: (nextPage, nextSize) => {
-              setPage(nextPage - 1);
+              setPageState({
+                page: nextPage - 1,
+                releaseId: scope === 'latest' ? latestReleaseId : undefined,
+              });
               setPageSize(nextSize);
             },
           }}

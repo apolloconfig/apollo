@@ -36,6 +36,11 @@
         <div class="collapse navbar-collapse">
 
             <ul class="nav navbar-nav navbar-right">
+                <li ng-if="modernUiAvailable">
+                    <a id="switch-to-modern-ui" ng-href="{{modernUiUrl}}">
+                        <span class="glyphicon glyphicon-new-window"></span> {{'Common.SwitchToModernUI' | translate }}
+                    </a>
+                </li>
                 <li>
                     <a ng-href="{{pageSetting.wikiAddress}}" target="_blank" rel="noopener noreferrer">
                         <span class="glyphicon glyphicon-question-sign"></span> {{'Common.Nav.Help' | translate }}
