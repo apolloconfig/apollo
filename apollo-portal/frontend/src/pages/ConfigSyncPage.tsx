@@ -337,6 +337,7 @@ export function ConfigSyncPage() {
       message.success(t('syncPage.syncSuccess'));
       setPartialSyncError(null);
       setSyncCompletedTargets(targets);
+      setPreviewSnapshot(null);
     },
     onError: (err: Error, vars) => {
       if (err instanceof PartialSyncError) {
@@ -604,6 +605,13 @@ export function ConfigSyncPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-4">
+          <Alert
+            type="warning"
+            showIcon
+            data-testid="sync-concurrency-warning"
+            title={t('syncPage.concurrencyWarning')}
+          />
+
           <div className="apollo-surface rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <Typography.Text type="secondary" className="text-xs">
               {t('syncPage.draftReminder')}
@@ -695,7 +703,9 @@ export function ConfigSyncPage() {
                           type="link"
                           className="px-1 text-xs"
                           icon={<UndoOutlined />}
-                          disabled={Boolean(partialSyncError) || syncMutation.isPending}
+                          disabled={
+                            !previewSnapshot || Boolean(partialSyncError) || syncMutation.isPending
+                          }
                           onClick={() =>
                             setExcludedByTarget((prev) => {
                               const next = { ...prev };
@@ -790,7 +800,11 @@ export function ConfigSyncPage() {
                               size="small"
                               danger
                               icon={<CloseOutlined />}
-                              disabled={Boolean(partialSyncError) || syncMutation.isPending}
+                              disabled={
+                                !previewSnapshot ||
+                                Boolean(partialSyncError) ||
+                                syncMutation.isPending
+                              }
                               onClick={() =>
                                 setExcludedByTarget((prev) => ({
                                   ...prev,

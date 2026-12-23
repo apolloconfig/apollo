@@ -16,7 +16,7 @@
  */
 /** navbar */
 directive_module.directive('apollonav',
-    function ($compile, $window, $translate, toastr, AppUtil, AppService, EnvService,
+    function ($compile, $window, $translate, $http, toastr, AppUtil, AppService, EnvService,
         UserService, CommonService, PermissionService) {
         return {
             restrict: 'E',
@@ -134,6 +134,29 @@ directive_module.directive('apollonav',
                 scope.changeLanguage = function (lang) {
                     $translate.use(lang)
                 }
+
+                scope.modernUiAvailable = false;
+                scope.modernUiUrl = AppUtil.prefixPath() + '/v2/';
+                $http.get(AppUtil.prefixPath() + '/v2/available').then(function (res) {
+                    if (res && res.data && res.data.available === true) {
+                        var url = AppUtil.prefixPath() + '/v2/';
+                        if ($window.location.href.indexOf('config.html') > -1 && $window.location.hash) {
+                            var appIdMatch = $window.location.hash.match(/(?:^|[#?&])appid=([^&#]+)/i);
+                            if (appIdMatch && appIdMatch[1]) {
+                                try {
+                                    var decodedAppId = decodeURIComponent(appIdMatch[1]);
+                                    if (decodedAppId) {
+                                        url = AppUtil.prefixPath() + '/v2/#/apps/' + encodeURIComponent(decodedAppId);
+                                    }
+                                } catch (e) {
+                                    // Keep default /v2/ URL on malformed hash parameter
+                                }
+                            }
+                        }
+                        scope.modernUiUrl = url;
+                        scope.modernUiAvailable = true;
+                    }
+                }, function () {});
             }
         }
 

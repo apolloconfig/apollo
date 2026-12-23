@@ -81,7 +81,6 @@ import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
 import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
 import type { ThemePreset } from '@/theme/presets';
 import {
-  extractNamespaceSourceText,
   formatToMonacoLanguage,
   getVisibleTableItems,
   isPropertiesFormat,
@@ -383,10 +382,12 @@ export function GrayscaleTab({
     () => Boolean((branch?.items ?? []).some((i) => !i.extendInfo?.isDeleted)),
     [branch?.items],
   );
+  // Seed an empty non-properties gray branch STRICTLY from the published master release
+  // (never from unpublished master drafts); empty string if master has never been published.
   const nonPropsFallbackText = useMemo(() => {
-    if (isProps || branchHasActiveContent) return undefined;
-    return masterReleaseConfig.content ?? extractNamespaceSourceText(masterNamespace);
-  }, [isProps, branchHasActiveContent, masterReleaseConfig, masterNamespace]);
+    if (isProps || branchHasActiveContent || !masterReleaseQuery.isSuccess) return undefined;
+    return masterReleaseConfig.content ?? '';
+  }, [isProps, branchHasActiveContent, masterReleaseQuery.isSuccess, masterReleaseConfig.content]);
 
   const masterDraftCount = masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
   const ruleItems = branchRules?.ruleItems ?? [];
@@ -1220,18 +1221,34 @@ export function GrayscaleTab({
                 </div>
 
                 {!isProps && branch ? (
-                  <ConfigTextTab
-                    key={`branch::${env}::${branchName}::${namespaceName}`}
-                    env={env}
-                    appId={appId}
-                    clusterName={branchName}
-                    namespace={branch}
-                    fallbackInitialText={nonPropsFallbackText}
-                    themePreset={themePreset}
-                    canModify={canModify}
-                    lockedByOther={lockedByOther}
-                    onSaved={refreshAllBranchData}
-                  />
+                  !branchHasActiveContent && masterReleaseQuery.isError ? (
+                    <Alert
+                      type="error"
+                      showIcon
+                      title={t('errors.requestFailed')}
+                      action={
+                        <Button size="small" onClick={() => void masterReleaseQuery.refetch()}>
+                          {t('errors.retryBtn')}
+                        </Button>
+                      }
+                    />
+                  ) : !branchHasActiveContent &&
+                    (!masterReleaseQuery.isSuccess || masterReleaseQuery.isFetching) ? (
+                    <Skeleton active paragraph={{ rows: 6 }} />
+                  ) : (
+                    <ConfigTextTab
+                      key={`branch::${env}::${branchName}::${namespaceName}`}
+                      env={env}
+                      appId={appId}
+                      clusterName={branchName}
+                      namespace={branch}
+                      fallbackInitialText={nonPropsFallbackText}
+                      themePreset={themePreset}
+                      canModify={canModify}
+                      lockedByOther={lockedByOther}
+                      onSaved={refreshAllBranchData}
+                    />
+                  )
                 ) : (
                   <>
                     <div data-testid="gray-branch-items-table">

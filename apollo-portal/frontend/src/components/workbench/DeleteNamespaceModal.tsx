@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   App as AntdApp,
+  Button,
   Checkbox,
   Input,
   Modal,
@@ -29,7 +30,7 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   deleteAppNamespaceWide,
@@ -50,6 +51,8 @@ interface DeleteNamespaceModalProps {
   onDeleted: (scope: 'cluster' | 'app') => void;
 }
 
+const EMPTY_USAGE: OpenNamespaceUsageDTO[] = [];
+
 export function DeleteNamespaceModal({
   open,
   onClose,
@@ -67,27 +70,31 @@ export function DeleteNamespaceModal({
   const namespaceName = namespace?.namespaceName ?? '';
   const parentAppId = namespace?.extendInfo?.parentAppId;
   const isLinked = Boolean(namespace?.isPublic && parentAppId && parentAppId !== appId);
+  const isOwnedPublic = Boolean(namespace?.isPublic && !isLinked);
 
-  const [deleteScope, setDeleteScope] = useState<'app' | 'cluster'>('app');
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [openSeq, setOpenSeq] = useState(0);
+  const [deleteScope, setDeleteScope] = useState<'app' | 'cluster'>(isLinked ? 'cluster' : 'app');
   const [forceConfirmed, setForceConfirmed] = useState(false);
   const [typedName, setTypedName] = useState('');
 
-  const effectiveScope: 'app' | 'cluster' = isLinked ? 'cluster' : deleteScope;
-
-  useEffect(() => {
+  // Reset modal state & bump openSeq synchronously on false -> true transition so reopened
+  // modals NEVER briefly reuse a cached 0-usage result from a previous open.
+  if (open !== prevOpen) {
+    setPrevOpen(open);
     if (open) {
+      setOpenSeq((seq) => seq + 1);
       setDeleteScope(isLinked ? 'cluster' : 'app');
       setForceConfirmed(false);
       setTypedName('');
     }
-  }, [open, isLinked]);
+  }
 
-  const {
-    data: usageRows = [],
-    isLoading: usageLoading,
-    isError: usageError,
-  } = useQuery({
-    queryKey: ['namespace-usage', effectiveScope, appId, env, clusterName, namespaceName],
+  const effectiveScope: 'app' | 'cluster' = isLinked ? 'cluster' : deleteScope;
+  const needsOwnedPublicLinksQuery = isOwnedPublic && effectiveScope === 'cluster';
+
+  const primaryUsageQuery = useQuery({
+    queryKey: ['namespace-usage', openSeq, effectiveScope, appId, env, clusterName, namespaceName],
     queryFn: () =>
       effectiveScope === 'app'
         ? fetchAppNamespaceUsage({ appId, namespaceName })
@@ -95,7 +102,69 @@ export function DeleteNamespaceModal({
     enabled:
       open && Boolean(appId && namespaceName && (effectiveScope === 'app' || (env && clusterName))),
     staleTime: 0,
+    gcTime: 0,
   });
+
+  // Single-cluster deletion of an app-owned public namespace must ALSO inspect app-wide
+  // linked consumers so active linked apps are surfaced and gated by force-confirmation.
+  const ownedPublicLinksQuery = useQuery({
+    queryKey: ['namespace-usage-links', openSeq, appId, namespaceName],
+    queryFn: () => fetchAppNamespaceUsage({ appId, namespaceName }),
+    enabled: open && needsOwnedPublicLinksQuery && Boolean(appId && namespaceName),
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+  const usageRows = useMemo<OpenNamespaceUsageDTO[]>(() => {
+    const primaryRows = primaryUsageQuery.data ?? EMPTY_USAGE;
+    if (!needsOwnedPublicLinksQuery) {
+      return primaryRows;
+    }
+    const appRows = ownedPublicLinksQuery.data ?? EMPTY_USAGE;
+    const merged = new Map<string, OpenNamespaceUsageDTO>();
+    for (const row of primaryRows) {
+      const key = `${row.envName || env}::${row.clusterName || clusterName}`;
+      merged.set(key, { ...row });
+    }
+    for (const appRow of appRows) {
+      const linkedCnt = appRow.linkedNamespaceCount ?? 0;
+      if (linkedCnt <= 0) continue;
+      const key = `${appRow.envName || env}::${appRow.clusterName || clusterName}`;
+      const existing = merged.get(key);
+      if (existing) {
+        existing.linkedNamespaceCount = Math.max(existing.linkedNamespaceCount ?? 0, linkedCnt);
+      } else {
+        merged.set(key, {
+          ...appRow,
+          instanceCount: 0,
+          branchInstanceCount: 0,
+          linkedNamespaceCount: linkedCnt,
+        });
+      }
+    }
+    return Array.from(merged.values());
+  }, [
+    primaryUsageQuery.data,
+    ownedPublicLinksQuery.data,
+    needsOwnedPublicLinksQuery,
+    env,
+    clusterName,
+  ]);
+
+  const usageLoading =
+    primaryUsageQuery.isPending ||
+    primaryUsageQuery.isFetching ||
+    (needsOwnedPublicLinksQuery &&
+      (ownedPublicLinksQuery.isPending || ownedPublicLinksQuery.isFetching));
+
+  const usageError =
+    primaryUsageQuery.isError || (needsOwnedPublicLinksQuery && ownedPublicLinksQuery.isError);
+
+  const usageReady =
+    primaryUsageQuery.isSuccess &&
+    !primaryUsageQuery.isFetching &&
+    (!needsOwnedPublicLinksQuery ||
+      (ownedPublicLinksQuery.isSuccess && !ownedPublicLinksQuery.isFetching));
 
   const nonZeroUsageRows = useMemo(
     () =>
@@ -125,7 +194,7 @@ export function DeleteNamespaceModal({
   const requiresTypedConfirm = !isLinked && effectiveScope === 'app';
   const typedMatches = !requiresTypedConfirm || typedName.trim() === namespaceName;
   const forceSatisfied = !hasActiveUsage || forceConfirmed;
-  const canConfirm = !usageLoading && !usageError && typedMatches && forceSatisfied;
+  const canConfirm = usageReady && !usageError && typedMatches && forceSatisfied;
 
   const deleteMutation = useMutation({
     mutationFn: async () => {
@@ -288,14 +357,31 @@ export function DeleteNamespaceModal({
 
         {/* Usage Inspection Section */}
         {usageLoading ? (
-          <div className="py-2">
+          <div className="py-2" data-testid="delete-ns-usage-loading">
             <Typography.Text type="secondary" className="text-xs block mb-2">
               {t('workbench.deleteUsageLoading')}
             </Typography.Text>
             <Skeleton active paragraph={{ rows: 2 }} title={false} />
           </div>
         ) : usageError ? (
-          <Alert type="error" showIcon title={t('errors.requestFailed')} />
+          <Alert
+            type="error"
+            showIcon
+            title={t('errors.requestFailed')}
+            action={
+              <Button
+                size="small"
+                onClick={() => {
+                  void primaryUsageQuery.refetch();
+                  if (needsOwnedPublicLinksQuery) {
+                    void ownedPublicLinksQuery.refetch();
+                  }
+                }}
+              >
+                {t('errors.retryBtn')}
+              </Button>
+            }
+          />
         ) : hasActiveUsage ? (
           <div className="flex flex-col gap-2">
             <Alert
@@ -316,7 +402,11 @@ export function DeleteNamespaceModal({
                     {t('workbench.deleteUsageColGrayInstances')}: {totalBranchInstances}
                   </Tag>
                   {!isLinked && (
-                    <Tag color="error" className="apollo-mono m-0 text-xs">
+                    <Tag
+                      color="error"
+                      className="apollo-mono m-0 text-xs"
+                      data-testid="delete-ns-linked-apps"
+                    >
                       {t('workbench.deleteUsageColLinked')}: {totalLinkedApps}
                     </Tag>
                   )}

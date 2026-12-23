@@ -85,6 +85,7 @@ async function ensureThemePopoverOpen(browser) {
 export async function runAuthThemeSuite(browser, cfg) {
   const portalUrl = new URL(cfg.portalBaseUrl);
   const contextPath = portalUrl.pathname.replace(/\/v2(?:\/.*)?$/, '').replace(/\/+$/, '');
+  const legacyHomeUrl = `${portalUrl.origin}${contextPath}/`;
   const legacySignInUrl = `${portalUrl.origin}${contextPath}/signin`;
 
   await step('Unauthenticated /v2/ redirects to /v2/signin', async () => {
@@ -392,6 +393,22 @@ export async function runAuthThemeSuite(browser, cfg) {
     },
   );
 
+  await step(
+    'Authenticated legacy / navbar shows #switch-to-modern-ui and navigates to /v2/',
+    async () => {
+      browser.open(legacyHomeUrl);
+      await browser.waitForVisible('#switch-to-modern-ui', 15_000);
+      const href = browser.getAttr('#switch-to-modern-ui', 'href') || '';
+      assert(href.includes('/v2/'), `Expected legacy navbar link to target /v2/, got "${href}"`);
+      browser.click('#switch-to-modern-ui');
+      await pollUntil(async () => browser.getUrl().includes('/v2/'), {
+        timeoutMs: 15_000,
+        label: 'navigate from legacy / to /v2/',
+      });
+      await browser.waitForTestId('user-menu', 15_000);
+    },
+  );
+
   await step('Logout redirects to /v2/signin?logout with success Alert', async () => {
     browser.clickTestId('user-menu');
     let attempts = 0;
@@ -461,11 +478,25 @@ export async function runAuthThemeSuite(browser, cfg) {
     browser.screenshot('01-signin-logout.png', 'Logged out banner on /v2/signin?logout');
   });
 
-  await step('Legacy /signin remains untouched and functional', async () => {
-    browser.open(legacySignInUrl);
-    await browser.waitForVisible('input[name="username"]', 15_000);
-    await sleep(300);
-    const isModernForm = browser.eval('Boolean(document.querySelector("#v2-login-form"))');
-    assertEqual(isModernForm, false, 'Legacy /signin must NOT render React #v2-login-form');
-  });
+  await step(
+    'Legacy /signin remains functional and exposes #switch-to-modern-ui -> /v2/signin',
+    async () => {
+      browser.open(legacySignInUrl);
+      await browser.waitForVisible('input[name="username"]', 15_000);
+      await browser.waitForVisible('#switch-to-modern-ui', 15_000);
+      const isModernForm = browser.eval('Boolean(document.querySelector("#v2-login-form"))');
+      assertEqual(isModernForm, false, 'Legacy /signin must NOT render React #v2-login-form');
+      const href = browser.getAttr('#switch-to-modern-ui', 'href') || '';
+      assert(
+        href.includes('v2/signin'),
+        `Expected legacy /signin switch link to target v2/signin, got "${href}"`,
+      );
+      browser.click('#switch-to-modern-ui');
+      await pollUntil(async () => browser.getUrl().includes('/v2/signin'), {
+        timeoutMs: 15_000,
+        label: 'navigate from legacy /signin to /v2/signin',
+      });
+      await browser.waitForTestId('login-submit-btn', 15_000);
+    },
+  );
 }

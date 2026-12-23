@@ -77,12 +77,74 @@ async function switchUserSession(browser, portalBaseUrl, username, password) {
 }
 
 /**
- * Suite 05: PR #5757 `klboke` review regression suite covering ALL 7 P1/P2 findings:
- * - P1 #1: Sync preview target old value + per-key exclude + removal of non-atomic skipOverwrites
- * - P1 #2: Grayscale inherited master table & override prefill strictly from published master release
- * - P1 #3: Usage-aware namespace delete modal (live clients + Unlink vs Owned scopes)
+ * Closes the topmost visible AntD Modal cleanly.
+ * @param {import('../helpers.mjs').AgentBrowser} browser
+ */
+async function closeTopModal(browser) {
+  browser.eval(`(() => {
+    const closeBtns = Array.from(document.querySelectorAll('.ant-modal-wrap .ant-modal-close'))
+      .filter((b) => b.getBoundingClientRect().height > 0);
+    const topClose = closeBtns[closeBtns.length - 1];
+    if (topClose) topClose.click();
+  })()`);
+  await browser.waitModalClosed();
+}
+
+/**
+ * Opens the current namespace's Delete/Unlink modal via the Workbench More menu.
+ * @param {import('../helpers.mjs').AgentBrowser} browser
+ */
+async function openNamespaceDeleteModal(browser) {
+  await browser.waitForTestId('namespace-more-btn', 15_000);
+  browser.clickTestId('namespace-more-btn');
+  await pollUntil(
+    async () =>
+      browser.eval(`(() => {
+        document.querySelectorAll('[data-e2e-ns-del="1"]').forEach((n) => n.removeAttribute('data-e2e-ns-del'));
+        const items = Array.from(document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item'));
+        const target = items.find((i) => /unlink|delete|取消关联|删除/i.test(i.textContent || ''));
+        if (!target) return false;
+        target.setAttribute('data-e2e-ns-del', '1');
+        return true;
+      })()`),
+    { timeoutMs: 8_000, label: 'Delete/Unlink Namespace dropdown item' },
+  );
+  await sleep(180);
+  browser.click('[data-e2e-ns-del="1"]');
+  await browser.waitForTestId('delete-ns-modal', 15_000);
+}
+
+/**
+ * Checks the usage-warning force checkbox inside DeleteNamespaceModal reliably.
+ * @param {import('../helpers.mjs').AgentBrowser} browser
+ * @param {string} label
+ */
+async function checkDeleteForceCheckbox(browser, label) {
+  await pollUntil(
+    async () => {
+      const isChecked = browser.eval(
+        `Boolean(document.querySelector(${JSON.stringify(testid('delete-ns-force-checkbox'))})?.checked)`,
+      );
+      if (isChecked) return true;
+      browser.eval(`(() => {
+        const cb = document.querySelector(${JSON.stringify(testid('delete-ns-force-checkbox'))});
+        if (!cb) return;
+        const target = cb.closest('label') || cb;
+        target.click();
+      })()`);
+      return false;
+    },
+    { timeoutMs: 8_000, intervalMs: 250, label },
+  );
+}
+
+/**
+ * Suite 05: PR #5757 `klboke` review & re-review regression suite:
+ * - P1 #1: Sync preview target old value + per-key exclude + removal of skipOverwrites + concurrency warning & post-sync invalidation
+ * - P1 #2 + Re-review P1 #3: Grayscale inherited master table, override prefill & unpublished YAML gray branch strictly use published master release
+ * - P1 #3 + Re-review P1 #1 & #2: Usage-aware delete modal (fresh usage on reopen, owned public ns single-cluster linked-consumer guard, Unlink vs Owned scopes)
  * - P2 #4: Effective permissions for read-only, modify-only, and release-only users + Request Access guidance (0 403s)
- * - P2 #5: Permissions deep-link from public namespace linked ONLY in non-default cluster `east`
+ * - P2 #5 + Re-review P2 #6: Non-default `east` linked namespace Permissions deep-link + Associate modal target-cluster filtering
  * - P2 #6: Release History server-side Load More across 53+ releases -> Release #1 Diff & Rollback
  * - P2 #7: InstancesTab Refresh updates latest release ID + Outdated / Stale Clients view
  *
@@ -180,6 +242,7 @@ export async function runReviewRegressionsSuite(browser, cfg) {
       });
       browser.clickTestId('sync-preview-btn');
       await browser.waitForTestId('sync-confirm-btn', 15_000);
+      await browser.waitForTestId('sync-concurrency-warning', 10_000);
 
       // Assert non-atomic skipOverwrites checkbox is completely gone
       assertEqual(
@@ -211,6 +274,16 @@ export async function runReviewRegressionsSuite(browser, cfg) {
 
       browser.clickTestId('sync-confirm-btn');
       await browser.waitForTestId('sync-success-alert', 15_000);
+
+      // Confirm completed preview snapshot is invalidated so stale preview cannot be re-submitted
+      const canResubmitStalePreview =
+        browser.isVisible(testid('sync-confirm-btn')) &&
+        browser.isEnabled(testid('sync-confirm-btn'));
+      assertEqual(
+        canResubmitStalePreview,
+        false,
+        'Completed sync preview must invalidate sync-confirm-btn until re-preview',
+      );
 
       // Verify secondary cluster got sync.keep updated while sync.exclude remained untouched
       const secItems = portalApi(
@@ -357,13 +430,85 @@ export async function runReviewRegressionsSuite(browser, cfg) {
       );
 
       // Close modal cleanly
-      browser.eval(`(() => {
-        const closeBtns = Array.from(document.querySelectorAll('.ant-modal-wrap .ant-modal-close'))
-          .filter((b) => b.getBoundingClientRect().height > 0);
-        const topClose = closeBtns[closeBtns.length - 1];
-        if (topClose) topClose.click();
+      await closeTopModal(browser);
+
+      // Re-review P1 #3: Unpublished YAML master draft must NEVER seed an empty YAML gray branch
+      assert(
+        portalApi(browser, `/openapi/v1/apps/${appId}/appnamespaces`, {
+          method: 'POST',
+          body: {
+            appId,
+            name: 'routing',
+            format: 'yaml',
+            isPublic: false,
+            appendNamespacePrefix: false,
+            comment: 'Unpublished YAML gray branch regression',
+            dataChangeCreatedBy: owner,
+          },
+        })?.ok,
+        'Create routing.yaml namespace failed',
+      );
+      const contentKeyB64 = Buffer.from('content', 'utf8').toString('base64url');
+      assert(
+        portalApi(
+          browser,
+          `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/routing.yaml/encodedItems/${contentKeyB64}?createIfNotExists=true`,
+          {
+            method: 'PUT',
+            body: {
+              key: 'content',
+              value: 'mode: unreviewed-draft\n',
+              type: 0,
+              comment: '',
+              dataChangeCreatedBy: owner,
+              dataChangeLastModifiedBy: owner,
+            },
+          },
+        )?.ok,
+        'Save unpublished YAML master draft failed',
+      );
+
+      browser.open(
+        `${cfg.portalBaseUrl}#/apps/${appId}?env=LOCAL&cluster=default&namespace=routing.yaml`,
+      );
+      await browser.reload();
+      await browser.waitForTestId('namespace-item-routing.yaml', 15_000);
+      browser.clickTestId('namespace-item-routing.yaml');
+      await browser.waitForTestId('tab-grayscale', 15_000);
+      browser.clickTestId('tab-grayscale');
+      await browser.waitForTestId('create-branch-btn', 15_000);
+      browser.clickTestId('create-branch-btn');
+      await browser.waitForTestId('branch-name-tag', 20_000);
+      await pollUntil(
+        async () =>
+          browser.eval(`(() => {
+            const editors = Array.from(document.querySelectorAll('[data-testid="monaco-source-editor"]'));
+            const active = editors.find((el) => el.getBoundingClientRect().height > 0);
+            return Boolean(active && active.querySelector('.view-lines'));
+          })()`),
+        { timeoutMs: 15_000, label: 'visible gray YAML Monaco editor' },
+      );
+      await sleep(400);
+
+      const grayYamlText = browser.eval(`(() => {
+        const editors = Array.from(document.querySelectorAll('[data-testid="monaco-source-editor"]'));
+        const active = editors.find((el) => el.getBoundingClientRect().height > 0);
+        const lines = active ? active.querySelector('.view-lines') : null;
+        return (lines ? lines.innerText : '').replace(/\\u00a0/g, ' ').trim();
       })()`);
-      await browser.waitModalClosed();
+      assertEqual(
+        grayYamlText,
+        '',
+        `Empty YAML gray branch must NOT be seeded with unpublished master draft, got ${JSON.stringify(grayYamlText)}`,
+      );
+      assert(
+        !grayYamlText.includes('unreviewed-draft'),
+        'Gray YAML editor must not contain unreviewed-draft',
+      );
+      browser.screenshot(
+        '05-p1-grayscale-yaml-empty-snapshot.png',
+        'Re-review P1 #3 Unpublished YAML master leaves new gray branch editor empty',
+      );
     },
   );
 
@@ -465,39 +610,52 @@ export async function runReviewRegressionsSuite(browser, cfg) {
         'Publish east linked namespace failed',
       );
 
-      // Poll ConfigService on consumerAppId/east/resolvedPubNs so live active client count >= 1
-      await pollConfigService(
-        cfg.configServiceUrl,
-        { appId: consumerAppId, cluster: 'east', namespace: resolvedPubNs, ip: '10.55.66.77' },
-        (d) => d.configurations?.['pub.flag'] === 'east-override',
-        'Live client poll on east linked public namespace',
-      );
-      await pollUntil(
-        async () => {
-          const u = portalApi(
-            browser,
-            `/openapi/v1/apps/${consumerAppId}/envs/LOCAL/clusters/east/namespaces/${encodeURIComponent(resolvedPubNs)}/usage`,
-          );
-          return Array.isArray(u?.data) && u.data.some((row) => (row.instanceCount ?? 0) >= 1);
-        },
-        {
-          timeoutMs: 15_000,
-          intervalMs: 500,
-          label: 'linked namespace usage flushed instanceCount >= 1',
-        },
-      );
-
-      // P2 #5: Open Workbench on consumerAppId / east / resolvedPubNs -> More -> Permissions
+      // Re-review P2 #6: Open Associate modal from `east` (where resolvedPubNs is already linked),
+      // switch target cluster to `default` ONLY -> resolvedPubNs MUST be selectable!
       browser.open(
         `${cfg.portalBaseUrl}#/apps/${consumerAppId}?env=LOCAL&cluster=east&namespace=${encodeURIComponent(resolvedPubNs)}`,
       );
+      await browser.waitForTestId('associate-namespace-btn', 15_000);
+      browser.clickTestId('associate-namespace-btn');
+      await browser.waitForTestId('associate-clusters-select', 15_000);
+      await browser.selectAntOption(testid('associate-clusters-select'), 'default', {
+        closeAfter: true,
+      });
+      // Remove the pre-selected `east` target tag so ONLY `default` remains selected
+      browser.eval(`(() => {
+        const sel = document.querySelector('[data-testid="associate-clusters-select"]');
+        if (!sel) return;
+        const items = Array.from(sel.querySelectorAll('.ant-select-selection-item'));
+        const eastTag = items.find((item) => /east/i.test(item.textContent || ''));
+        const removeBtn = eastTag?.querySelector('.ant-select-selection-item-remove');
+        if (removeBtn) removeBtn.click();
+      })()`);
+      await pollUntil(
+        async () =>
+          browser.eval(`(() => {
+            const sel = document.querySelector('[data-testid="associate-clusters-select"]');
+            if (!sel) return false;
+            const tags = Array.from(sel.querySelectorAll('.ant-select-selection-item')).map((i) =>
+              (i.textContent || '').trim(),
+            );
+            return tags.some((t) => /default/i.test(t)) && !tags.some((t) => /east/i.test(t));
+          })()`),
+        { timeoutMs: 8_000, label: 'associate targets switched to default only' },
+      );
+      await browser.waitForTestId('associate-ns-select', 10_000);
+      await browser.selectAntOption(testid('associate-ns-select'), resolvedPubNs, {
+        searchText: resolvedPubNs,
+      });
+      await closeTopModal(browser);
+
+      // P2 #5: From Workbench on consumerAppId / east / resolvedPubNs -> More -> Permissions
       await browser.waitForTestId('namespace-more-btn', 15_000);
       browser.clickTestId('namespace-more-btn');
       await pollUntil(
         async () =>
           browser.eval(`(() => {
             document.querySelectorAll('[data-e2e-ns-perm="1"]').forEach((n) => n.removeAttribute('data-e2e-ns-perm'));
-            const items = Array.from(document.querySelectorAll('.ant-dropdown-menu-item'));
+            const items = Array.from(document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item'));
             const target = items.find((i) => /permission|权限/i.test(i.textContent || ''));
             if (!target) return false;
             target.setAttribute('data-e2e-ns-perm', '1');
@@ -531,34 +689,98 @@ export async function runReviewRegressionsSuite(browser, cfg) {
         'P2 #5 Permissions page pre-selecting east-only linked public namespace',
       );
 
-      // P1 #3 (Part A): Usage-aware Unlink modal on linked namespace with live client 10.55.66.77
+      // Re-review P1 #2: On owned public namespace WITH linked consumer (`consumerAppId/east`),
+      // switching Delete modal to single-cluster scope MUST warn about linked consumers & gate on force checkbox
+      browser.open(
+        `${cfg.portalBaseUrl}#/apps/${appId}?env=LOCAL&cluster=default&namespace=${encodeURIComponent(resolvedPubNs)}`,
+      );
+      await browser.reload();
+      await browser.waitForTestId(`namespace-item-${resolvedPubNs}`, 15_000);
+      browser.clickTestId(`namespace-item-${resolvedPubNs}`);
+      await pollUntil(
+        async () =>
+          browser.eval(
+            `document.querySelector(${JSON.stringify(testid(`namespace-item-${resolvedPubNs}`))})?.getAttribute('aria-current') === 'true'`,
+          ),
+        { timeoutMs: 10_000, label: `owned namespace ${resolvedPubNs} selected for P1 #2` },
+      );
+      await openNamespaceDeleteModal(browser);
+      await browser.waitForTestId('delete-ns-scope-radio', 10_000);
+      await pollUntil(
+        async () => {
+          const isChecked = browser.eval(
+            `Boolean(document.querySelector(${JSON.stringify(testid('delete-ns-scope-cluster'))})?.checked)`,
+          );
+          if (isChecked) return true;
+          browser.eval(`(() => {
+            const r = document.querySelector(${JSON.stringify(testid('delete-ns-scope-cluster'))});
+            if (!r) return;
+            const target = r.closest('label') || r;
+            target.click();
+          })()`);
+          return false;
+        },
+        { timeoutMs: 8_000, intervalMs: 200, label: 'delete-ns-scope-cluster selected' },
+      );
+      await browser.waitForTestId('delete-ns-usage-warning', 15_000);
+      await browser.waitForTestId('delete-ns-linked-apps', 10_000);
+      assert(
+        /[1-9]/.test(browser.getText(testid('delete-ns-linked-apps'))),
+        `Expected >= 1 linked app in single-cluster owned public delete warning, got "${browser.getText(testid('delete-ns-linked-apps'))}"`,
+      );
+      assertEqual(
+        browser.isEnabled(testid('delete-ns-confirm-btn')),
+        false,
+        'Single-cluster delete of owned public namespace with linked consumer must stay disabled until force checkbox is checked',
+      );
+      await checkDeleteForceCheckbox(browser, 'single-cluster owned public ns force checkbox');
+      await pollUntil(async () => browser.isEnabled(testid('delete-ns-confirm-btn')), {
+        timeoutMs: 8_000,
+        label: 'single-cluster delete enabled after force checkbox',
+      });
+      await closeTopModal(browser);
+
+      // Re-review P1 #1 + P1 #3 (Part A): Open Unlink modal on consumerAppId/east BEFORE any client poll ->
+      // verify clean 0 usage -> close -> poll live client 10.55.66.77 -> reopen in-place ->
+      // verify fresh usage detects the new client & requires delete-ns-force-checkbox!
       browser.open(
         `${cfg.portalBaseUrl}#/apps/${consumerAppId}?env=LOCAL&cluster=east&namespace=${encodeURIComponent(resolvedPubNs)}`,
       );
-      await browser.waitForTestId('namespace-more-btn', 15_000);
-      browser.clickTestId('namespace-more-btn');
-      await pollUntil(
-        async () =>
-          browser.eval(`(() => {
-            document.querySelectorAll('[data-e2e-ns-del="1"]').forEach((n) => n.removeAttribute('data-e2e-ns-del'));
-            const items = Array.from(document.querySelectorAll('.ant-dropdown-menu-item'));
-            const target = items.find((i) => /unlink|delete|取消关联|删除/i.test(i.textContent || ''));
-            if (!target) return false;
-            target.setAttribute('data-e2e-ns-del', '1');
-            return true;
-          })()`),
-        { timeoutMs: 8_000, label: 'Unlink Namespace dropdown item' },
-      );
-      await sleep(180);
-      browser.click('[data-e2e-ns-del="1"]');
+      await openNamespaceDeleteModal(browser);
+      await browser.waitForTestId('delete-ns-unlink-info', 10_000);
+      await browser.waitForTestId('delete-ns-usage-clean', 15_000);
+      await closeTopModal(browser);
 
-      await browser.waitForTestId('delete-ns-modal', 15_000);
+      // Poll ConfigService on consumerAppId/east/resolvedPubNs so live active client count >= 1
+      await pollConfigService(
+        cfg.configServiceUrl,
+        { appId: consumerAppId, cluster: 'east', namespace: resolvedPubNs, ip: '10.55.66.77' },
+        (d) => d.configurations?.['pub.flag'] === 'east-override',
+        'Live client poll on east linked public namespace',
+      );
+      await pollUntil(
+        async () => {
+          const u = portalApi(
+            browser,
+            `/openapi/v1/apps/${consumerAppId}/envs/LOCAL/clusters/east/namespaces/${encodeURIComponent(resolvedPubNs)}/usage`,
+          );
+          return Array.isArray(u?.data) && u.data.some((row) => (row.instanceCount ?? 0) >= 1);
+        },
+        {
+          timeoutMs: 15_000,
+          intervalMs: 500,
+          label: 'linked namespace usage flushed instanceCount >= 1',
+        },
+      );
+
+      // Reopen Delete/Unlink modal in-place (same mounted Workbench!) -> MUST fetch fresh usage & show active client
+      await openNamespaceDeleteModal(browser);
       await browser.waitForTestId('delete-ns-unlink-info', 10_000);
       await browser.waitForTestId('delete-ns-usage-warning', 15_000);
       await browser.waitForTestId('delete-ns-active-clients', 10_000);
       assert(
         /[1-9]/.test(browser.getText(testid('delete-ns-active-clients'))),
-        `Expected >= 1 active client in usage warning, got "${browser.getText(testid('delete-ns-active-clients'))}"`,
+        `Expected >= 1 active client in reopened usage warning, got "${browser.getText(testid('delete-ns-active-clients'))}"`,
       );
       assertEqual(
         browser.isEnabled(testid('delete-ns-confirm-btn')),
@@ -567,25 +789,10 @@ export async function runReviewRegressionsSuite(browser, cfg) {
       );
       browser.screenshot(
         '05-p1-delete-ns-usage-unlink.png',
-        'P1 #3 Usage-aware Unlink modal showing live client count and force checkbox',
+        'P1 #3 Usage-aware Unlink modal showing live client count and force checkbox after reopen',
       );
 
-      await pollUntil(
-        async () => {
-          const isChecked = browser.eval(
-            `Boolean(document.querySelector(${JSON.stringify(testid('delete-ns-force-checkbox'))})?.checked)`,
-          );
-          if (isChecked) return true;
-          browser.eval(`(() => {
-            const cb = document.querySelector(${JSON.stringify(testid('delete-ns-force-checkbox'))});
-            if (!cb) return;
-            const target = cb.closest('label') || cb;
-            target.click();
-          })()`);
-          return false;
-        },
-        { timeoutMs: 8_000, intervalMs: 250, label: 'unlink delete-ns-force-checkbox checked' },
-      );
+      await checkDeleteForceCheckbox(browser, 'unlink delete-ns-force-checkbox checked');
       await pollUntil(async () => browser.isEnabled(testid('delete-ns-confirm-btn')), {
         timeoutMs: 8_000,
         label: 'delete-ns-confirm-btn enabled after force checkbox',
@@ -608,24 +815,7 @@ export async function runReviewRegressionsSuite(browser, cfg) {
           ),
         { timeoutMs: 10_000, label: `owned namespace ${resolvedPubNs} selected` },
       );
-      await browser.waitForTestId('namespace-more-btn', 15_000);
-      browser.clickTestId('namespace-more-btn');
-      await pollUntil(
-        async () =>
-          browser.eval(`(() => {
-            document.querySelectorAll('[data-e2e-ns-del="1"]').forEach((n) => n.removeAttribute('data-e2e-ns-del'));
-            const items = Array.from(document.querySelectorAll('.ant-dropdown-menu-item'));
-            const target = items.find((i) => /delete|删除/i.test(i.textContent || ''));
-            if (!target) return false;
-            target.setAttribute('data-e2e-ns-del', '1');
-            return true;
-          })()`),
-        { timeoutMs: 8_000, label: 'Delete Owned Namespace dropdown item' },
-      );
-      await sleep(180);
-      browser.click('[data-e2e-ns-del="1"]');
-
-      await browser.waitForTestId('delete-ns-modal', 15_000);
+      await openNamespaceDeleteModal(browser);
       await browser.waitForTestId('delete-ns-scope-radio', 10_000);
       await browser.waitForTestId('delete-ns-confirm-input', 10_000);
       await pollUntil(
@@ -640,22 +830,7 @@ export async function runReviewRegressionsSuite(browser, cfg) {
         'Owned namespace delete must stay disabled until exact name is typed',
       );
       if (browser.isVisible(testid('delete-ns-usage-warning'))) {
-        await pollUntil(
-          async () => {
-            const isChecked = browser.eval(
-              `Boolean(document.querySelector(${JSON.stringify(testid('delete-ns-force-checkbox'))})?.checked)`,
-            );
-            if (isChecked) return true;
-            browser.eval(`(() => {
-              const cb = document.querySelector(${JSON.stringify(testid('delete-ns-force-checkbox'))});
-              if (!cb) return;
-              const target = cb.closest('label') || cb;
-              target.click();
-            })()`);
-            return false;
-          },
-          { timeoutMs: 8_000, intervalMs: 250, label: 'owned delete-ns-force-checkbox checked' },
-        );
+        await checkDeleteForceCheckbox(browser, 'owned delete-ns-force-checkbox checked');
       }
       browser.fillTestId('delete-ns-confirm-input', resolvedPubNs);
       await pollUntil(async () => browser.isEnabled(testid('delete-ns-confirm-btn')), {

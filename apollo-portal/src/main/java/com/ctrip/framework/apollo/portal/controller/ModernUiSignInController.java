@@ -34,8 +34,9 @@ import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.util.HtmlUtils;
 
 /**
- * Serves the modern Portal UI sign-in entry ({@code /v2/signin}) and CSRF bootstrap endpoint
- * ({@code /v2/csrf}) without modifying legacy {@code /signin} or {@code static/login.html}.
+ * Serves the modern Portal UI sign-in entry ({@code /v2/signin}), CSRF bootstrap endpoint
+ * ({@code /v2/csrf}), and availability probe ({@code /v2/available}) while preserving legacy
+ * {@code /signin} behavior.
  */
 @Controller
 public class ModernUiSignInController {
@@ -50,6 +51,13 @@ public class ModernUiSignInController {
     this.modernIndexTemplate = modernIndexPage != null && modernIndexPage.exists()
         ? modernIndexPage.getContentAsString(StandardCharsets.UTF_8)
         : null;
+  }
+
+  @GetMapping(value = "/v2/available", produces = MediaType.APPLICATION_JSON_VALUE)
+  @ResponseBody
+  public ResponseEntity<Map<String, Boolean>> modernUiAvailable() {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+        .body(Map.of("available", this.modernIndexTemplate != null));
   }
 
   @GetMapping({"/v2/signin", "/v2/login"})

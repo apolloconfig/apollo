@@ -277,6 +277,13 @@
                                            class="form-control btn btn-login" value="{{'Login.Login' | translate }}">
                                 </div>
                             </form>
+                            <div id="switch-to-modern-ui-wrap" class="col-xs-12 text-center"
+                                 style="display: none; margin-top: 8px;">
+                                <a id="switch-to-modern-ui" href="v2/signin" class="forgot-password">
+                                    <span class="glyphicon glyphicon-new-window" aria-hidden="true"></span>
+                                    {{'Common.SwitchToModernUI' | translate}}
+                                </a>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -337,6 +344,22 @@
             $(this).addClass('active');
             e.preventDefault();
         });
+
+        if (window.fetch) {
+            fetch('v2/available', { credentials: 'same-origin' })
+                .then(function (res) {
+                    return res.ok ? res.json() : null;
+                })
+                .then(function (data) {
+                    if (data && data.available === true) {
+                        var wrap = document.getElementById('switch-to-modern-ui-wrap');
+                        if (wrap) {
+                            wrap.style.display = 'block';
+                        }
+                    }
+                })
+                .catch(function () {});
+        }
     });
 
 </script>
