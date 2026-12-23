@@ -60,6 +60,9 @@ interface NamespaceTreePanelProps {
   selectedNamespace: string;
   namespaces: OpenNamespaceDTO[];
   namespacesLoading: boolean;
+  canCreateCluster?: boolean;
+  canCreateNamespace?: boolean;
+  canCreatePrivateNamespace?: boolean;
   onSelectEnv: (env: string) => void;
   onSelectCluster: (cluster: string) => void;
   onSelectNamespace: (namespaceName: string) => void;
@@ -90,6 +93,9 @@ export function NamespaceTreePanel({
   selectedNamespace,
   namespaces,
   namespacesLoading,
+  canCreateCluster = true,
+  canCreateNamespace = true,
+  canCreatePrivateNamespace = true,
   onSelectEnv,
   onSelectCluster,
   onSelectNamespace,
@@ -246,12 +252,18 @@ export function NamespaceTreePanel({
             <ClusterOutlined />
             {t('workbench.cluster')} ({clusters.length})
           </span>
-          <Tooltip title={t('workbench.createCluster')}>
+          <Tooltip
+            title={
+              !canCreateCluster
+                ? t('workbench.noCreateClusterPermission')
+                : t('workbench.createCluster')
+            }
+          >
             <Button
               type="text"
               size="small"
               icon={<PlusOutlined />}
-              disabled={!selectedEnv}
+              disabled={!selectedEnv || !canCreateCluster}
               onClick={() => {
                 clusterForm.resetFields();
                 setClusterModalOpen(true);
@@ -324,25 +336,38 @@ export function NamespaceTreePanel({
             {t('workbench.namespaces')} ({namespaces.length})
           </span>
           <div className="flex items-center gap-0.5">
-            <Tooltip title={t('workbench.associateNamespace')}>
+            <Tooltip
+              title={
+                !canCreateNamespace
+                  ? t('workbench.noCreateNamespacePermission')
+                  : t('workbench.associateNamespace')
+              }
+            >
               <Button
                 type="text"
                 size="small"
                 icon={<LinkOutlined />}
-                disabled={!selectedEnv || !selectedCluster}
+                disabled={!selectedEnv || !selectedCluster || !canCreateNamespace}
                 onClick={() => setAssociateModalOpen(true)}
                 data-testid="associate-namespace-btn"
               />
             </Tooltip>
-            <Tooltip title={t('workbench.createNamespace')}>
+            <Tooltip
+              title={
+                !canCreateNamespace
+                  ? t('workbench.noCreateNamespacePermission')
+                  : t('workbench.createNamespace')
+              }
+            >
               <Button
                 type="text"
                 size="small"
                 icon={<PlusOutlined />}
+                disabled={!canCreateNamespace}
                 onClick={() => {
                   nsForm.resetFields();
                   nsForm.setFieldsValue({
-                    isPublic: false,
+                    isPublic: !canCreatePrivateNamespace,
                     appendNamespacePrefix: true,
                     format: 'properties',
                   });
@@ -498,9 +523,21 @@ export function NamespaceTreePanel({
           initialValues={{ isPublic: false, appendNamespacePrefix: true, format: 'properties' }}
           onFinish={(values) => createNsMutation.mutate(values)}
         >
-          <Form.Item name="isPublic" label={t('workbench.namespaceType')}>
+          <Form.Item
+            name="isPublic"
+            label={t('workbench.namespaceType')}
+            extra={
+              !canCreatePrivateNamespace ? (
+                <span className="text-xs opacity-70">
+                  {t('workbench.privateNamespaceSuperAdminOnly')}
+                </span>
+              ) : undefined
+            }
+          >
             <Radio.Group>
-              <Radio value={false}>{t('workbench.namespaceTypePrivate')}</Radio>
+              <Radio value={false} disabled={!canCreatePrivateNamespace}>
+                {t('workbench.namespaceTypePrivate')}
+              </Radio>
               <Radio value={true}>{t('workbench.namespaceTypePublic')}</Radio>
             </Radio.Group>
           </Form.Item>

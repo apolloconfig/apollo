@@ -23,6 +23,7 @@ import type {
   OpenItemDiffDTO,
   OpenNamespaceDTO,
   OpenNamespaceSyncDTO,
+  OpenNamespaceUsageDTO,
   SearchResponseEntity,
 } from '@/api/types';
 
@@ -303,6 +304,45 @@ export function deleteNamespaceInCluster(params: {
     {
       method: 'DELETE',
       query: { operator: operator || 'portal-user' },
+    },
+  );
+}
+
+export async function fetchNamespaceClusterUsage(params: {
+  appId: string;
+  env: string;
+  clusterName: string;
+  namespaceName: string;
+}): Promise<OpenNamespaceUsageDTO[]> {
+  const { appId, env, clusterName, namespaceName } = params;
+  const res = await apiRequest<OpenNamespaceUsageDTO[] | undefined>(
+    `/openapi/v1/apps/${encodeURIComponent(appId)}/envs/${encodeURIComponent(env)}/clusters/${encodeURIComponent(clusterName)}/namespaces/${encodeURIComponent(namespaceName)}/usage`,
+  );
+  return res ?? [];
+}
+
+export async function fetchAppNamespaceUsage(params: {
+  appId: string;
+  namespaceName: string;
+}): Promise<OpenNamespaceUsageDTO[]> {
+  const { appId, namespaceName } = params;
+  const res = await apiRequest<OpenNamespaceUsageDTO[] | undefined>(
+    `/openapi/v1/apps/${encodeURIComponent(appId)}/appnamespaces/${encodeURIComponent(namespaceName)}/usage`,
+  );
+  return res ?? [];
+}
+
+export function deleteAppNamespaceWide(params: {
+  appId: string;
+  namespaceName: string;
+  operator: string;
+}): Promise<void> {
+  const { appId, namespaceName, operator } = params;
+  return apiRequest<void>(
+    `/openapi/v1/apps/${encodeURIComponent(appId)}/appnamespaces/${encodeURIComponent(namespaceName)}`,
+    {
+      method: 'DELETE',
+      query: { operator: operator || 'portal-user', recovery: false },
     },
   );
 }

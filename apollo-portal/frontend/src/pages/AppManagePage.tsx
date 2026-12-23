@@ -28,7 +28,7 @@ import {
   TeamOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   App as AntdApp,
@@ -1063,24 +1063,65 @@ function NamespaceClusterPermissionsTab({
   operator,
   hasAssignRolePermission,
   permLoading,
+  initialEnv,
+  initialCluster,
+  initialNamespace,
+  initialScope,
 }: {
   appId: string;
   operator: string;
   hasAssignRolePermission: boolean;
   permLoading: boolean;
+  initialEnv?: string;
+  initialCluster?: string;
+  initialNamespace?: string;
+  initialScope?: 'namespace' | 'cluster';
 }) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const { token } = theme.useToken();
   const queryClient = useQueryClient();
 
-  const [scopeMode, setScopeMode] = useState<'namespace' | 'cluster'>('namespace');
-  const [selectedEnv, setSelectedEnv] = useState<string>(GLOBAL_ENV_VALUE);
-  const [selectedNamespace, setSelectedNamespace] = useState<string>('application');
-  const [selectedClusterEnv, setSelectedClusterEnv] = useState<string>('');
-  const [selectedCluster, setSelectedCluster] = useState<string>('');
+  const [scopeMode, setScopeMode] = useState<'namespace' | 'cluster'>(
+    initialScope === 'cluster' ? 'cluster' : 'namespace',
+  );
+  const [selectedEnv, setSelectedEnv] = useState<string>(initialEnv || GLOBAL_ENV_VALUE);
+  const [selectedNamespace, setSelectedNamespace] = useState<string>(
+    initialNamespace || 'application',
+  );
+  const [selectedClusterEnv, setSelectedClusterEnv] = useState<string>(initialEnv || '');
+  const [selectedCluster, setSelectedCluster] = useState<string>(initialCluster || '');
 
-  const { data: envClusters = [], isLoading: envClustersLoading } = useQuery({
+  useEffect(() => {
+    if (initialScope === 'cluster' || initialScope === 'namespace') {
+      setScopeMode(initialScope);
+    }
+  }, [initialScope]);
+
+  useEffect(() => {
+    if (initialEnv) {
+      setSelectedEnv(initialEnv);
+      setSelectedClusterEnv(initialEnv);
+    }
+  }, [initialEnv]);
+
+  useEffect(() => {
+    if (initialCluster) {
+      setSelectedCluster(initialCluster);
+    }
+  }, [initialCluster]);
+
+  useEffect(() => {
+    if (initialNamespace) {
+      setSelectedNamespace(initialNamespace);
+    }
+  }, [initialNamespace]);
+
+  const {
+    data: envClusters = [],
+    isLoading: envClustersLoading,
+    isPending: envClustersPending,
+  } = useQuery({
     queryKey: ['env-cluster-info', appId],
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId && hasAssignRolePermission),
@@ -1092,7 +1133,11 @@ function NamespaceClusterPermissionsTab({
     enabled: Boolean(hasAssignRolePermission),
   });
 
-  const { data: appNamespaces = [] } = useQuery({
+  const {
+    data: appNamespaces = [],
+    isLoading: appNamespacesLoading,
+    isPending: appNamespacesPending,
+  } = useQuery({
     queryKey: ['app-namespaces', appId],
     queryFn: () => fetchAppNamespaces(appId),
     enabled: Boolean(appId && hasAssignRolePermission),
@@ -1111,8 +1156,11 @@ function NamespaceClusterPermissionsTab({
     for (const env of allEnvs) {
       set.add(env);
     }
+    if (selectedEnv && selectedEnv !== GLOBAL_ENV_VALUE) {
+      set.add(selectedEnv);
+    }
     return Array.from(set);
-  }, [activeEnvEntries, allEnvs]);
+  }, [activeEnvEntries, allEnvs, selectedEnv]);
 
   useEffect(() => {
     if (activeEnvEntries.length === 0) return;
@@ -1142,28 +1190,71 @@ function NamespaceClusterPermissionsTab({
     }
   }, [clustersInSelectedEnv, selectedCluster]);
 
-  const sampleEnv =
-    selectedEnv !== GLOBAL_ENV_VALUE ? selectedEnv : (activeEnvEntries[0]?.env ?? '');
-  const sampleCluster = useMemo(() => {
-    const entry = activeEnvEntries.find((e) => e.env === sampleEnv);
-    return (
-      entry?.clusters?.find((c) => c.name === 'default')?.name ?? entry?.clusters?.[0]?.name ?? ''
-    );
-  }, [activeEnvEntries, sampleEnv]);
+  const targetClusterPairs = useMemo(() => {
+    const pairs: Array<{ env: string; cluster: string }> = [];
+    const seen = new Set<string>();
+    const addPair = (env: string, cluster: string) => {
+      if (!env || !cluster) return;
+      const key = `${env}::${cluster}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        pairs.push({ env, cluster });
+      }
+    };
 
-  const { data: clusterNamespacesMeta = [] } = useQuery({
-    queryKey: ['ns-meta', sampleEnv, appId, sampleCluster],
-    queryFn: () => fetchNamespacesMeta(sampleEnv, appId, sampleCluster),
-    enabled: Boolean(hasAssignRolePermission && appId && sampleEnv && sampleCluster),
+    const relevantEnvs =
+      selectedEnv === GLOBAL_ENV_VALUE
+        ? activeEnvEntries
+        : activeEnvEntries.filter((ec) => ec.env === selectedEnv);
+
+    for (const ec of relevantEnvs) {
+      for (const c of ec.clusters ?? []) {
+        addPair(ec.env, c.name);
+      }
+    }
+
+    if (
+      initialEnv &&
+      initialCluster &&
+      (selectedEnv === GLOBAL_ENV_VALUE || selectedEnv === initialEnv)
+    ) {
+      addPair(initialEnv, initialCluster);
+    }
+
+    return pairs;
+  }, [activeEnvEntries, selectedEnv, initialEnv, initialCluster]);
+
+  const clusterNamespaceQueries = useQueries({
+    queries: targetClusterPairs.map(({ env, cluster }) => ({
+      queryKey: ['ns-meta', env, appId, cluster],
+      queryFn: () => fetchNamespacesMeta(env, appId, cluster),
+      enabled: Boolean(hasAssignRolePermission && appId && env && cluster),
+      retry: false,
+    })),
   });
+
+  const namespacesPending =
+    permLoading ||
+    !hasAssignRolePermission ||
+    envClustersPending ||
+    appNamespacesPending ||
+    clusterNamespaceQueries.some((q) => q.isPending);
+
+  const namespacesLoading =
+    envClustersLoading || appNamespacesLoading || clusterNamespaceQueries.some((q) => q.isLoading);
 
   const namespaceOptions = useMemo(() => {
     const names = new Set<string>();
     for (const ns of appNamespaces) {
       if (ns.name) names.add(ns.name);
     }
-    for (const ns of clusterNamespacesMeta) {
-      if (ns.namespaceName) names.add(ns.namespaceName);
+    for (const query of clusterNamespaceQueries) {
+      for (const ns of query.data ?? []) {
+        if (ns.namespaceName) names.add(ns.namespaceName);
+      }
+    }
+    if (namespacesPending && selectedNamespace) {
+      names.add(selectedNamespace);
     }
     if (names.size === 0) {
       names.add('application');
@@ -1171,16 +1262,17 @@ function NamespaceClusterPermissionsTab({
     return Array.from(names)
       .sort((a, b) => (a === 'application' ? -1 : b === 'application' ? 1 : a.localeCompare(b)))
       .map((name) => ({ value: name, label: name }));
-  }, [appNamespaces, clusterNamespacesMeta]);
+  }, [appNamespaces, clusterNamespaceQueries, namespacesPending, selectedNamespace]);
 
   useEffect(() => {
+    if (namespacesPending) return;
     if (
       namespaceOptions.length > 0 &&
       !namespaceOptions.some((opt) => opt.value === selectedNamespace)
     ) {
       setSelectedNamespace(namespaceOptions[0].value);
     }
-  }, [namespaceOptions, selectedNamespace]);
+  }, [namespaceOptions, selectedNamespace, namespacesPending]);
 
   // Queries for Role Users (ONLY enabled when hasAssignRolePermission === true!)
   const isGlobalNs = scopeMode === 'namespace' && selectedEnv === GLOBAL_ENV_VALUE;
@@ -1434,6 +1526,7 @@ function NamespaceClusterPermissionsTab({
                 </Typography.Text>
                 <Select
                   showSearch
+                  loading={namespacesLoading}
                   value={selectedNamespace}
                   onChange={setSelectedNamespace}
                   style={{ minWidth: 220 }}
@@ -1677,6 +1770,22 @@ export function AppManagePage({ currentUser: currentUserProp }: AppManagePagePro
   const initialTab = searchParams.get('tab');
   const activeTab =
     initialTab === 'masters' || initialTab === 'permissions' ? initialTab : 'settings';
+  const initialEnvParam = searchParams.get('env')?.trim() || undefined;
+  const initialClusterParam = searchParams.get('cluster')?.trim() || undefined;
+  const initialNamespaceParam = searchParams.get('namespace')?.trim() || undefined;
+  const rawScopeParam = searchParams.get('scope')?.trim();
+  const initialScopeParam: 'namespace' | 'cluster' | undefined =
+    rawScopeParam === 'cluster' || rawScopeParam === 'namespace' ? rawScopeParam : undefined;
+
+  const workbenchBackUrl = useMemo(() => {
+    const base = `/apps/${encodeURIComponent(appId)}`;
+    const params = new URLSearchParams();
+    if (initialEnvParam) params.set('env', initialEnvParam);
+    if (initialClusterParam) params.set('cluster', initialClusterParam);
+    if (initialNamespaceParam) params.set('namespace', initialNamespaceParam);
+    const qs = params.toString();
+    return qs ? `${base}?${qs}` : base;
+  }, [appId, initialEnvParam, initialClusterParam, initialNamespaceParam]);
 
   const { data: fetchedUser } = useQuery({
     queryKey: ['current-user'],
@@ -1768,7 +1877,7 @@ export function AppManagePage({ currentUser: currentUserProp }: AppManagePagePro
               <Button
                 size="small"
                 icon={<ArrowLeftOutlined />}
-                onClick={() => navigate(`/apps/${encodeURIComponent(appId)}`)}
+                onClick={() => navigate(workbenchBackUrl)}
                 data-testid="app-manage-back-workbench-btn"
               >
                 {t('governance.backToWorkbench')}
@@ -1874,6 +1983,10 @@ export function AppManagePage({ currentUser: currentUserProp }: AppManagePagePro
                   operator={operator}
                   hasAssignRolePermission={isSuperAdmin || hasAssignRole}
                   permLoading={permLoading}
+                  initialEnv={initialEnvParam}
+                  initialCluster={initialClusterParam}
+                  initialNamespace={initialNamespaceParam}
+                  initialScope={initialScopeParam}
                 />
               ),
             },

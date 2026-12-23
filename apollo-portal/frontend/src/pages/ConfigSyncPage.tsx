@@ -16,8 +16,10 @@
 import {
   ArrowLeftOutlined,
   CheckCircleOutlined,
+  CloseOutlined,
   DiffOutlined,
   SyncOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
@@ -25,7 +27,6 @@ import {
   App as AntdApp,
   Button,
   Card,
-  Checkbox,
   Empty,
   Select,
   Skeleton,
@@ -33,6 +34,7 @@ import {
   Steps,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -47,17 +49,28 @@ import {
   syncNamespaceItems,
 } from '@/api/phase2';
 import type {
+  OpenEnvClusterInfo,
   OpenItemDiffDTO,
   OpenItemDTO,
+  OpenNamespaceDTO,
   OpenNamespaceIdentifier,
   OpenNamespaceSyncDTO,
 } from '@/api/types';
+
+const EMPTY_ENV_CLUSTERS: OpenEnvClusterInfo[] = [];
+const EMPTY_NAMESPACES: OpenNamespaceDTO[] = [];
+const EMPTY_ITEMS: OpenItemDTO[] = [];
 
 interface SyncPreviewSnapshot {
   sourceEnv: string;
   sourceCluster: string;
   sourceNs: string;
   syncItems: OpenNamespaceSyncDTO['syncItems'];
+  targetOldValues: Record<string, Record<string, string>>;
+}
+
+function targetIdKey(target: Pick<OpenNamespaceIdentifier, 'env' | 'clusterName'>): string {
+  return `${target.env}::${target.clusterName}`;
 }
 
 class PartialSyncError extends Error {
@@ -83,7 +96,7 @@ export function ConfigSyncPage() {
   const [sourceNs, setSourceNs] = useState(searchParams.get('namespace') ?? 'application');
   const [targetPairs, setTargetPairs] = useState<string[]>([]);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const [skipOverwrites, setSkipOverwrites] = useState(false);
+  const [excludedByTarget, setExcludedByTarget] = useState<Record<string, string[]>>({});
   const [step, setStep] = useState<0 | 1>(0);
   const [diffResults, setDiffResults] = useState<OpenItemDiffDTO[]>([]);
   const [previewSnapshot, setPreviewSnapshot] = useState<SyncPreviewSnapshot | null>(null);
@@ -91,7 +104,7 @@ export function ConfigSyncPage() {
   const [partialSyncError, setPartialSyncError] = useState<string | null>(null);
   const previewRequestIdRef = useRef(0);
 
-  const { data: envClusters = [], isLoading: envLoading } = useQuery({
+  const { data: envClusters = EMPTY_ENV_CLUSTERS, isLoading: envLoading } = useQuery({
     queryKey: ['env-cluster-info', appId],
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId),
@@ -122,7 +135,7 @@ export function ConfigSyncPage() {
     }
   }, [clusterPairs, sourceEnv, sourceCluster]);
 
-  const { data: namespacesMeta = [] } = useQuery({
+  const { data: namespacesMeta = EMPTY_NAMESPACES } = useQuery({
     queryKey: ['ns-meta', sourceEnv, appId, sourceCluster],
     queryFn: () => fetchNamespacesMeta(sourceEnv, appId, sourceCluster),
     enabled: Boolean(appId && sourceEnv && sourceCluster),
@@ -148,29 +161,31 @@ export function ConfigSyncPage() {
 
   const isSourceConfigHidden = Boolean(sourceDetail?.extendInfo?.isConfigHidden);
 
-  const activeSourceItems = useMemo(
-    () =>
-      isSourceConfigHidden
-        ? []
-        : (sourceDetail?.items ?? []).filter(
-            (item) => item.key !== '' && !item.extendInfo?.isDeleted,
-          ),
-    [isSourceConfigHidden, sourceDetail?.items],
-  );
+  const activeSourceItems = useMemo(() => {
+    if (isSourceConfigHidden || !sourceDetail?.items) return EMPTY_ITEMS;
+    return sourceDetail.items.filter((item) => item.key !== '' && !item.extendInfo?.isDeleted);
+  }, [isSourceConfigHidden, sourceDetail?.items]);
 
   // Default select all active items when source changes
   useEffect(() => {
     previewRequestIdRef.current += 1;
-    setSelectedKeys(activeSourceItems.map((i) => i.key));
+    const nextKeys = activeSourceItems.map((i) => i.key);
+    setSelectedKeys((prev) =>
+      prev.length === nextKeys.length && prev.every((k, idx) => k === nextKeys[idx])
+        ? prev
+        : nextKeys,
+    );
+    setExcludedByTarget((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setStep(0);
-    setDiffResults([]);
+    setDiffResults((prev) => (prev.length === 0 ? prev : []));
     setPreviewSnapshot(null);
-    setSyncCompletedTargets([]);
+    setSyncCompletedTargets((prev) => (prev.length === 0 ? prev : []));
     setPartialSyncError(null);
   }, [activeSourceItems]);
 
   const invalidatePreview = () => {
     previewRequestIdRef.current += 1;
+    setExcludedByTarget({});
     setStep(0);
     setDiffResults([]);
     setPreviewSnapshot(null);
@@ -186,7 +201,10 @@ export function ConfigSyncPage() {
   // Auto-remove invalid targets if source changed
   useEffect(() => {
     const validSet = new Set(availableTargets.map((p) => p.key));
-    setTargetPairs((prev) => prev.filter((k) => validSet.has(k)));
+    setTargetPairs((prev) => {
+      const next = prev.filter((k) => validSet.has(k));
+      return next.length === prev.length ? prev : next;
+    });
   }, [availableTargets]);
 
   const buildPayload = (): OpenNamespaceSyncDTO => {
@@ -215,23 +233,51 @@ export function ConfigSyncPage() {
   const previewMutation = useMutation({
     mutationFn: async (vars: { requestId: number }) => {
       const payload = buildPayload();
+      const [diffs, targetDetails] = await Promise.all([
+        diffSyncItems({
+          env: sourceEnv,
+          appId,
+          clusterName: sourceCluster,
+          namespaceName: sourceNs,
+          payload,
+        }),
+        Promise.all(
+          payload.syncToNamespaces.map(async (target) => {
+            try {
+              const ns = await fetchSingleNamespace({
+                env: target.env,
+                appId,
+                clusterName: target.clusterName,
+                namespaceName: target.namespaceName,
+              });
+              const valueMap: Record<string, string> = {};
+              if (!ns.extendInfo?.isConfigHidden) {
+                for (const item of ns.items ?? []) {
+                  if (item.key && !item.extendInfo?.isDeleted) {
+                    valueMap[item.key] = item.value ?? '';
+                  }
+                }
+              }
+              return [targetIdKey(target), valueMap] as const;
+            } catch {
+              return [targetIdKey(target), {} as Record<string, string>] as const;
+            }
+          }),
+        ),
+      ]);
+      const targetOldValues = Object.fromEntries(targetDetails);
       const snapshot: SyncPreviewSnapshot = {
         sourceEnv,
         sourceCluster,
         sourceNs,
         syncItems: payload.syncItems,
+        targetOldValues,
       };
-      const diffs = await diffSyncItems({
-        env: sourceEnv,
-        appId,
-        clusterName: sourceCluster,
-        namespaceName: sourceNs,
-        payload,
-      });
       return { diffs: diffs ?? [], snapshot, requestId: vars.requestId };
     },
     onSuccess: ({ diffs, snapshot, requestId }) => {
       if (requestId !== previewRequestIdRef.current) return;
+      setExcludedByTarget({});
       setDiffResults(diffs);
       setPreviewSnapshot(snapshot);
       setStep(1);
@@ -248,20 +294,20 @@ export function ConfigSyncPage() {
     mutationFn: async (vars: {
       snapshot: SyncPreviewSnapshot;
       diffs: OpenItemDiffDTO[];
-      skip: boolean;
+      excluded: Record<string, string[]>;
     }) => {
-      const { snapshot, diffs, skip } = vars;
+      const { snapshot, diffs, excluded } = vars;
       const syncedTargets: OpenNamespaceIdentifier[] = [];
 
-      // Always sync target-by-target so per-target filtering is exact and any
+      // Always sync target-by-target so per-target exclusions are exact and any
       // partial progress before an error is preserved and reported accurately.
       for (const diff of diffs) {
+        const excludedSet = new Set(excluded[targetIdKey(diff.namespace)] ?? []);
         const createKeys = new Set((diff.createItems ?? []).map((item) => item.key));
         const updateKeys = new Set((diff.updateItems ?? []).map((item) => item.key));
-        const perTargetItems = snapshot.syncItems.filter((item) =>
-          skip
-            ? createKeys.has(item.key) && !updateKeys.has(item.key)
-            : createKeys.has(item.key) || updateKeys.has(item.key),
+        const perTargetItems = snapshot.syncItems.filter(
+          (item) =>
+            !excludedSet.has(item.key) && (createKeys.has(item.key) || updateKeys.has(item.key)),
         );
         if (perTargetItems.length === 0) continue;
         try {
@@ -559,19 +605,9 @@ export function ConfigSyncPage() {
       ) : (
         <div className="flex flex-col gap-4">
           <div className="apollo-surface rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-            <Space wrap size={12}>
-              <Checkbox
-                checked={skipOverwrites}
-                disabled={Boolean(partialSyncError) || syncMutation.isPending}
-                onChange={(e) => setSkipOverwrites(e.target.checked)}
-                data-testid="sync-skip-overwrites"
-              >
-                {t('syncPage.skipOverwrites')}
-              </Checkbox>
-              <Typography.Text type="secondary" className="text-xs">
-                {t('syncPage.draftReminder')}
-              </Typography.Text>
-            </Space>
+            <Typography.Text type="secondary" className="text-xs">
+              {t('syncPage.draftReminder')}
+            </Typography.Text>
 
             <Space>
               <Button disabled={syncMutation.isPending} onClick={invalidatePreview}>
@@ -582,13 +618,16 @@ export function ConfigSyncPage() {
                 icon={<SyncOutlined />}
                 disabled={
                   !previewSnapshot ||
-                  diffResults.reduce(
-                    (acc, d) =>
-                      acc +
-                      (d.createItems?.length ?? 0) +
-                      (skipOverwrites ? 0 : (d.updateItems?.length ?? 0)),
-                    0,
-                  ) === 0
+                  diffResults.reduce((acc, d) => {
+                    const excludedSet = new Set(excludedByTarget[targetIdKey(d.namespace)] ?? []);
+                    const activeCreates = (d.createItems ?? []).filter(
+                      (i) => !excludedSet.has(i.key),
+                    ).length;
+                    const activeUpdates = (d.updateItems ?? []).filter(
+                      (i) => !excludedSet.has(i.key),
+                    ).length;
+                    return acc + activeCreates + activeUpdates;
+                  }, 0) === 0
                 }
                 loading={syncMutation.isPending}
                 onClick={() => {
@@ -596,7 +635,7 @@ export function ConfigSyncPage() {
                   syncMutation.mutate({
                     snapshot: previewSnapshot,
                     diffs: diffResults,
-                    skip: skipOverwrites,
+                    excluded: excludedByTarget,
                   });
                 }}
                 data-testid="sync-confirm-btn"
@@ -607,20 +646,35 @@ export function ConfigSyncPage() {
           </div>
 
           {diffResults.map((diff) => {
-            const createList = diff.createItems ?? [];
-            const updateList = skipOverwrites ? [] : (diff.updateItems ?? []);
+            const tKey = targetIdKey(diff.namespace);
+            const excludedKeys = excludedByTarget[tKey] ?? [];
+            const excludedSet = new Set(excludedKeys);
+            const createList = (diff.createItems ?? []).filter((i) => !excludedSet.has(i.key));
+            const updateList = (diff.updateItems ?? []).filter((i) => !excludedSet.has(i.key));
+            const targetOldMap = previewSnapshot?.targetOldValues[tKey] ?? {};
             const rows = [
-              ...createList.map((item) => ({ ...item, _action: 'create' as const })),
-              ...updateList.map((item) => ({ ...item, _action: 'update' as const })),
+              ...createList.map((item) => ({
+                ...item,
+                _action: 'create' as const,
+                _oldValue: undefined as string | undefined,
+              })),
+              ...updateList.map((item) => ({
+                ...item,
+                _action: 'update' as const,
+                _oldValue:
+                  item.extendInfo?.oldValue !== undefined
+                    ? item.extendInfo.oldValue
+                    : targetOldMap[item.key],
+              })),
             ];
 
             return (
               <Card
-                key={`${diff.namespace.env}::${diff.namespace.clusterName}`}
+                key={tKey}
                 className="apollo-surface"
                 size="small"
                 title={
-                  <Space>
+                  <Space wrap>
                     <span className="apollo-mono font-semibold text-xs">
                       {diff.namespace.env} / {diff.namespace.clusterName} /{' '}
                       {diff.namespace.namespaceName}
@@ -631,6 +685,30 @@ export function ConfigSyncPage() {
                     <Tag color="warning" className="apollo-mono m-0 text-xs">
                       {t('syncPage.willUpdate', { count: updateList.length })}
                     </Tag>
+                    {excludedKeys.length > 0 && (
+                      <Space size={4}>
+                        <Tag className="apollo-mono m-0 text-xs">
+                          {t('syncPage.excludedCount', { count: excludedKeys.length })}
+                        </Tag>
+                        <Button
+                          size="small"
+                          type="link"
+                          className="px-1 text-xs"
+                          icon={<UndoOutlined />}
+                          disabled={Boolean(partialSyncError) || syncMutation.isPending}
+                          onClick={() =>
+                            setExcludedByTarget((prev) => {
+                              const next = { ...prev };
+                              delete next[tKey];
+                              return next;
+                            })
+                          }
+                          data-testid={`sync-restore-${diff.namespace.env}-${diff.namespace.clusterName}`}
+                        >
+                          {t('syncPage.restoreExcludedBtn')}
+                        </Button>
+                      </Space>
+                    )}
                   </Space>
                 }
               >
@@ -650,13 +728,14 @@ export function ConfigSyncPage() {
                   <Table
                     rowKey="key"
                     size="small"
+                    tableLayout="fixed"
                     pagination={false}
                     dataSource={rows}
                     columns={[
                       {
                         title: t('common.status'),
                         dataIndex: '_action',
-                        width: 96,
+                        width: 92,
                         render: (action: 'create' | 'update') =>
                           action === 'create' ? (
                             <Tag color="success">{t('configTable.statusNew')}</Tag>
@@ -667,18 +746,62 @@ export function ConfigSyncPage() {
                       {
                         title: t('configTable.key'),
                         dataIndex: 'key',
-                        width: '30%',
+                        width: '22%',
                         render: (k: string) => (
-                          <span className="apollo-mono text-xs font-semibold">{k}</span>
+                          <span className="apollo-mono text-xs font-semibold break-all">{k}</span>
                         ),
                       },
                       {
-                        title: t('configTable.value'),
+                        title: t('syncPage.targetOldValue'),
+                        dataIndex: '_oldValue',
+                        width: '28%',
+                        render: (oldVal: string | undefined, row) =>
+                          row._action === 'create' || oldVal === undefined ? (
+                            <span className="text-xs opacity-45">—</span>
+                          ) : (
+                            <pre
+                              className="apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap opacity-75"
+                              data-testid={`sync-old-value-${row.key}`}
+                            >
+                              {oldVal === '' ? t('configTable.emptyValue') : oldVal}
+                            </pre>
+                          ),
+                      },
+                      {
+                        title: t('syncPage.sourceNewValue'),
                         dataIndex: 'value',
-                        render: (v: string) => (
-                          <pre className="apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap">
+                        render: (v: string, row) => (
+                          <pre
+                            className="apollo-mono apollo-value-clamp text-xs m-0 whitespace-pre-wrap"
+                            data-testid={`sync-new-value-${row.key}`}
+                          >
                             {v === '' ? t('configTable.emptyValue') : v}
                           </pre>
+                        ),
+                      },
+                      {
+                        title: t('common.actions'),
+                        key: 'exclude',
+                        width: 84,
+                        render: (_, row) => (
+                          <Tooltip title={t('syncPage.excludeKeyTooltip')}>
+                            <Button
+                              type="text"
+                              size="small"
+                              danger
+                              icon={<CloseOutlined />}
+                              disabled={Boolean(partialSyncError) || syncMutation.isPending}
+                              onClick={() =>
+                                setExcludedByTarget((prev) => ({
+                                  ...prev,
+                                  [tKey]: [...(prev[tKey] ?? []), row.key],
+                                }))
+                              }
+                              data-testid={`sync-exclude-${diff.namespace.env}-${diff.namespace.clusterName}-${row.key}`}
+                            >
+                              {t('syncPage.excludeKeyBtn')}
+                            </Button>
+                          </Tooltip>
                         ),
                       },
                     ]}

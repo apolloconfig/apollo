@@ -20,8 +20,19 @@ import {
   RollbackOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Empty, Input, Modal, Skeleton, Space, Table, Tag, Typography } from 'antd';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Button,
+  Empty,
+  Input,
+  Modal,
+  Skeleton,
+  Space,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
@@ -46,8 +57,33 @@ interface ReleaseHistoryTabProps {
   namespaceName: string;
   format: ConfigFormat;
   themePreset: ThemePreset;
+  canRelease?: boolean;
   onRolledBack: () => void;
 }
+
+interface HistoryPageCursor {
+  page: number;
+  parentPage: number;
+  branchPage: number;
+  parentDone: boolean;
+  branchDone: boolean;
+}
+
+interface HistoryPageResult {
+  items: ReleaseHistoryBO[];
+  nextCursor?: HistoryPageCursor;
+}
+
+const INITIAL_CURSOR: HistoryPageCursor = {
+  page: 0,
+  parentPage: 0,
+  branchPage: 0,
+  parentDone: false,
+  branchDone: false,
+};
+
+const HISTORY_PAGE_SIZE = 50;
+const BRANCH_SCAN_PAGES_PER_BATCH = 5;
 
 function getOperationMeta(
   op: number,
@@ -64,46 +100,74 @@ function getOperationMeta(
       return { label: t('history.opApplyGray'), color: 'geekblue' };
     case 4:
       return { label: t('history.opMergeGray'), color: 'green' };
+    case 5:
+      return { label: t('history.opMasterReleaseToGray'), color: 'cyan' };
+    case 6:
+      return { label: t('history.opMasterRollbackToGray'), color: 'orange' };
     case 7:
       return { label: t('history.opAbandonGray'), color: 'default' };
+    case 8:
+      return { label: t('history.opDeleteGrayAfterMerge'), color: 'default' };
     default:
       return { label: `OP-${op}`, color: 'default' };
   }
 }
 
-const HISTORY_PAGE_SIZE = 50;
-const MAX_PARENT_SCAN_PAGES = 10;
-
-async function fetchMergedBranchHistories(params: {
+async function fetchBranchHistoryBatch(params: {
   env: string;
   appId: string;
   parentClusterName: string;
   branchName: string;
   namespaceName: string;
-}): Promise<ReleaseHistoryBO[]> {
-  const { env, appId, parentClusterName, branchName, namespaceName } = params;
+  cursor: HistoryPageCursor;
+}): Promise<HistoryPageResult> {
+  const { env, appId, parentClusterName, branchName, namespaceName, cursor } = params;
 
-  // ReleaseService.rollbackTo stores gray rollback records under the branch cluster,
-  // while ReleaseService.branchRelease stores gray publish records under the parent cluster.
-  const branchOwnPromise = fetchReleaseHistories({
-    env,
-    appId,
-    clusterName: branchName,
-    namespaceName,
-    page: 0,
-    size: HISTORY_PAGE_SIZE,
-  }).catch(() => [] as ReleaseHistoryBO[]);
+  let nextBranchPage = cursor.branchPage;
+  let branchDone = cursor.branchDone;
+  const branchOwn: ReleaseHistoryBO[] = [];
 
-  // Scan parent cluster pages beyond page 0 so branch releases are still found
-  // even when the master cluster has >50 releases.
+  // ReleaseService.rollbackTo stores gray rollback records under the branch cluster.
+  if (!branchDone) {
+    try {
+      const batch = await fetchReleaseHistories({
+        env,
+        appId,
+        clusterName: branchName,
+        namespaceName,
+        page: nextBranchPage,
+        size: HISTORY_PAGE_SIZE,
+      });
+      branchOwn.push(...batch);
+      nextBranchPage += 1;
+      if (batch.length < HISTORY_PAGE_SIZE) {
+        branchDone = true;
+      }
+    } catch {
+      branchDone = true;
+    }
+  }
+
+  // ReleaseService.branchRelease stores gray publish records under the parent cluster.
+  // Scan parent cluster pages incrementally per batch with NO hard page cap so users can
+  // always load older branch records via "Load More History".
+  let nextParentPage = cursor.parentPage;
+  let parentDone = cursor.parentDone;
   const parentMatched: ReleaseHistoryBO[] = [];
-  for (let page = 0; page < MAX_PARENT_SCAN_PAGES; page++) {
+
+  for (
+    let scanned = 0;
+    !parentDone &&
+    scanned < BRANCH_SCAN_PAGES_PER_BATCH &&
+    parentMatched.length < HISTORY_PAGE_SIZE;
+    scanned += 1
+  ) {
     const batch = await fetchReleaseHistories({
       env,
       appId,
       clusterName: parentClusterName,
       namespaceName,
-      page,
+      page: nextParentPage,
       size: HISTORY_PAGE_SIZE,
     });
     for (const entry of batch) {
@@ -111,28 +175,27 @@ async function fetchMergedBranchHistories(params: {
         parentMatched.push(entry);
       }
     }
-    if (batch.length < HISTORY_PAGE_SIZE || parentMatched.length >= HISTORY_PAGE_SIZE) {
-      break;
+    nextParentPage += 1;
+    if (batch.length < HISTORY_PAGE_SIZE) {
+      parentDone = true;
     }
   }
 
-  const branchOwn = await branchOwnPromise;
-  const deduped = new Map<string, ReleaseHistoryBO>();
-  for (const entry of [...parentMatched, ...branchOwn]) {
-    const key = entry.id
-      ? `id:${entry.id}`
-      : `${entry.releaseId}:${entry.operation}:${entry.releaseTime ?? ''}`;
-    if (!deduped.has(key)) {
-      deduped.set(key, entry);
-    }
-  }
+  const nextCursor: HistoryPageCursor | undefined =
+    parentDone && branchDone
+      ? undefined
+      : {
+          page: cursor.page + 1,
+          parentPage: nextParentPage,
+          branchPage: nextBranchPage,
+          parentDone,
+          branchDone,
+        };
 
-  return Array.from(deduped.values()).sort((a, b) => {
-    const ta = a.releaseTime ? Date.parse(a.releaseTime) : 0;
-    const tb = b.releaseTime ? Date.parse(b.releaseTime) : 0;
-    if (tb !== ta) return tb - ta;
-    return (b.id ?? 0) - (a.id ?? 0);
-  });
+  return {
+    items: [...parentMatched, ...branchOwn],
+    nextCursor,
+  };
 }
 
 export function ReleaseHistoryTab({
@@ -143,6 +206,7 @@ export function ReleaseHistoryTab({
   namespaceName,
   format,
   themePreset,
+  canRelease = true,
   onRolledBack,
 }: ReleaseHistoryTabProps) {
   const { t } = useTranslation();
@@ -157,29 +221,64 @@ export function ReleaseHistoryTab({
   const activeCluster = branchName || clusterName;
 
   const {
-    data: histories = [],
+    data: historyPages,
     isLoading,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
     refetch,
-  } = useQuery({
+  } = useInfiniteQuery({
     queryKey: ['release-histories', env, appId, clusterName, namespaceName, branchName ?? 'master'],
-    queryFn: () =>
-      branchName
-        ? fetchMergedBranchHistories({
-            env,
-            appId,
-            parentClusterName: clusterName,
-            branchName,
-            namespaceName,
-          })
-        : fetchReleaseHistories({
-            env,
-            appId,
-            clusterName,
-            namespaceName,
-            page: 0,
-            size: HISTORY_PAGE_SIZE,
-          }),
+    initialPageParam: INITIAL_CURSOR,
+    queryFn: async ({ pageParam }): Promise<HistoryPageResult> => {
+      if (branchName) {
+        return fetchBranchHistoryBatch({
+          env,
+          appId,
+          parentClusterName: clusterName,
+          branchName,
+          namespaceName,
+          cursor: pageParam,
+        });
+      }
+      const batch = await fetchReleaseHistories({
+        env,
+        appId,
+        clusterName,
+        namespaceName,
+        page: pageParam.page,
+        size: HISTORY_PAGE_SIZE,
+      });
+      return {
+        items: batch,
+        nextCursor:
+          batch.length >= HISTORY_PAGE_SIZE
+            ? { ...pageParam, page: pageParam.page + 1 }
+            : undefined,
+      };
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
+
+  const histories = useMemo(() => {
+    const deduped = new Map<string, ReleaseHistoryBO>();
+    for (const page of historyPages?.pages ?? []) {
+      for (const entry of page.items) {
+        const key = entry.id
+          ? `id:${entry.id}`
+          : `${entry.releaseId}:${entry.operation}:${entry.releaseTime ?? ''}`;
+        if (!deduped.has(key)) {
+          deduped.set(key, entry);
+        }
+      }
+    }
+    return Array.from(deduped.values()).sort((a, b) => {
+      const ta = a.releaseTime ? Date.parse(a.releaseTime) : 0;
+      const tb = b.releaseTime ? Date.parse(b.releaseTime) : 0;
+      if (tb !== ta) return tb - ta;
+      return (b.id ?? 0) - (a.id ?? 0);
+    });
+  }, [historyPages]);
 
   const { data: activeReleases = [], refetch: refetchActive } = useQuery({
     queryKey: ['active-releases', env, appId, activeCluster, namespaceName, 0, 5],
@@ -248,13 +347,23 @@ export function ReleaseHistoryTab({
           currentActiveRelease &&
           row.releaseId === currentActiveRelease.id &&
           !row.isReleaseAbandoned;
+        const isEmergency = row.operationContext?.isEmergencyPublish === true;
         return (
           <div className="flex flex-col gap-0.5">
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="apollo-mono font-semibold text-xs">{row.releaseTitle}</span>
               {isCurrentActive && (
                 <Tag color="success" className="m-0 text-[10px]">
                   {t('history.latestBadge')}
+                </Tag>
+              )}
+              {isEmergency && (
+                <Tag
+                  color="error"
+                  className="m-0 text-[10px]"
+                  data-testid={`emergency-tag-${row.releaseId}`}
+                >
+                  {t('history.emergencyBadge')}
                 </Tag>
               )}
               {row.isReleaseAbandoned && (
@@ -272,7 +381,7 @@ export function ReleaseHistoryTab({
       title: t('history.operation'),
       dataIndex: 'operation',
       key: 'operation',
-      width: 108,
+      width: 156,
       render: (op: number) => {
         const meta = getOperationMeta(op, t);
         return (
@@ -317,11 +426,15 @@ export function ReleaseHistoryTab({
       key: 'actions',
       width: 216,
       render: (_, row) => {
+        const isRollbackableOp = branchName
+          ? row.operation !== 3 && row.operation !== 7 && row.operation !== 8
+          : row.operation === 0 || row.operation === 1 || row.operation === 4;
         const canRollbackToRow = Boolean(
           currentActiveRelease &&
             row.releaseId !== currentActiveRelease.id &&
             !row.isReleaseAbandoned &&
-            row.branchName === activeCluster,
+            row.branchName === activeCluster &&
+            isRollbackableOp,
         );
         return (
           <Space size={6}>
@@ -334,20 +447,23 @@ export function ReleaseHistoryTab({
               {t('history.inspectDiff')}
             </Button>
             {canRollbackToRow && (
-              <Button
-                size="small"
-                danger
-                icon={<RollbackOutlined />}
-                onClick={() =>
-                  setRollbackTarget({
-                    releaseId: row.releaseId,
-                    releaseTitle: row.releaseTitle,
-                  })
-                }
-                data-testid={`rollback-to-${row.releaseId}`}
-              >
-                {t('history.rollback')}
-              </Button>
+              <Tooltip title={!canRelease ? t('workbench.noReleasePermission') : undefined}>
+                <Button
+                  size="small"
+                  danger
+                  disabled={!canRelease}
+                  icon={<RollbackOutlined />}
+                  onClick={() =>
+                    setRollbackTarget({
+                      releaseId: row.releaseId,
+                      releaseTitle: row.releaseTitle,
+                    })
+                  }
+                  data-testid={`rollback-to-${row.releaseId}`}
+                >
+                  {t('history.rollback')}
+                </Button>
+              </Tooltip>
             )}
           </Space>
         );
@@ -386,19 +502,22 @@ export function ReleaseHistoryTab({
 
         <Space>
           {activeReleases.length >= 2 && (
-            <Button
-              danger
-              icon={<RollbackOutlined />}
-              onClick={() =>
-                setRollbackTarget({
-                  releaseId: activeReleases[1].id,
-                  releaseTitle: activeReleases[1].name,
-                })
-              }
-              data-testid="quick-rollback-btn"
-            >
-              {t('history.rollback')}
-            </Button>
+            <Tooltip title={!canRelease ? t('workbench.noReleasePermission') : undefined}>
+              <Button
+                danger
+                disabled={!canRelease}
+                icon={<RollbackOutlined />}
+                onClick={() =>
+                  setRollbackTarget({
+                    releaseId: activeReleases[1].id,
+                    releaseTitle: activeReleases[1].name,
+                  })
+                }
+                data-testid="quick-rollback-btn"
+              >
+                {t('history.rollback')}
+              </Button>
+            </Tooltip>
           )}
           <Button icon={<ReloadOutlined />} onClick={handleRefresh}>
             {t('common.refresh')}
@@ -412,13 +531,39 @@ export function ReleaseHistoryTab({
         columns={columns}
         dataSource={filteredHistories}
         size="middle"
-        pagination={{ pageSize: 15, hideOnSinglePage: filteredHistories.length <= 15 }}
+        pagination={{
+          pageSize: 20,
+          showSizeChanger: true,
+          hideOnSinglePage: filteredHistories.length <= 20,
+        }}
         locale={{
           emptyText: (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('history.empty')} />
           ),
         }}
       />
+
+      {histories.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <Typography.Text type="secondary" className="text-xs apollo-mono">
+            {t('history.loadedHistoryCount', { count: histories.length })}
+          </Typography.Text>
+          {hasNextPage ? (
+            <Button
+              size="small"
+              loading={isFetchingNextPage}
+              onClick={() => void fetchNextPage()}
+              data-testid="history-load-more-btn"
+            >
+              {t('history.loadMoreHistory')}
+            </Button>
+          ) : (
+            <Typography.Text type="secondary" className="text-xs">
+              {t('history.allHistoryLoaded')}
+            </Typography.Text>
+          )}
+        </div>
+      )}
 
       {/* History Diff Modal */}
       <Modal

@@ -1,0 +1,264 @@
+#
+# Copyright 2026 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+name: portal-modern-ui-e2e
+
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'apollo-portal/**'
+      - 'apollo-assembly/**'
+      - 'e2e/scripts/**'
+      - 'e2e/portal-e2e/scripts/wait-for-ready.sh'
+      - 'scripts/sql/**'
+      - 'mvnw'
+      - 'mvnw.cmd'
+      - '.mvn/wrapper/**'
+      - '.github/actions/setup-maven/**'
+      - '.github/actions/save-maven-cache/**'
+      - '.github/workflows/portal-modern-ui-e2e.yml'
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'apollo-portal/**'
+      - 'apollo-assembly/**'
+      - 'e2e/scripts/**'
+      - 'e2e/portal-e2e/scripts/wait-for-ready.sh'
+      - 'scripts/sql/**'
+      - 'mvnw'
+      - 'mvnw.cmd'
+      - '.mvn/wrapper/**'
+      - '.github/actions/setup-maven/**'
+      - '.github/actions/save-maven-cache/**'
+      - '.github/workflows/portal-modern-ui-e2e.yml'
+  workflow_dispatch:
+
+concurrency:
+  # Only first PR attempts can replace older validation; reruns and non-PR runs stay separate.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
+permissions:
+  contents: read
+
+jobs:
+  portal-modern-ui-e2e:
+    name: portal-modern-ui-e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up CI Maven
+        id: maven
+        uses: ./.github/actions/setup-maven
+        with:
+          cache-wrapper: 'true'
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up pnpm
+        id: pnpm
+        run: |
+          npm install -g pnpm@10.25.0
+          echo "store-path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm.outputs.store-path }}
+          key: ${{ runner.os }}-pnpm-modern-ui-${{ hashFiles('apollo-portal/frontend/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-modern-ui-
+
+      - name: Install, lint, typecheck, and build modern UI
+        working-directory: apollo-portal/frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec tsc --noEmit
+          pnpm exec biome check .
+          pnpm build
+
+      - name: Build Apollo assembly with embedded modern UI
+        run: ./mvnw -B -pl apollo-assembly -am -DskipTests package
+
+      - name: Save Maven caches
+        uses: ./.github/actions/save-maven-cache
+        with:
+          dependencies-key: ${{ steps.maven.outputs.dependencies-key }}
+          dependencies-hit: ${{ steps.maven.outputs.dependencies-hit }}
+          distribution-key: ${{ steps.maven.outputs.distribution-key }}
+          distribution-hit: ${{ steps.maven.outputs.distribution-hit }}
+
+      - name: Verify embedded /v2/ assets in packaged jars
+        run: |
+          PORTAL_JAR=""
+          for candidate in apollo-portal/target/apollo-portal-*.jar; do
+            if [[ "$candidate" == *"-sources.jar" || "$candidate" == *"-javadoc.jar" ]]; then
+              continue
+            fi
+            if [[ -f "$candidate" ]]; then
+              PORTAL_JAR="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$PORTAL_JAR" ]]; then
+            echo "No apollo-portal jar found in apollo-portal/target" >&2
+            exit 1
+          fi
+          jar tf "$PORTAL_JAR" | grep -q '^BOOT-INF/classes/static/v2/index.html$'
+
+          ASSEMBLY_JAR=""
+          for candidate in apollo-assembly/target/apollo-assembly-*.jar; do
+            if [[ "$candidate" == *"-sources.jar" || "$candidate" == *"-javadoc.jar" ]]; then
+              continue
+            fi
+            if [[ -f "$candidate" ]]; then
+              ASSEMBLY_JAR="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$ASSEMBLY_JAR" ]]; then
+            echo "No runnable apollo-assembly jar found in apollo-assembly/target" >&2
+            exit 1
+          fi
+          TMP_PORTAL_LIB="$(mktemp /tmp/apollo-portal-lib.XXXXXX.jar)"
+          trap 'rm -f "$TMP_PORTAL_LIB"' EXIT
+          unzip -p "$ASSEMBLY_JAR" 'BOOT-INF/lib/apollo-portal-*.jar' > "$TMP_PORTAL_LIB"
+          jar tf "$TMP_PORTAL_LIB" | grep -q '^static/v2/index.html$'
+          echo "Verified embedded /v2/index.html in $PORTAL_JAR and $ASSEMBLY_JAR"
+
+      - name: Start Apollo assembly
+        run: |
+          JAR=""
+          for candidate in apollo-assembly/target/apollo-assembly-*.jar; do
+            if [[ "$candidate" == *"-sources.jar" || "$candidate" == *"-javadoc.jar" ]]; then
+              continue
+            fi
+            if [[ -f "$candidate" ]]; then
+              JAR="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$JAR" ]]; then
+            echo "No runnable apollo-assembly jar found in apollo-assembly/target" >&2
+            exit 1
+          fi
+          SPRING_PROFILES_ACTIVE="github,database-discovery,auth" \
+          SPRING_SQL_CONFIG_INIT_MODE="always" \
+          SPRING_SQL_PORTAL_INIT_MODE="always" \
+          SPRING_CONFIG_DATASOURCE_URL="jdbc:h2:mem:apollo-config-db;mode=mysql;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1;BUILTIN_ALIAS_OVERRIDE=TRUE;DATABASE_TO_UPPER=FALSE" \
+          SPRING_PORTAL_DATASOURCE_URL="jdbc:h2:mem:apollo-portal-db;mode=mysql;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1;BUILTIN_ALIAS_OVERRIDE=TRUE;DATABASE_TO_UPPER=FALSE" \
+          java -jar "$JAR" > /tmp/apollo-assembly-run.log 2>&1 &
+          echo $! > /tmp/apollo-assembly.pid
+
+      - name: Wait for Apollo readiness
+        env:
+          PORTAL_USERNAME: apollo
+          PORTAL_PASSWORD: admin
+        run: ./e2e/portal-e2e/scripts/wait-for-ready.sh
+
+      - name: Verify /v2/ endpoints and seed SampleApp
+        env:
+          PORTAL_USERNAME: apollo
+          PORTAL_PASSWORD: admin
+        run: |
+          set -euo pipefail
+          # 1. Verify unauthenticated /v2/ redirects to /v2/signin
+          V2_CODE="$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8070/v2/)"
+          V2_LOC="$(curl -sSI http://127.0.0.1:8070/v2/ | awk 'tolower($1)=="location:"{print $2}' | tr -d '\r')"
+          echo "/v2/ unauth -> HTTP $V2_CODE Location: $V2_LOC"
+          [[ "$V2_CODE" == "302" || "$V2_CODE" == "303" ]]
+          [[ "$V2_LOC" == *"/v2/signin"* ]]
+
+          # 2. Verify /v2/signin HTML, injected CSRF meta, hashed JS bundle, and /v2/csrf
+          SIGNIN_HTML="$(curl -fsS http://127.0.0.1:8070/v2/signin)"
+          echo "$SIGNIN_HTML" | grep -q 'name="apollo-csrf-token"'
+          ASSET_PATH="$(echo "$SIGNIN_HTML" | grep -oE 'assets/index-[^"]+\.js' | head -n 1)"
+          [[ -n "$ASSET_PATH" ]]
+          curl -fsS -o /dev/null "http://127.0.0.1:8070/v2/${ASSET_PATH}"
+          curl -fsS http://127.0.0.1:8070/v2/csrf | grep -q '"token"'
+          echo "Verified /v2/signin, /v2/${ASSET_PATH}, and /v2/csrf"
+
+          # 3. Seed SampleApp + initial release for E2E suites
+          source e2e/scripts/apollo-smoke-lib.sh
+          apollo_smoke_init_env
+          COOKIE_FILE="$(mktemp /tmp/apollo-ci-seed.XXXXXX)"
+          trap 'rm -f "$COOKIE_FILE"' EXIT
+          apollo_portal_login "$COOKIE_FILE"
+
+          APPS_JSON="$(curl -fsS -b "$COOKIE_FILE" http://127.0.0.1:8070/apps)"
+          if [[ "$APPS_JSON" != *'"appId":"SampleApp"'* ]]; then
+            curl -fsS -b "$COOKIE_FILE" -H 'Content-Type: application/json' -X POST \
+              http://127.0.0.1:8070/apps \
+              -d '{"appId":"SampleApp","name":"Sample App","orgId":"TEST1","orgName":"样例部门1","ownerName":"apollo","admins":["apollo"]}' >/dev/null
+          fi
+          curl -fsS -b "$COOKIE_FILE" -H 'Content-Type: application/json' -X POST \
+            http://127.0.0.1:8070/apps/SampleApp/envs/LOCAL/clusters/default/namespaces/application/item \
+            -d '{"key":"timeout","value":"100","comment":"Default timeout"}' >/dev/null || true
+          curl -fsS -b "$COOKIE_FILE" -H 'Content-Type: application/json' -X POST \
+            http://127.0.0.1:8070/apps/SampleApp/envs/LOCAL/clusters/default/namespaces/application/releases \
+            -d '{"releaseTitle":"ci-initial-release","releaseComment":"CI seed"}' >/dev/null
+          curl -fsS -o /dev/null http://127.0.0.1:8080/configs/SampleApp/default/application
+          echo "Verified SampleApp seeded and published on ConfigService"
+
+      - name: Cache agent-browser Chromium binaries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.agent-browser/browsers
+          key: ${{ runner.os }}-agent-browser-0.37.1
+
+      - name: Install agent-browser and Chromium
+        run: |
+          npm install -g agent-browser@0.37.1
+          agent-browser install --with-deps
+
+      - name: Run Modern UI agent-browser E2E suite
+        working-directory: apollo-portal/frontend
+        env:
+          PORTAL_BASE_URL: http://127.0.0.1:8070/v2/
+          CONFIG_SERVICE_URL: http://127.0.0.1:8080
+          E2E_PARALLEL: '1'
+          E2E_SHOT_DIR: /tmp/modern-ui-e2e-shots
+        run: pnpm test:e2e
+
+      - name: Upload modern UI E2E artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-modern-ui-e2e-artifacts
+          path: |
+            /tmp/modern-ui-e2e-shots
+            /tmp/apollo-assembly-run.log
+
+      - name: Stop Apollo assembly
+        if: always()
+        run: |
+          if [ -f /tmp/apollo-assembly.pid ]; then
+            kill "$(cat /tmp/apollo-assembly.pid)" || true
+          fi

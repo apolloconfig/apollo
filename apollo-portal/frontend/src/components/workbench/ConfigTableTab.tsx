@@ -59,6 +59,7 @@ interface ConfigTableTabProps {
   clusterName: string;
   namespace: OpenNamespaceDTO;
   currentUser?: OpenUserInfoDTO;
+  canModify?: boolean;
   lockedByOther: boolean;
   initialFilter?: string;
   onChanged: () => void;
@@ -99,6 +100,7 @@ export function ConfigTableTab({
   clusterName,
   namespace,
   currentUser,
+  canModify = true,
   lockedByOther,
   initialFilter = '',
   onChanged,
@@ -106,6 +108,12 @@ export function ConfigTableTab({
 }: ConfigTableTabProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
+  const editDisabled = lockedByOther || !canModify;
+  const editDisabledTip = !canModify
+    ? t('workbench.noModifyPermission')
+    : lockedByOther
+      ? t('workbench.lockedReadOnlyHint')
+      : undefined;
 
   const [filterText, setFilterText] = useState(initialFilter);
   const [draftsOnly, setDraftsOnly] = useState(false);
@@ -611,16 +619,18 @@ export function ConfigTableTab({
       render: (_, item) => {
         if (item._inherited) {
           return (
-            <Button
-              size="small"
-              type="link"
-              className="px-0 text-xs"
-              disabled={lockedByOther}
-              onClick={() => openOverrideCreateModal(item)}
-              data-testid={`override-item-${item.key}`}
-            >
-              {t('workbench.overrideAction')}
-            </Button>
+            <Tooltip title={editDisabledTip}>
+              <Button
+                size="small"
+                type="link"
+                className="px-0 text-xs"
+                disabled={editDisabled}
+                onClick={() => openOverrideCreateModal(item)}
+                data-testid={`override-item-${item.key}`}
+              >
+                {t('workbench.overrideAction')}
+              </Button>
+            </Tooltip>
           );
         }
         if (item.extendInfo?.isDeleted) {
@@ -629,12 +639,12 @@ export function ConfigTableTab({
         const isOverride = isLinkedNamespace && item._parentValue !== undefined;
         return (
           <Space size={4}>
-            <Tooltip title={t('common.edit')}>
+            <Tooltip title={editDisabledTip || t('common.edit')}>
               <Button
                 type="text"
                 size="small"
                 icon={<EditOutlined />}
-                disabled={lockedByOther}
+                disabled={editDisabled}
                 onClick={() => openEditModal(item)}
                 data-testid={`edit-item-${item.key}`}
               />
@@ -654,17 +664,20 @@ export function ConfigTableTab({
               cancelText={t('common.cancel')}
               okButtonProps={{ danger: true }}
               onConfirm={() => deleteMutation.mutate(item.key)}
-              disabled={lockedByOther}
+              disabled={editDisabled}
             >
               <Tooltip
-                title={isOverride ? t('workbench.restoreOverrideAction') : t('common.delete')}
+                title={
+                  editDisabledTip ||
+                  (isOverride ? t('workbench.restoreOverrideAction') : t('common.delete'))
+                }
               >
                 <Button
                   type="text"
                   size="small"
                   danger
                   icon={isOverride ? <RollbackOutlined /> : <DeleteOutlined />}
-                  disabled={lockedByOther}
+                  disabled={editDisabled}
                   data-testid={`delete-item-${item.key}`}
                 />
               </Tooltip>
@@ -748,15 +761,17 @@ export function ConfigTableTab({
           </Space>
         </div>
 
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          disabled={lockedByOther}
-          onClick={openAddModal}
-          data-testid="add-item-btn"
-        >
-          {t('configTable.addItem')}
-        </Button>
+        <Tooltip title={editDisabledTip}>
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            disabled={editDisabled}
+            onClick={openAddModal}
+            data-testid="add-item-btn"
+          >
+            {t('configTable.addItem')}
+          </Button>
+        </Tooltip>
       </div>
 
       {/* Table */}
@@ -785,15 +800,17 @@ export function ConfigTableTab({
               >
                 {!filterText && !draftsOnly && (
                   <Space size={8}>
-                    <Button
-                      type="primary"
-                      icon={<PlusOutlined />}
-                      disabled={lockedByOther}
-                      onClick={openAddModal}
-                      data-testid="add-first-item-btn"
-                    >
-                      {t('configTable.addFirstItem')}
-                    </Button>
+                    <Tooltip title={editDisabledTip}>
+                      <Button
+                        type="primary"
+                        icon={<PlusOutlined />}
+                        disabled={editDisabled}
+                        onClick={openAddModal}
+                        data-testid="add-first-item-btn"
+                      >
+                        {t('configTable.addFirstItem')}
+                      </Button>
+                    </Tooltip>
                     <Button icon={<CodeOutlined />} onClick={onSwitchToSource}>
                       {t('configTable.switchToSource')}
                     </Button>

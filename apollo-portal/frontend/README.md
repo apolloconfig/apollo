@@ -78,3 +78,17 @@ Supported environment variables:
 | `E2E_PARALLEL`                        | `0`                         | Set to `1` to run independent suites in parallel sessions |
 | `E2E_SHOT_DIR`                        | _(disabled)_                | Directory to capture 1440x900 screenshots                 |
 | `PORTAL_USERNAME` / `PORTAL_PASSWORD` | `apollo` / `admin`          | Portal test credentials                                   |
+
+## Known Differences & Deferred Legacy Workflows
+
+The Modern UI (`/v2/`) coexists with the untouched legacy AngularJS Portal (`/`). Most daily configuration, governance, and operations workflows are supported natively in `/v2/`, while the following niche legacy workflows are intentionally deferred for incremental follow-up PRs and remain available anytime via the bottom-left **Back to Legacy** (`回到旧版`) link:
+
+| Area                      | Deferred Legacy Capability                                                                               | Workaround                                      |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| **Home Page**             | Recently visited apps (`localStorage`) & drag/pin-to-top favorite reordering                             | Use Favorites tab or switch to legacy `/`       |
+| **Create Application**    | Selecting multiple initial admins & enforcing restricted org/owner defaults                              | Add extra admins in **Settings & Roles** or `/` |
+| **Multi-Env Creation**    | Creating a cluster or config item across multiple environments in a single submit                        | Create per environment or use **Config Sync**   |
+| **Public Namespace Link** | Multi-selecting multiple public namespaces in one association dialog                                     | Associate one public namespace at a time        |
+| **Config Diff**           | 3+ target side-by-side matrix & flattened key-table diff for YAML/JSON/XML                               | Use 2-target diff or Monaco side-by-side diff   |
+| **Config Sync**           | Filtering source items by last-modified timestamp                                                        | Select items directly in Step 1 / preview table |
+| **Grayscale Release**     | IP picker across >200 active instances, branch-lock emergency prompt during Full Merge, historical rules | Enter IPs manually or manage in legacy `/`      |
