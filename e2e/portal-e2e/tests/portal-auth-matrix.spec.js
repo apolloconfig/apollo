@@ -66,9 +66,23 @@ test.describe.serial(`@auth-matrix portal login matrix (${mode})`, () => {
       username: users.secondaryUser,
       password: users.secondaryPassword || users.successPassword,
     });
+    const pageSettingsResponsePromise = page.waitForResponse((response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname.endsWith('/openapi/v1/page-settings')
+    );
     await page.goto('/user-manage.html');
-    const userTable = page.locator('#user-list table');
+    const pageSettingsResponse = await pageSettingsResponsePromise;
+    expect(pageSettingsResponse.ok()).toBe(true);
+    const pageSettings = await pageSettingsResponse.json();
+    expect(pageSettings.localUserManagementSupported).toBe(false);
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    );
+
+    const userList = page.locator('#user-list');
+    const userTable = userList.locator('table');
     await expect(userTable.locator('tr').nth(1)).toBeVisible();
+    await expect(userList.locator('button[ng-click="changeStatus(\'2\')"]')).toHaveCount(0);
     await expect(userTable.locator('[ng-click="changeUserEnabled(user)"]')).toHaveCount(0);
     await expect(userTable.locator('[ng-click*="changeStatus"]')).toHaveCount(0);
   });
