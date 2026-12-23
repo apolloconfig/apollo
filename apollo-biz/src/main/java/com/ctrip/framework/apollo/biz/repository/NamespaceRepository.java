@@ -16,6 +16,8 @@
  */
 package com.ctrip.framework.apollo.biz.repository;
 
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import com.ctrip.framework.apollo.biz.entity.Namespace;
 
 import org.springframework.data.domain.Pageable;
@@ -27,6 +29,10 @@ import java.util.List;
 import java.util.Set;
 
 public interface NamespaceRepository extends JpaRepository<Namespace, Long> {
+
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  @Query("select n from Namespace n where n.id = ?1 and n.appId = ?2 and n.clusterName = ?3 and n.namespaceName = ?4")
+  Namespace lockForPublication(long id, String appId, String clusterName, String namespaceName);
 
   List<Namespace> findByAppIdAndClusterNameOrderByIdAsc(String appId, String clusterName);
 

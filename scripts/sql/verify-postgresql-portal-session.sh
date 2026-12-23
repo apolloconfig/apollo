@@ -74,8 +74,9 @@ check_session() {
 # Keep the database and cookie across the handoff between Portal instances.
 start_portal
 cookie="$work/cookies"
-curl --connect-timeout 3 --max-time 10 -fsS -c "$cookie" -d 'username=apollo&password=admin' \
-  "http://127.0.0.1:$port/signin" -o /dev/null
+source e2e/scripts/apollo-smoke-lib.sh
+PORTAL_URL="http://127.0.0.1:$port" PORTAL_USERNAME=apollo PORTAL_PASSWORD=admin \
+  apollo_portal_login "$cookie"
 check_session
 docker stop -t 5 "$portal" >/dev/null
 docker rm "$portal" >/dev/null

@@ -22,7 +22,11 @@ import com.ctrip.framework.apollo.portal.entity.po.Permission;
 import com.ctrip.framework.apollo.portal.entity.po.RolePermission;
 import com.ctrip.framework.apollo.portal.repository.PermissionRepository;
 import com.ctrip.framework.apollo.portal.repository.RolePermissionRepository;
-import com.google.common.collect.Sets;
+import com.ctrip.framework.apollo.portal.constant.PermissionType;
+import com.ctrip.framework.apollo.portal.environment.Env;
+import com.ctrip.framework.apollo.portal.util.RoleUtils;
+import com.ctrip.framework.apollo.core.ConfigConsts;
+import com.google.common.base.Splitter;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
@@ -88,8 +92,29 @@ public class ConsumerRolePermissionService {
       return false;
     }
 
-    Set<Permission> userPermissionSet = Sets.newHashSet(consumerPermissions);
+    Set<Permission> granted = consumerPermissions.stream().map(this::canonicalNamespacePermission)
+        .collect(Collectors.toSet());
+    return permissions.stream().anyMatch(granted::contains);
+  }
 
-    return permissions.stream().anyMatch(userPermissionSet::contains);
+  private Permission canonicalNamespacePermission(Permission permission) {
+    String type = permission.getPermissionType();
+    if ((!PermissionType.MODIFY_NAMESPACE.equals(type)
+        && !PermissionType.RELEASE_NAMESPACE.equals(type)) || permission.getTargetId() == null) {
+      return permission;
+    }
+    // Only the environment segment is normalized. Never fold app or namespace names
+    // or convert an unknown environment into an all-environments grant.
+    List<String> parts =
+        Splitter.on(ConfigConsts.CLUSTER_NAMESPACE_SEPARATOR).splitToList(permission.getTargetId());
+    if (parts.size() != 3 || !parts.get(2).equals(parts.get(2).trim())) {
+      return permission;
+    }
+    Env env = Env.transformEnv(parts.get(2));
+    if (env == Env.UNKNOWN || env.getName().equals(parts.get(2))) {
+      return permission;
+    }
+    return new Permission(type,
+        RoleUtils.buildNamespaceTargetId(parts.get(0), parts.get(1), env.getName()));
   }
 }

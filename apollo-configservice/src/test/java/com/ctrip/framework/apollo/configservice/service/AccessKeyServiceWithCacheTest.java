@@ -338,11 +338,18 @@ public class AccessKeyServiceWithCacheTest {
     when(accessKeyRepository.findDeletedIdsByDataChangeLastModifiedTimeRange(any(), any()))
         .thenAnswer(invocation -> deleted.get() ? List.of(1L) : List.of());
 
+    AtomicBoolean flushed = new AtomicBoolean();
+    service.setApplicationEventPublisher(event -> {
+      assertThat(event).isEqualTo(new AccessKeyServiceWithCache.KeyDeleted("Billing"));
+      assertThat(service.getAvailableSecrets("billing")).containsExactly("secret-1");
+      flushed.set(true);
+    });
     service.afterPropertiesSet();
     try {
       assertThat(service.getAvailableSecrets("billing")).containsExactly("secret-1");
       deleted.set(true);
       await().untilAsserted(() -> assertThat(service.getAvailableSecrets("billing")).isEmpty());
+      assertThat(flushed.get()).isTrue();
     } finally {
       service.destroy();
     }

@@ -41,6 +41,7 @@ import com.ctrip.framework.apollo.portal.repository.RoleRepository;
 import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.spi.UserService;
 import com.ctrip.framework.apollo.portal.util.RoleUtils;
+import com.ctrip.framework.apollo.portal.environment.Env;
 import com.google.common.base.Charsets;
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
@@ -185,6 +186,16 @@ public class ConsumerService {
         && !Strings.isNullOrEmpty(env)) {
       Role[] fallbackPair = findUniqueCaseInsensitiveNamespaceRolePair(appId, namespaceName, env,
           modifyRoleName, releaseRoleName);
+      // Preserve exact historical bindings (including FWS). Initialization creates
+      // canonical roles for new aliases, e.g. PROD -> PRO.
+      Env canonical = Env.transformEnv(env);
+      if (fallbackPair == null && canonical != Env.UNKNOWN
+          && !canonical.getName().equalsIgnoreCase(env) && env.equals(env.trim())) {
+        String alias = canonical.getName();
+        fallbackPair = findUniqueCaseInsensitiveNamespaceRolePair(appId, namespaceName, alias,
+            RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, alias),
+            RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, alias));
+      }
       if (fallbackPair != null) {
         namespaceModifyRole = fallbackPair[0];
         namespaceReleaseRole = fallbackPair[1];
@@ -233,7 +244,7 @@ public class ConsumerService {
         continue;
       }
       if (matchedEnv != null) {
-        return null;
+        throw new BadRequestException("Ambiguous namespace environment role");
       }
       matchedEnv = candidateEnv;
     }

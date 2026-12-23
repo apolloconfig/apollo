@@ -86,6 +86,10 @@ public class AppNamespaceService {
     return appNamespaceRepository.findByNameIgnoreCaseAndIsPublic(namespaceName, false);
   }
 
+  public AppNamespace findByAppIdAndNameIgnoreCase(String appId, String namespaceName) {
+    return appNamespaceRepository.findFirstByAppIdIgnoreCaseAndNameIgnoreCase(appId, namespaceName);
+  }
+
   public AppNamespace findByAppIdAndName(String appId, String namespaceName) {
     return appNamespaceRepository.findByAppIdAndName(appId, namespaceName);
   }
@@ -121,8 +125,7 @@ public class AppNamespaceService {
   public boolean isAppNamespaceNameUnique(String appId, String namespaceName) {
     Objects.requireNonNull(appId, "AppId must not be null");
     Objects.requireNonNull(namespaceName, "Namespace must not be null");
-    return Objects.isNull(
-        appNamespaceRepository.findFirstByAppIdIgnoreCaseAndNameIgnoreCase(appId, namespaceName));
+    return findByAppIdAndNameIgnoreCase(appId, namespaceName) == null;
   }
 
   @Transactional

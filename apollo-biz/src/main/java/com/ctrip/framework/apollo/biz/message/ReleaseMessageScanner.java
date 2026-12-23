@@ -16,12 +16,8 @@
  */
 package com.ctrip.framework.apollo.biz.message;
 
-import com.google.common.collect.Maps;
-import java.util.Iterator;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map.Entry;
-import java.util.NavigableMap;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -46,14 +42,16 @@ public class ReleaseMessageScanner implements InitializingBean {
   private static final Logger logger = LoggerFactory.getLogger(ReleaseMessageScanner.class);
   private static final int missingReleaseMessageMaxAge = 10; // hardcoded to 10, could be configured
                                                              // via BizConfig if necessary
-  static final int MAX_MISSING_RELEASE_MESSAGE_COUNT = 500;
+  // Each range represents an entire gap, regardless of the size of a sequence jump.
+
+  private record Gap(long first, long last, int attempts) {}
+
   private final BizConfig bizConfig;
   private final ReleaseMessageRepository releaseMessageRepository;
   private int databaseScanInterval;
   private final List<ReleaseMessageListener> listeners;
   private final ScheduledExecutorService executorService;
-  private final NavigableMap<Long, Integer> missingReleaseMessages; // missing release message id =>
-                                                                    // age counter
+  private List<Gap> gaps = new ArrayList<>();
   private long maxIdScanned;
 
   public ReleaseMessageScanner(final BizConfig bizConfig,
@@ -63,7 +61,6 @@ public class ReleaseMessageScanner implements InitializingBean {
     listeners = Lists.newCopyOnWriteArrayList();
     executorService = Executors.newScheduledThreadPool(1,
         ApolloThreadFactory.create("ReleaseMessageScanner", true));
-    missingReleaseMessages = Maps.newTreeMap();
   }
 
   @Override
@@ -74,8 +71,7 @@ public class ReleaseMessageScanner implements InitializingBean {
       Transaction transaction =
           Tracer.newTransaction("Apollo.ReleaseMessageScanner", "scanMessage");
       try {
-        scanMissingMessages();
-        scanMessages();
+        scanOnce();
         transaction.setStatus(Transaction.SUCCESS);
       } catch (Throwable ex) {
         transaction.setStatus(ex);
@@ -100,7 +96,8 @@ public class ReleaseMessageScanner implements InitializingBean {
   /**
    * Scan messages, continue scanning until there is no more messages
    */
-  private void scanMessages() {
+  void scanOnce() {
+    scanMissingMessages();
     boolean hasMoreMessages = true;
     while (hasMoreMessages && !Thread.currentThread().isInterrupted()) {
       hasMoreMessages = scanAndSendMessages();
@@ -131,51 +128,45 @@ public class ReleaseMessageScanner implements InitializingBean {
   }
 
   private void scanMissingMessages() {
-    if (missingReleaseMessages.isEmpty()) {
-      return;
+    List<Gap> pending = gaps;
+    gaps = new ArrayList<>();
+    for (int i = 0; i < pending.size(); i++) {
+      Gap gap = pending.get(i);
+      long cursor = gap.first();
+      int attempts = gap.attempts() - 1;
+      while (cursor <= gap.last()) {
+        List<ReleaseMessage> page;
+        try {
+          page = releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(cursor, gap.last());
+        } catch (RuntimeException ex) {
+          // Keep the unscanned suffix without replaying pages already delivered.
+          gaps.add(new Gap(cursor, gap.last(), gap.attempts()));
+          gaps.addAll(pending.subList(i + 1, pending.size()));
+          throw ex;
+        }
+        for (ReleaseMessage message : page) {
+          trackGap(cursor, message.getId() - 1, attempts);
+          cursor = message.getId() + 1;
+        }
+        fireMessageScanned(page);
+        if (page.size() < 500) {
+          trackGap(cursor, gap.last(), attempts);
+          break;
+        }
+      }
     }
-    Set<Long> missingReleaseMessageIds = missingReleaseMessages.keySet();
-    Iterable<ReleaseMessage> releaseMessages =
-        releaseMessageRepository.findAllById(missingReleaseMessageIds);
-    fireMessageScanned(releaseMessages);
-    releaseMessages.forEach(releaseMessage -> {
-      missingReleaseMessageIds.remove(releaseMessage.getId());
-    });
-    growAndCleanMissingMessages();
   }
 
-  private void growAndCleanMissingMessages() {
-    Iterator<Entry<Long, Integer>> iterator = missingReleaseMessages.entrySet().iterator();
-    while (iterator.hasNext()) {
-      Entry<Long, Integer> entry = iterator.next();
-      if (entry.getValue() > missingReleaseMessageMaxAge) {
-        iterator.remove();
-      } else {
-        entry.setValue(entry.getValue() + 1);
-      }
+  private void trackGap(long first, long last, int attempts) {
+    if (first <= last && attempts > 0) {
+      gaps.add(new Gap(first, last, attempts));
     }
   }
 
   private void recordMissingReleaseMessageIds(List<ReleaseMessage> messages, long startId) {
     for (ReleaseMessage message : messages) {
-      long currentId = message.getId();
-      long gap = currentId - startId - 1;
-      if (gap > 0) {
-        long firstTrackedId =
-            gap > MAX_MISSING_RELEASE_MESSAGE_COUNT ? currentId - MAX_MISSING_RELEASE_MESSAGE_COUNT
-                : startId + 1;
-        if (firstTrackedId > startId + 1) {
-          logger.warn("Skipped tracking {} missing release message IDs between {} and {}",
-              firstTrackedId - startId - 1, startId, currentId);
-        }
-        for (long i = firstTrackedId; i < currentId; i++) {
-          missingReleaseMessages.putIfAbsent(i, 1);
-        }
-        while (missingReleaseMessages.size() > MAX_MISSING_RELEASE_MESSAGE_COUNT) {
-          missingReleaseMessages.pollFirstEntry();
-        }
-      }
-      startId = currentId;
+      trackGap(startId + 1, message.getId() - 1, missingReleaseMessageMaxAge + 1);
+      startId = message.getId();
     }
   }
 

@@ -16,11 +16,17 @@
  */
 package com.ctrip.framework.apollo.openapi.service;
 
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.Mockito;
+import org.junit.jupiter.api.Assertions;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.ctrip.framework.apollo.SkipAuthorizationConfiguration;
+import com.ctrip.framework.apollo.openapi.auth.ConsumerPermissionValidator;
+import com.ctrip.framework.apollo.openapi.util.ConsumerAuthUtil;
+import com.ctrip.framework.apollo.portal.service.RoleInitializationService;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.openapi.model.OpenConsumerRoleDTO;
 import com.ctrip.framework.apollo.portal.PortalApplication;
@@ -56,6 +62,46 @@ class ConsumerRoleManagementIntegrationTest {
   private JdbcTemplate jdbcTemplate;
   @Autowired
   private PlatformTransactionManager transactionManager;
+
+  @Autowired
+  private RoleInitializationService initialization;
+  @Autowired
+  private ConsumerRolePermissionService permissions;
+
+  @ParameterizedTest
+  @CsvSource({"dev,DEV,dev", "PROD,PROD,PRO", "PRO,PROD,PRO"})
+  void namespaceGrantIsEffectiveAndRevocable(String initialized, String requested, String stored) {
+    String token = "environment-token";
+    jdbcTemplate.update("INSERT INTO \"ConsumerToken\" (Id, ConsumerId, Token, Expires, RateLimit) "
+        + "VALUES (1001, 1001, ?, '2099-01-01 00:00:00', 0)", token);
+    initialization.initNamespaceSpecificEnvRoles("Billing", "Flags", initialized, "operator");
+    String canonical = Env.transformEnv(initialized).getName();
+    if (!stored.equals(canonical)) {
+      // Simulate an older installation whose role and permission both used +dev.
+      jdbcTemplate.update("UPDATE \"Role\" SET RoleName = REPLACE(RoleName, '+DEV', '+dev') "
+          + "WHERE RoleName LIKE '%+Billing+Flags+DEV'");
+      jdbcTemplate.update("UPDATE \"Permission\" SET TargetId = 'Billing+Flags+dev' "
+          + "WHERE TargetId = 'Billing+Flags+DEV'");
+    }
+    ConsumerAuthUtil auth = Mockito.mock(ConsumerAuthUtil.class);
+    Mockito.when(auth.retrieveConsumerIdFromCtx()).thenReturn(1001L);
+    ConsumerPermissionValidator validator = new ConsumerPermissionValidator(permissions, auth);
+    Assertions.assertFalse(
+        validator.hasModifyNamespacePermission("Billing", requested, "default", "Flags"));
+    consumerService.assignNamespaceRoleToConsumer(token, "Billing", "Flags", requested, "operator");
+    assertTrue(validator.hasModifyNamespacePermission("Billing", canonical, "default", "Flags"));
+    assertTrue(validator.hasReleaseNamespacePermission("Billing", requested, "default", "Flags"));
+    Assertions
+        .assertFalse(validator.hasReleaseNamespacePermission("Billing", "FAT", "default", "Flags"));
+    Assertions.assertFalse(
+        validator.hasModifyNamespacePermission("Billing", requested, "default", "flags"));
+    consumerService.revokeConsumerRole(1001L, "NamespaceRole", "Billing", "Flags", stored,
+        "operator");
+    Assertions.assertFalse(
+        validator.hasModifyNamespacePermission("Billing", requested, "default", "Flags"));
+    Assertions.assertFalse(
+        validator.hasReleaseNamespacePermission("Billing", requested, "default", "Flags"));
+  }
 
   @Test
   void aggregatesNamespacePairsWithoutMergingDifferentEnvironments() {

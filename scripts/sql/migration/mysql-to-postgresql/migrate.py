@@ -144,6 +144,27 @@ def check_reference_casing(source, source_business):
         (table, "AppId") for table in
         ("AccessKey", "Cluster", "AppNamespace", "Namespace", "Release", "GrayReleaseRule")
     ])
+    # Cluster names are unique within an app, not across the installation.
+    if "Cluster" in source_business:
+        cluster = mysql_identifier(source_business["Cluster"])
+        with source.cursor() as cursor:
+            cursor.execute(f"SELECT AppId, Name FROM {cluster} WHERE IsDeleted = 0")
+            clusters = {(app, name.lower()): name for app, name in cursor}
+            for table, column in (("Namespace", "ClusterName"), ("Release", "ClusterName"),
+                                  ("GrayReleaseRule", "ClusterName"), ("GrayReleaseRule", "BranchName")):
+                if table not in source_business:
+                    continue
+                cursor.execute(
+                    f"SELECT DISTINCT BINARY AppId, BINARY {mysql_identifier(column)} "
+                    f"FROM {mysql_identifier(source_business[table])} WHERE IsDeleted = 0"
+                )
+                for app, name in cursor:
+                    value = name.decode("utf8")
+                    if clusters.get((app.decode("utf8"), value.lower()), value) != value:
+                        raise MigrationError(
+                            f"{table}.{column}: casing differs from Cluster.Name; "
+                            "correct the reference before migrating to PostgreSQL"
+                        )
     check("Users", "Username", "1", [
         ("UserRole", "UserId"), ("UserToken", "UserId"), ("Authorities", "Username")
     ])

@@ -240,7 +240,7 @@ public class AppNamespaceDeletionService {
   }
 
   private boolean existsInPortal(String appId, String namespaceName) {
-    return appNamespaceService.findByAppIdAndName(appId, namespaceName) != null;
+    return appNamespaceService.findByAppIdAndNameIgnoreCase(appId, namespaceName) != null;
   }
 
   private static BadRequestException appNamespaceExistsInPortal(String appId,

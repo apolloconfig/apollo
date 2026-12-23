@@ -16,6 +16,9 @@
  */
 package com.ctrip.framework.apollo.configservice.controller;
 
+import com.ctrip.framework.apollo.biz.utils.ReleaseMessageKeyGenerator;
+import org.junit.Assert;
+import com.ctrip.framework.apollo.configservice.service.AccessKeyServiceWithCache.KeyDeleted;
 import com.ctrip.framework.apollo.biz.entity.ReleaseMessage;
 import com.ctrip.framework.apollo.biz.grayReleaseRule.GrayReleaseRulesHolder;
 import com.ctrip.framework.apollo.biz.message.Topics;
@@ -241,6 +244,18 @@ public class ConfigFileControllerTest {
     assertEquals(configurations, GSON.fromJson(response.getBody(), responseType));
     assertTrue(watchedKeys2CacheKey.isEmpty());
     assertTrue(cacheKey2WatchedKeys.isEmpty());
+  }
+
+  @Test
+  public void testKeyDeletionEvictsCaseVariant() {
+    String key = ReleaseMessageKeyGenerator.generate("billing", "default", "application");
+    Cache<String, String> cache =
+        (Cache<String, String>) ReflectionTestUtils.getField(configFileController, "localCache");
+    cache.put("file", "old");
+    watchedKeys2CacheKey.put(key, "file");
+    cacheKey2WatchedKeys.put("file", key);
+    configFileController.onKeyDeleted(new KeyDeleted("Billing"));
+    Assert.assertNull(cache.getIfPresent("file"));
   }
 
   @Test

@@ -67,6 +67,8 @@ public class AppNamespaceServiceTest extends AbstractIntegrationTest {
   public void testFindPublicAppNamespaceByAppAndName() {
 
     Assert.assertNotNull(appNamespaceService.findByAppIdAndName("100003173", "datasourcexml"));
+    Assert.assertNotNull(
+        appNamespaceService.findByAppIdAndNameIgnoreCase("100003173", "DATASOURCEXML"));
 
     Assert.assertNull(appNamespaceService.findByAppIdAndName("100003173", "TFF.song0711-02"));
   }

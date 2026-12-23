@@ -155,6 +155,9 @@ reject_reference("ApolloConfigDB",
 reject_reference("ApolloConfigDB",
                  "INSERT INTO Namespace (AppId, NamespaceName) VALUES ('other', 'TEST.flags')",
                  "Namespace", "NamespaceName", "TEST.flags", "TEST.Flags")
+reject_reference("ApolloConfigDB",
+                 "INSERT INTO `Release` (AppId, ClusterName, ReleaseKey, Configurations) VALUES ('Billing', 'DEFAULT', 'cluster-case', '{}')",
+                 "Release", "ClusterName", "DEFAULT", "default")
 reject_reference("ApolloPortalDB", "INSERT INTO UserRole (UserId, RoleId) VALUES ('APOLLO', 1)",
                  "UserRole", "UserId", "APOLLO", "apollo")
 reject_reference("ApolloPortalDB", "INSERT INTO Authorities (Username, Authority) VALUES ('APOLLO', 'fixture')",
@@ -187,7 +190,7 @@ with psycopg.connect(dbname="apolloconfigdb") as target:
     assert target.execute('SELECT "ReleaseId" FROM "GrayReleaseRule" WHERE "Id" = 1').fetchone() == (43,)
     assert target.execute("""
         INSERT INTO "Release" ("ReleaseKey", "Configurations") VALUES ('new', '{}') RETURNING "Id"
-        """).fetchone() == (45,)
+        """).fetchone() == (46,)
     assert target.execute("""
         INSERT INTO "ReleaseMessage" ("Message") VALUES ('fixture') RETURNING "Id"
         """).fetchone() == (200,)

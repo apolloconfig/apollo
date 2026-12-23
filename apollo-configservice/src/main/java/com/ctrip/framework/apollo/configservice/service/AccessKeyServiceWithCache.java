@@ -46,13 +46,26 @@ import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ApplicationEventPublisherAware;
 import org.springframework.util.CollectionUtils;
 
 /**
  * @author nisiyong
  */
 @Service
-public class AccessKeyServiceWithCache implements InitializingBean, DisposableBean {
+public class AccessKeyServiceWithCache
+    implements InitializingBean, DisposableBean, ApplicationEventPublisherAware {
+
+  /** Evict cached configuration before requests can observe the loss of an access key. */
+  public record KeyDeleted(String appId) {}
+
+  private ApplicationEventPublisher events;
+
+  @Override
+  public void setApplicationEventPublisher(ApplicationEventPublisher events) {
+    this.events = events;
+  }
 
   private static Logger logger = LoggerFactory.getLogger(AccessKeyServiceWithCache.class);
   private static final int ACCESS_KEY_SCAN_PAGE_SIZE = 500;
@@ -244,12 +257,17 @@ public class AccessKeyServiceWithCache implements InitializingBean, DisposableBe
       return;
     }
     for (Long deletedId : deletedIds) {
-      AccessKey deleted = accessKeyIdCache.remove(deletedId);
+      AccessKey deleted = accessKeyIdCache.get(deletedId);
       if (deleted == null) {
         continue;
       }
 
+      // Synchronous listeners run before removal. On failure keep the key and retry later.
+      if (events != null) {
+        events.publishEvent(new KeyDeleted(deleted.getAppId()));
+      }
       accessKeyCache.remove(deleted.getAppId(), deleted);
+      accessKeyIdCache.remove(deletedId);
       logger.info("Found AccessKey deleted, {}", deleted);
     }
   }

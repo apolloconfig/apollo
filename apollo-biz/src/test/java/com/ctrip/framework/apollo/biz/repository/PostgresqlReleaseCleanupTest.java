@@ -16,6 +16,7 @@
  */
 package com.ctrip.framework.apollo.biz.repository;
 
+import com.ctrip.framework.apollo.biz.service.ReleaseService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -273,6 +274,48 @@ class PostgresqlReleaseCleanupTest {
             DELETE FROM "Release" WHERE "Id" = 909
             """);
       });
+    }
+  }
+
+  @Test
+  void publishWaitsForAppDeletionAndRejectsStaleNamespace(@Autowired ReleaseService service)
+      throws Exception {
+    TransactionTemplate separate = new TransactionTemplate(transactions);
+    separate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    separate.executeWithoutResult(status -> jdbc.update("""
+        INSERT INTO "App" ("Id", "AppId") VALUES (932, 'publish-race')
+        """));
+    Namespace namespace = new Namespace();
+    namespace.setId(932L);
+    namespace.setAppId("publish-race");
+    namespace.setClusterName("default");
+    namespace.setNamespaceName("application");
+    try {
+      CompletableFuture<Integer> backend = new CompletableFuture<>();
+      CompletableFuture<Void> publish = separate.execute(status -> {
+        App locked = apps.findByIdForUpdate(932L);
+        CompletableFuture<Void> result =
+            CompletableFuture.runAsync(() -> separate.executeWithoutResult(tx -> {
+              backend.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+              service.publish(namespace, "late", "", "apollo", true);
+            }));
+        awaitCleanupLock(backend.orTimeout(10, TimeUnit.SECONDS).join());
+        locked.setDeleted(true);
+        apps.save(locked);
+        return result;
+      });
+      ExecutionException error =
+          assertThrows(ExecutionException.class, () -> publish.get(10, TimeUnit.SECONDS));
+      assertInstanceOf(BadRequestException.class, error.getCause());
+      separate.executeWithoutResult(status -> jdbc.update("""
+          INSERT INTO "App" ("Id", "AppId") VALUES (933, 'publish-race')
+          """));
+      assertThrows(BadRequestException.class, () -> separate
+          .executeWithoutResult(status -> service.publish(namespace, "stale", "", "apollo", true)));
+    } finally {
+      separate.executeWithoutResult(status -> jdbc.update("""
+          DELETE FROM "App" WHERE "Id" IN (932, 933)
+          """));
     }
   }
 
