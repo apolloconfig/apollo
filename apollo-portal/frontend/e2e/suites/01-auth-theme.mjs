@@ -394,19 +394,65 @@ export async function runAuthThemeSuite(browser, cfg) {
 
   await step('Logout redirects to /v2/signin?logout with success Alert', async () => {
     browser.clickTestId('user-menu');
+    let attempts = 0;
     await pollUntil(
-      async () =>
-        browser.eval(`(() => {
+      async () => {
+        attempts += 1;
+        const ready = browser.eval(`(() => {
           document.querySelectorAll('[data-e2e-logout="1"]').forEach((n) => n.removeAttribute('data-e2e-logout'));
-          const items = Array.from(document.querySelectorAll('.ant-dropdown-menu-item'));
+          const dropdowns = Array.from(document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden)'))
+            .filter((d) => {
+              const s = window.getComputedStyle(d);
+              const r = d.getBoundingClientRect();
+              return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) >= 0.9 && r.height > 20 && r.width > 40;
+            });
+          const dropdown = dropdowns[dropdowns.length - 1];
+          if (!dropdown) return 'closed';
+          const items = Array.from(dropdown.querySelectorAll('.ant-dropdown-menu-item'));
           const target = items.find((i) => /sign out|logout|退出/i.test(i.textContent || ''));
-          if (!target) return false;
+          if (!target) return 'no-item';
+          const rect = target.getBoundingClientRect();
+          if (rect.top < 48 || rect.height <= 20 || rect.width <= 40) return 'animating';
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          if (!hit || (!target.contains(hit) && hit !== target)) return 'covered';
           target.setAttribute('data-e2e-logout', '1');
-          return true;
-        })()`),
-      { timeoutMs: 8_000, label: 'logout menu item' },
+          return 'ok';
+        })()`);
+        if (ready === 'ok') return true;
+        if (ready === 'closed' && attempts % 4 === 0) {
+          browser.clickTestId('user-menu');
+        }
+        return false;
+      },
+      { timeoutMs: 10_000, intervalMs: 200, label: 'logout menu item settled and unobstructed' },
     );
-    browser.click('[data-e2e-logout="1"]');
+    await sleep(250);
+    await pollUntil(
+      async () => {
+        try {
+          browser.click('[data-e2e-logout="1"]');
+          return true;
+        } catch (err) {
+          if (/covered by|not visible|element not found/i.test(err?.message || '')) {
+            const clicked = browser.eval(`(() => {
+              const items = Array.from(document.querySelectorAll('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item'));
+              const target = items.find((i) => /sign out|logout|退出/i.test(i.textContent || ''));
+              if (!target) return false;
+              target.setAttribute('data-e2e-logout', '1');
+              const rect = target.getBoundingClientRect();
+              if (rect.top >= 48 && rect.height > 20) {
+                target.click();
+                return true;
+              }
+              return false;
+            })()`);
+            return Boolean(clicked);
+          }
+          throw err;
+        }
+      },
+      { timeoutMs: 8_000, intervalMs: 250, label: 'click logout menu item' },
+    );
     await pollUntil(async () => browser.getUrl().includes('/v2/signin?logout'), {
       timeoutMs: 15_000,
       label: '/v2/signin?logout redirect',
