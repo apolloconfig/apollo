@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, Empty, Form, Modal, Select, Tag } from 'antd';
+import { Alert, App as AntdApp, Empty, Form, Modal, Select, Tag } from 'antd';
 import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -59,6 +59,7 @@ export function AssociateNamespaceModal({
   const queryClient = useQueryClient();
   const [form] = Form.useForm<AssociateFormValues>();
   const watchedTargets = Form.useWatch('targets', form) ?? EMPTY_TARGETS;
+  const watchedNamespaceName = Form.useWatch('appNamespaceName', form) as string | undefined;
 
   const { data: publicNamespaces = EMPTY_PUBLIC_NS, isLoading } = useQuery({
     queryKey: ['public-appnamespaces'],
@@ -91,6 +92,17 @@ export function AssociateNamespaceModal({
   const targetQueriesReady =
     parsedTargets.length > 0 && targetNamespaceQueries.every((q) => q.isSuccess);
 
+  const targetExistingSets = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    parsedTargets.forEach((target, idx) => {
+      const q = targetNamespaceQueries[idx];
+      if (q?.isSuccess) {
+        map.set(target.key, new Set((q.data ?? []).map((n) => n.namespaceName)));
+      }
+    });
+    return map;
+  }, [parsedTargets, targetNamespaceQueries]);
+
   const fallbackOriginNames = useMemo(
     () => new Set(existingNamespaces.map((n) => n.namespaceName)),
     [existingNamespaces],
@@ -112,9 +124,7 @@ export function AssociateNamespaceModal({
         ? candidates.filter((ns) => !fallbackOriginNames.has(ns.name))
         : candidates;
     }
-    const targetSets = targetNamespaceQueries.map(
-      (q) => new Set((q.data ?? []).map((n) => n.namespaceName)),
-    );
+    const targetSets = parsedTargets.map((t) => targetExistingSets.get(t.key) ?? new Set<string>());
     // Exclude a public namespace ONLY if it is already linked in EVERY selected target cluster.
     return candidates.filter((ns) => !targetSets.every((set) => set.has(ns.name)));
   }, [
@@ -122,11 +132,28 @@ export function AssociateNamespaceModal({
     appId,
     parsedTargets,
     targetQueriesReady,
-    targetNamespaceQueries,
+    targetExistingSets,
     selectedEnv,
     selectedCluster,
     fallbackOriginNames,
   ]);
+
+  const { alreadyLinkedCount, missingTargetPairs } = useMemo(() => {
+    if (!watchedNamespaceName || !targetQueriesReady) {
+      return { alreadyLinkedCount: 0, missingTargetPairs: parsedTargets };
+    }
+    let linked = 0;
+    const missing: typeof parsedTargets = [];
+    for (const target of parsedTargets) {
+      const existing = targetExistingSets.get(target.key);
+      if (existing?.has(watchedNamespaceName)) {
+        linked += 1;
+      } else {
+        missing.push(target);
+      }
+    }
+    return { alreadyLinkedCount: linked, missingTargetPairs: missing };
+  }, [watchedNamespaceName, targetQueriesReady, parsedTargets, targetExistingSets]);
 
   // Clear any previously picked public namespace if changing targets makes it already linked everywhere.
   useEffect(() => {
@@ -162,34 +189,56 @@ export function AssociateNamespaceModal({
     }
   }, [open, selectedEnv, selectedCluster, form]);
 
+  const invalidateTargetClusters = (targets: Array<{ env: string; clusterName: string }>) => {
+    for (const entry of targets) {
+      void queryClient.invalidateQueries({
+        queryKey: ['ns-meta', entry.env, appId, entry.clusterName],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['namespaces', entry.env, appId, entry.clusterName],
+      });
+    }
+  };
+
   const mutation = useMutation({
     mutationFn: async (values: AssociateFormValues) => {
-      const entries = values.targets.map((pair) => {
-        const [env, clusterName] = pair.split('::');
-        return {
+      const allTargets = values.targets
+        .map((pair) => {
+          const [env, clusterName] = pair.split('::');
+          return env && clusterName ? { env, clusterName, key: pair } : null;
+        })
+        .filter((item): item is { env: string; clusterName: string; key: string } => Boolean(item));
+
+      // Submit ONLY target clusters that do not already have this namespace linked.
+      const missingEntries = allTargets
+        .filter((t) => !targetExistingSets.get(t.key)?.has(values.appNamespaceName))
+        .map((t) => ({
           appId,
-          env,
-          clusterName,
+          env: t.env,
+          clusterName: t.clusterName,
           appNamespaceName: values.appNamespaceName,
-        };
-      });
-      await associatePublicNamespaces(entries);
-      return { nsName: values.appNamespaceName, entries };
-    },
-    onSuccess: ({ nsName, entries }) => {
-      message.success(t('workbench.associateSuccess'));
-      for (const entry of entries) {
-        void queryClient.invalidateQueries({
-          queryKey: ['ns-meta', entry.env, appId, entry.clusterName],
-        });
-        void queryClient.invalidateQueries({
-          queryKey: ['namespaces', entry.env, appId, entry.clusterName],
-        });
+        }));
+
+      if (missingEntries.length > 0) {
+        await associatePublicNamespaces(missingEntries);
       }
+      return { nsName: values.appNamespaceName, allTargets };
+    },
+    onSuccess: ({ nsName, allTargets }) => {
+      message.success(t('workbench.associateSuccess'));
+      invalidateTargetClusters(allTargets);
       onClose();
       onAssociated(nsName);
     },
-    onError: (err: Error) => {
+    onError: (err: Error, values) => {
+      // Refresh target cluster namespace state before any retry so partial writes are reflected.
+      const allTargets = values.targets
+        .map((pair) => {
+          const [env, clusterName] = pair.split('::');
+          return env && clusterName ? { env, clusterName } : null;
+        })
+        .filter((item): item is { env: string; clusterName: string } => Boolean(item));
+      invalidateTargetClusters(allTargets);
       message.error(err.message || t('errors.requestFailed'));
     },
   });
@@ -206,7 +255,8 @@ export function AssociateNamespaceModal({
           isLoading ||
           targetQueriesLoading ||
           parsedTargets.length === 0 ||
-          availablePublicNamespaces.length === 0,
+          availablePublicNamespaces.length === 0 ||
+          (Boolean(watchedNamespaceName) && targetQueriesReady && missingTargetPairs.length === 0),
       }}
       onCancel={onClose}
       onOk={() => form.submit()}
@@ -267,6 +317,18 @@ export function AssociateNamespaceModal({
             }))}
           />
         </Form.Item>
+
+        {alreadyLinkedCount > 0 && missingTargetPairs.length > 0 && (
+          <Alert
+            type="info"
+            showIcon
+            data-testid="associate-partial-linked-note"
+            title={t('workbench.associatePartialLinkedHint', {
+              linked: alreadyLinkedCount,
+              remaining: missingTargetPairs.length,
+            })}
+          />
+        )}
       </Form>
     </Modal>
   );
