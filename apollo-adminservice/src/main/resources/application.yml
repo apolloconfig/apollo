@@ -54,6 +54,10 @@ eureka:
     eureka-service-url-poll-interval-seconds: 60
 
 management:
-  health:
-    status:
-      order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP
+  endpoint:
+    health:
+      group:
+        strict:
+          include: "*"
+          status:
+            order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP

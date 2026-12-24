@@ -5,6 +5,7 @@ Release Notes.
 Apollo 3.2.0
 
 - Add a copy button for Portal access key secrets ([#5756](https://github.com/apolloconfig/apollo/pull/5756)).
+- Add a `/health/strict` health group that ranks UNKNOWN above UP ([#5760](https://github.com/apolloconfig/apollo/pull/5760)).
 
 ------------------
 

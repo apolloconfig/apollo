@@ -101,9 +101,9 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
 @Configuration
 public class AuthConfiguration {
 
-  private static final String[] BY_PASS_URLS =
-      {"/prometheus/**", "/metrics/**", "/openapi/**", "/vendor/**", "/styles/**", "/scripts/**",
-          "/views/**", "/img/**", "/i18n/**", "/prefix-path", "/health", "/signin", "/login.html"};
+  private static final String[] BY_PASS_URLS = {"/prometheus/**", "/metrics/**", "/openapi/**",
+      "/vendor/**", "/styles/**", "/scripts/**", "/views/**", "/img/**", "/i18n/**", "/prefix-path",
+      "/health", "/health/strict", "/signin", "/login.html"};
 
   private static final RequestMatcher SIGN_IN_CSRF_MATCHER =
       PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/signin");
