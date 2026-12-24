@@ -43,8 +43,13 @@ server:
         same-site: Lax
 
 management:
+  endpoint:
+    health:
+      group:
+        strict:
+          include: "*"
+          status:
+            order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP
   health:
-    status:
-      order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP
     ldap:
       enabled: false # disable ldap health check by default

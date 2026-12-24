@@ -6,6 +6,7 @@ Apollo 3.2.0
 
 - Skip null user entries and tolerate duplicate user ids when enriching additional user info ([#5766](https://github.com/apolloconfig/apollo/pull/5766)).
 - Add a copy button for Portal access key secrets ([#5756](https://github.com/apolloconfig/apollo/pull/5756)).
+- Add a `/health/strict` health group that ranks UNKNOWN above UP ([#5760](https://github.com/apolloconfig/apollo/pull/5760)).
 
 ------------------
 
