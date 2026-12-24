@@ -277,6 +277,8 @@ export const zhCN = {
     associateSelectPlaceholder: '请选择要关联的公共命名空间',
     associateSelectClusters: '目标集群',
     associateSuccess: '已成功关联公共命名空间',
+    associatePartialLinkedHint:
+      '所选集群中有 {{linked}} 个已关联该命名空间，本次仅会关联其余 {{remaining}} 个集群。',
     associateEmpty: '暂无可关联的公共命名空间',
     linkedFromBanner: '关联自公共命名空间，归属应用：',
     parentHasUnpublished: '公共空间存在 {{count}} 项未发布草稿',

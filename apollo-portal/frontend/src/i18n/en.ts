@@ -284,6 +284,8 @@ export const en = {
     associateSelectPlaceholder: 'Select a public namespace to link',
     associateSelectClusters: 'Target Clusters',
     associateSuccess: 'Public namespace associated successfully',
+    associatePartialLinkedHint:
+      'Already linked in {{linked}} selected cluster(s); will only link the remaining {{remaining}} cluster(s).',
     associateEmpty: 'No available public namespaces to associate',
     linkedFromBanner: 'Linked from public namespace owned by',
     parentHasUnpublished: 'Parent has {{count}} unpublished draft(s)',

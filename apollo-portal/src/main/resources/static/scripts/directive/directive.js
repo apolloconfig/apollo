@@ -135,25 +135,46 @@ directive_module.directive('apollonav',
                     $translate.use(lang)
                 }
 
-                scope.modernUiAvailable = false;
-                scope.modernUiUrl = AppUtil.prefixPath() + '/v2/';
-                $http.get(AppUtil.prefixPath() + '/v2/available').then(function (res) {
-                    if (res && res.data && res.data.available === true) {
-                        var url = AppUtil.prefixPath() + '/v2/';
-                        if ($window.location.href.indexOf('config.html') > -1 && $window.location.hash) {
-                            var appIdMatch = $window.location.hash.match(/(?:^|[#?&])appid=([^&#]+)/i);
-                            if (appIdMatch && appIdMatch[1]) {
-                                try {
-                                    var decodedAppId = decodeURIComponent(appIdMatch[1]);
-                                    if (decodedAppId) {
-                                        url = AppUtil.prefixPath() + '/v2/#/apps/' + encodeURIComponent(decodedAppId);
-                                    }
-                                } catch (e) {
-                                    // Keep default /v2/ URL on malformed hash parameter
+                function computeModernUiUrl() {
+                    var baseUrl = AppUtil.prefixPath() + '/v2/';
+                    if (($window.location.href || '').indexOf('config.html') === -1) {
+                        return baseUrl;
+                    }
+                    var sources = [$window.location.hash || '', $window.location.search || ''];
+                    for (var i = 0; i < sources.length; i++) {
+                        var appIdMatch = sources[i].match(/(?:^|[#?&/])appid=([^&#?/]+)/i);
+                        if (appIdMatch && appIdMatch[1]) {
+                            try {
+                                var decodedAppId = decodeURIComponent(appIdMatch[1]);
+                                if (decodedAppId) {
+                                    return baseUrl + '#/apps/' + encodeURIComponent(decodedAppId);
                                 }
+                            } catch (e) {
+                                // Keep default /v2/ URL on malformed parameter
                             }
                         }
-                        scope.modernUiUrl = url;
+                    }
+                    return baseUrl;
+                }
+
+                scope.modernUiAvailable = false;
+                scope.modernUiUrl = computeModernUiUrl();
+                var onHashChange = function () {
+                    scope.$evalAsync(function () {
+                        scope.modernUiUrl = computeModernUiUrl();
+                    });
+                };
+                scope.$on('$locationChangeSuccess', function () {
+                    scope.modernUiUrl = computeModernUiUrl();
+                });
+                $window.addEventListener('hashchange', onHashChange);
+                scope.$on('$destroy', function () {
+                    $window.removeEventListener('hashchange', onHashChange);
+                });
+
+                $http.get(AppUtil.prefixPath() + '/v2/available').then(function (res) {
+                    if (res && res.data && res.data.available === true) {
+                        scope.modernUiUrl = computeModernUiUrl();
                         scope.modernUiAvailable = true;
                     }
                 }, function () {});

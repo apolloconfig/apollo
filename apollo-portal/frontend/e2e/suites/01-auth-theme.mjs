@@ -394,17 +394,55 @@ export async function runAuthThemeSuite(browser, cfg) {
   );
 
   await step(
-    'Authenticated legacy / navbar shows #switch-to-modern-ui and navigates to /v2/',
+    'Authenticated legacy / and config.html?#/appid=SampleApp show #switch-to-modern-ui and deep-link to /v2/#/apps/SampleApp',
     async () => {
       browser.open(legacyHomeUrl);
       await browser.waitForVisible('#switch-to-modern-ui', 15_000);
-      const href = browser.getAttr('#switch-to-modern-ui', 'href') || '';
-      assert(href.includes('/v2/'), `Expected legacy navbar link to target /v2/, got "${href}"`);
+      const homeHref = browser.getAttr('#switch-to-modern-ui', 'href') || '';
+      assert(
+        homeHref.includes('/v2/'),
+        `Expected legacy home navbar link to target /v2/, got "${homeHref}"`,
+      );
+
+      // Click SampleApp on legacy home -> navigates to config.html?#/appid=SampleApp
+      await pollUntil(
+        async () =>
+          browser.eval(`(() => {
+            document.querySelectorAll('[data-e2e-legacy-app="1"]').forEach((n) => n.removeAttribute('data-e2e-legacy-app'));
+            const candidates = Array.from(
+              document.querySelectorAll('tr[ng-click*="goToAppHomePage"], .app-item, a[href*="appid=SampleApp"]'),
+            );
+            const target = candidates.find((el) => {
+              const r = el.getBoundingClientRect();
+              return r.height > 0 && r.width > 0 && (el.innerText || '').includes('SampleApp');
+            });
+            if (!target) return false;
+            target.setAttribute('data-e2e-legacy-app', '1');
+            return true;
+          })()`),
+        { timeoutMs: 15_000, label: 'SampleApp row on legacy home' },
+      );
+      browser.click('[data-e2e-legacy-app="1"]');
+      await pollUntil(
+        async () => {
+          const url = browser.getUrl();
+          return url.includes('config.html') && url.includes('SampleApp');
+        },
+        { timeoutMs: 15_000, label: 'legacy config.html?#/appid=SampleApp navigation' },
+      );
+
+      await browser.waitForVisible('#switch-to-modern-ui', 15_000);
+      await pollUntil(
+        async () =>
+          (browser.getAttr('#switch-to-modern-ui', 'href') || '').includes('/v2/#/apps/SampleApp'),
+        { timeoutMs: 10_000, label: 'legacy config.html #switch-to-modern-ui deep-link href' },
+      );
       browser.click('#switch-to-modern-ui');
-      await pollUntil(async () => browser.getUrl().includes('/v2/'), {
+      await pollUntil(async () => browser.getUrl().includes('/v2/#/apps/SampleApp'), {
         timeoutMs: 15_000,
-        label: 'navigate from legacy / to /v2/',
+        label: 'navigate from legacy config.html directly to /v2/#/apps/SampleApp',
       });
+      await browser.waitForTestId('namespace-item-application', 15_000);
       await browser.waitForTestId('user-menu', 15_000);
     },
   );

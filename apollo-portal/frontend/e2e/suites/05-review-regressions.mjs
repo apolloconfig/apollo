@@ -610,45 +610,10 @@ export async function runReviewRegressionsSuite(browser, cfg) {
         'Publish east linked namespace failed',
       );
 
-      // Re-review P2 #6: Open Associate modal from `east` (where resolvedPubNs is already linked),
-      // switch target cluster to `default` ONLY -> resolvedPubNs MUST be selectable!
+      // P2 #5: From Workbench on consumerAppId / east / resolvedPubNs (linked ONLY in east!) -> More -> Permissions
       browser.open(
         `${cfg.portalBaseUrl}#/apps/${consumerAppId}?env=LOCAL&cluster=east&namespace=${encodeURIComponent(resolvedPubNs)}`,
       );
-      await browser.waitForTestId('associate-namespace-btn', 15_000);
-      browser.clickTestId('associate-namespace-btn');
-      await browser.waitForTestId('associate-clusters-select', 15_000);
-      await browser.selectAntOption(testid('associate-clusters-select'), 'default', {
-        closeAfter: true,
-      });
-      // Remove the pre-selected `east` target tag so ONLY `default` remains selected
-      browser.eval(`(() => {
-        const sel = document.querySelector('[data-testid="associate-clusters-select"]');
-        if (!sel) return;
-        const items = Array.from(sel.querySelectorAll('.ant-select-selection-item'));
-        const eastTag = items.find((item) => /east/i.test(item.textContent || ''));
-        const removeBtn = eastTag?.querySelector('.ant-select-selection-item-remove');
-        if (removeBtn) removeBtn.click();
-      })()`);
-      await pollUntil(
-        async () =>
-          browser.eval(`(() => {
-            const sel = document.querySelector('[data-testid="associate-clusters-select"]');
-            if (!sel) return false;
-            const tags = Array.from(sel.querySelectorAll('.ant-select-selection-item')).map((i) =>
-              (i.textContent || '').trim(),
-            );
-            return tags.some((t) => /default/i.test(t)) && !tags.some((t) => /east/i.test(t));
-          })()`),
-        { timeoutMs: 8_000, label: 'associate targets switched to default only' },
-      );
-      await browser.waitForTestId('associate-ns-select', 10_000);
-      await browser.selectAntOption(testid('associate-ns-select'), resolvedPubNs, {
-        searchText: resolvedPubNs,
-      });
-      await closeTopModal(browser);
-
-      // P2 #5: From Workbench on consumerAppId / east / resolvedPubNs -> More -> Permissions
       await browser.waitForTestId('namespace-more-btn', 15_000);
       browser.clickTestId('namespace-more-btn');
       await pollUntil(
@@ -687,6 +652,59 @@ export async function runReviewRegressionsSuite(browser, cfg) {
       browser.screenshot(
         '05-p2-permissions-east-linked-preselect.png',
         'P2 #5 Permissions page pre-selecting east-only linked public namespace',
+      );
+
+      // Re-review P2 #6 + P2 #1 (mixed linked `east` + unlinked `default` multi-target Associate):
+      // Open Associate modal from `east` (where resolvedPubNs is already linked), select BOTH `east` AND `default`,
+      // pick resolvedPubNs, and submit -> must filter out already-linked `east` (0 HTTP 400 / 0 console errors) and link `default`!
+      browser.open(
+        `${cfg.portalBaseUrl}#/apps/${consumerAppId}?env=LOCAL&cluster=east&namespace=${encodeURIComponent(resolvedPubNs)}`,
+      );
+      await browser.waitForTestId('associate-namespace-btn', 15_000);
+      browser.clickTestId('associate-namespace-btn');
+      await browser.waitForTestId('associate-clusters-select', 15_000);
+      await browser.selectAntOption(testid('associate-clusters-select'), 'default', {
+        closeAfter: true,
+      });
+      await pollUntil(
+        async () =>
+          browser.eval(`(() => {
+            const sel = document.querySelector('[data-testid="associate-clusters-select"]');
+            if (!sel) return false;
+            const tags = Array.from(sel.querySelectorAll('.ant-select-selection-item')).map((i) =>
+              (i.textContent || '').trim(),
+            );
+            return tags.some((t) => /east/i.test(t)) && tags.some((t) => /default/i.test(t));
+          })()`),
+        { timeoutMs: 8_000, label: 'associate targets include both east and default' },
+      );
+      await browser.waitForTestId('associate-ns-select', 10_000);
+      await browser.selectAntOption(testid('associate-ns-select'), resolvedPubNs, {
+        searchText: resolvedPubNs,
+      });
+      await browser.waitForTestId('associate-partial-linked-note', 10_000);
+      await browser.clickModalPrimary();
+      await browser.waitModalClosed();
+      browser.assertZeroErrors('05-review-regressions (mixed linked+unlinked associate)');
+
+      // Verify `default` cluster now has resolvedPubNs linked cleanly, then unlink `default` to preserve east-only state for downstream tests
+      await pollUntil(
+        async () => {
+          const r = portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${consumerAppId}/clusters/default/namespaces/${encodeURIComponent(resolvedPubNs)}`,
+          );
+          return Boolean(r?.ok && r.data?.namespaceName === resolvedPubNs);
+        },
+        { timeoutMs: 12_000, label: 'default cluster linked with resolvedPubNs' },
+      );
+      assert(
+        portalApi(
+          browser,
+          `/openapi/v1/apps/${consumerAppId}/envs/LOCAL/clusters/default/namespaces/${encodeURIComponent(resolvedPubNs)}?operator=${encodeURIComponent(owner)}`,
+          { method: 'DELETE' },
+        )?.ok,
+        'Cleanup unlink of default cluster namespace failed',
       );
 
       // Re-review P1 #2: On owned public namespace WITH linked consumer (`consumerAppId/east`),
