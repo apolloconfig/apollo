@@ -624,34 +624,59 @@ async function exerciseAccessKeyViaUi(page, appId, options = {}) {
   await envSelect.waitFor({ state: 'visible', timeout: 60000 });
   await envSelect.selectOption(env);
 
-  const createResponse = waitForApiResponse(
-    page,
-    'POST',
-    `/openapi/v1/apps/${encodedAppId}/envs/${encodedEnv}/accesskeys`
-  );
-  await page.locator('form[ng-submit="create()"] button[type="submit"]').first().click();
-  const created = await createResponse;
-  const createdAccessKey = await created.json();
-  expect(createdAccessKey.id).toBeTruthy();
-  expect(createdAccessKey.secret).toBeTruthy();
+  const accessKeysPath = `/openapi/v1/apps/${encodedAppId}/envs/${encodedEnv}/accesskeys`;
+  const accessKeyRow = (key) => page.locator('tr[ng-repeat="accessKey in accessKeys[env]"]')
+    .filter({ hasText: key.secret }).first();
+  const createdAccessKeys = [];
+  for (let i = 0; i < 2; i++) {
+    const createResponse = waitForApiResponse(
+      page,
+      'POST',
+      accessKeysPath
+    );
+    await page.locator('form[ng-submit="create()"] button[type="submit"]').first().click();
+    const createdAccessKey = await (await createResponse).json();
+    expect(createdAccessKey.id).toBeTruthy();
+    expect(createdAccessKey.secret).toBeTruthy();
+    createdAccessKeys.push(createdAccessKey);
+    await accessKeyRow(createdAccessKey).waitFor({ state: 'visible', timeout: 60000 });
+  }
+  const [createdAccessKey] = createdAccessKeys;
 
-  const accessKeyRow = () => page.locator('tr[ng-repeat="accessKey in accessKeys[env]"]')
-    .filter({ hasText: createdAccessKey.secret })
-    .first();
-  await accessKeyRow().waitFor({ state: 'visible', timeout: 60000 });
+  for (const key of createdAccessKeys) {
+    await page.evaluate((expected) => {
+      window.__accessKeyCopyMatches = false;
+      document.addEventListener('copy', (event) => {
+        window.__accessKeyCopyMatches = window.getSelection().toString() === expected;
+        event.preventDefault();
+      }, { once: true });
+    }, key.secret);
+    await accessKeyRow(key).locator('button.copy-access-key').click();
+    expect(await page.evaluate(() => window.__accessKeyCopyMatches)).toBe(true);
+  }
+
+  const isClipboardScript = (url) => url.pathname.endsWith('/vendor/clipboard.min.js');
+  await page.route(isClipboardScript, (route) => route.abort());
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await accessKeyRow(createdAccessKey).waitFor({ state: 'visible', timeout: 60000 });
+    await expect(page.locator('button.copy-access-key')).toHaveCount(0);
+    await expect(accessKeyRow(createdAccessKey).locator('a[ng-click="enable(accessKey.id, env, 0)"]')).toBeVisible();
+  } finally {
+    await page.unroute(isClipboardScript);
+  }
 
   const activationPath =
-    `/openapi/v1/apps/${encodedAppId}/envs/${encodedEnv}/accesskeys/${createdAccessKey.id}/activation`;
+    `${accessKeysPath}/${createdAccessKey.id}/activation`;
   const enableResponse = waitForApiResponseByFragments(page, 'PUT', [
     activationPath,
     'mode=0',
   ]);
   await clickWithAcceptedDialog(
     page,
-    accessKeyRow().locator('a[ng-click="enable(accessKey.id, env, 0)"]').first(),
+    accessKeyRow(createdAccessKey).locator('a[ng-click="enable(accessKey.id, env, 0)"]').first(),
     enableResponse
   );
-  await enableResponse;
 
   const observeResponse = waitForApiResponseByFragments(page, 'PUT', [
     activationPath,
@@ -659,35 +684,28 @@ async function exerciseAccessKeyViaUi(page, appId, options = {}) {
   ]);
   await clickWithAcceptedDialog(
     page,
-    accessKeyRow().locator('a[ng-click="enable(accessKey.id, env, 1)"]').first(),
+    accessKeyRow(createdAccessKey).locator('a[ng-click="enable(accessKey.id, env, 1)"]').first(),
     observeResponse
   );
-  await observeResponse;
 
   const disableResponse = waitForApiResponse(
     page,
     'PUT',
-    `/openapi/v1/apps/${encodedAppId}/envs/${encodedEnv}/accesskeys/${createdAccessKey.id}/deactivation`
+    `${accessKeysPath}/${createdAccessKey.id}/deactivation`
   );
   await clickWithAcceptedDialog(
     page,
-    accessKeyRow().locator('a[ng-click="disable(accessKey.id, env)"]').first(),
+    accessKeyRow(createdAccessKey).locator('a[ng-click="disable(accessKey.id, env)"]').first(),
     disableResponse
   );
-  await disableResponse;
 
-  const deleteResponse = waitForApiResponse(
-    page,
-    'DELETE',
-    `/openapi/v1/apps/${encodedAppId}/envs/${encodedEnv}/accesskeys/${createdAccessKey.id}`
-  );
-  await clickWithAcceptedDialog(
-    page,
-    accessKeyRow().locator('a[ng-click="remove(accessKey.id, env)"]').first(),
-    deleteResponse
-  );
-  await deleteResponse;
-  await expect(accessKeyRow()).toBeHidden({ timeout: 60000 });
+  for (const key of createdAccessKeys) {
+    const deleteResponse = waitForApiResponse(page, 'DELETE', `${accessKeysPath}/${key.id}`);
+    await clickWithAcceptedDialog(
+      page, accessKeyRow(key).locator('a[ng-click="remove(accessKey.id, env)"]').first(), deleteResponse
+    );
+    await expect(accessKeyRow(key)).toBeHidden({ timeout: 60000 });
+  }
 }
 
 async function openConfigPage(page, appId, options = {}) {

@@ -81,13 +81,11 @@ public class PortalUserSessionFilter implements Filter {
       return;
     }
 
-    // Check if there's a session cookie but user is not authenticated
-    // This indicates the session has expired
-    if (hasSessionCookie(request)) {
-      logger.info(
-          "Request has SESSION cookie but user is not authenticated - session is expired. URI: {}",
+    // Form login creates an anonymous session to store the CSRF token before authentication.
+    // A valid session at this point still needs Consumer Token validation.
+    if (hasSessionCookie(request) && !hasValidFormLoginSession(request)) {
+      logger.info("Unauthenticated Portal session on OpenAPI request. URI: {}",
           request.getRequestURI());
-
       handleSessionExpired(request, response);
       return;
     }
@@ -128,6 +126,11 @@ public class PortalUserSessionFilter implements Filter {
     }
 
     return false;
+  }
+
+  private boolean hasValidFormLoginSession(HttpServletRequest request) {
+    return environment != null && environment.matchesProfiles("auth", "ldap")
+        && request.isRequestedSessionIdValid();
   }
 
   /**
