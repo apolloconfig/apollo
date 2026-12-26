@@ -38,6 +38,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import java.lang.reflect.Type;
 import java.util.Collection;
@@ -178,9 +179,8 @@ public class ReleaseService {
         findLatestActiveRelease(namespace.getAppId(), branchName, namespace.getNamespaceName());
     long branchReleaseId = branchRelease == null ? 0 : branchRelease.getId();
 
-    Map<String, String> operateNamespaceItems = getNamespaceItems(namespace);
-
     Map<String, Object> operationContext = Maps.newLinkedHashMap();
+    Map<String, String> operateNamespaceItems = getNamespaceItems(namespace, operationContext);
     operationContext.put(ReleaseOperationContext.SOURCE_BRANCH, branchName);
     operationContext.put(ReleaseOperationContext.BASE_RELEASE_ID, branchReleaseId);
     operationContext.put(ReleaseOperationContext.IS_EMERGENCY_PUBLISH, isEmergencyPublish);
@@ -197,14 +197,12 @@ public class ReleaseService {
 
     checkLock(namespace, isEmergencyPublish, operator);
 
-    Map<String, String> operateNamespaceItems = getNamespaceItems(namespace);
-
     Namespace parentNamespace = namespaceService.findParentNamespace(namespace);
 
     // branch release
     if (parentNamespace != null) {
-      return publishBranchNamespace(parentNamespace, namespace, operateNamespaceItems, releaseName,
-          releaseComment, operator, isEmergencyPublish);
+      return publishBranchNamespace(parentNamespace, namespace, getNamespaceItems(namespace, null),
+          releaseName, releaseComment, operator, isEmergencyPublish);
     }
 
     Namespace childNamespace = namespaceService.findChildNamespace(namespace);
@@ -216,6 +214,7 @@ public class ReleaseService {
 
     // master release
     Map<String, Object> operationContext = Maps.newLinkedHashMap();
+    Map<String, String> operateNamespaceItems = getNamespaceItems(namespace, operationContext);
     operationContext.put(ReleaseOperationContext.IS_EMERGENCY_PUBLISH, isEmergencyPublish);
 
     Release release = masterRelease(namespace, releaseName, releaseComment, operateNamespaceItems,
@@ -260,7 +259,7 @@ public class ReleaseService {
 
     checkLock(namespace, isEmergencyPublish, operator);
 
-    Map<String, String> operateNamespaceItems = getNamespaceItems(namespace);
+    Map<String, String> operateNamespaceItems = getNamespaceItems(namespace, null);
 
     Namespace parentNamespace = namespaceService.findParentNamespace(namespace);
 
@@ -413,8 +412,12 @@ public class ReleaseService {
     return result;
   }
 
-  private Map<String, String> getNamespaceItems(Namespace namespace) {
+  private Map<String, String> getNamespaceItems(Namespace namespace,
+      Map<String, Object> operationContext) {
     List<Item> items = itemService.findItemsWithOrdered(namespace.getId());
+    if (operationContext != null && namespaceService.isPropertiesNamespace(namespace)) {
+      operationContext.put(ReleaseOperationContext.COMMENT_LINES, ReleaseItemLayout.capture(items));
+    }
     Map<String, String> configurations = new LinkedHashMap<>();
     for (Item item : items) {
       if (StringUtils.isEmpty(item.getKey())) {
@@ -446,6 +449,47 @@ public class ReleaseService {
         release.getDataChangeCreatedBy());
 
     return release;
+  }
+
+  @Transactional
+  public void revertItems(String appId, String clusterName, String namespaceName,
+      ItemChangeSets changes) {
+    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
+    if (namespace == null) {
+      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
+    }
+    Release active = findLatestActiveRelease(namespace);
+    if (active == null || !Objects.equals(changes.getRevertToReleaseId(), active.getId())) {
+      throw new BadRequestException("The active release has changed. Refresh before reverting.");
+    }
+
+    if (namespaceService.isPropertiesNamespace(namespace)
+        && !namespaceService.isChildNamespace(namespace)) {
+      Map<Integer, String> comments = findCommentLines(active.getId());
+      if (comments != null || !changes.getCreateItems().isEmpty()) {
+        ReleaseItemLayout.restore(namespace.getId(),
+            itemService.findItemsWithOrdered(namespace.getId()), active.getConfigurations(),
+            comments, changes);
+      }
+    }
+    itemSetService.updateSet(namespace, changes);
+  }
+
+  // Only the original publication has a layout. A rollback can reference the same release.
+  Map<Integer, String> findCommentLines(long releaseId) {
+    Page<ReleaseHistory> publication =
+        releaseHistoryService.findByReleaseIdAndOperationInOrderByIdDesc(releaseId,
+            Set.of(ReleaseOperation.NORMAL_RELEASE, ReleaseOperation.GRAY_RELEASE_MERGE_TO_MASTER),
+            FIRST_ITEM);
+    if (publication.isEmpty()) {
+      return null;
+    }
+    JsonObject context =
+        GSON.fromJson(publication.getContent().get(0).getOperationContext(), JsonObject.class);
+    // A missing snapshot means unknown, whereas an empty snapshot means no comments.
+    return context == null ? null
+        : GSON.fromJson(context.get(ReleaseOperationContext.COMMENT_LINES),
+            new TypeToken<Map<Integer, String>>() {}.getType());
   }
 
   @Transactional

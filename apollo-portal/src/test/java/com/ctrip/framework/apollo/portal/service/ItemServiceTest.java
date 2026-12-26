@@ -17,20 +17,26 @@
 package com.ctrip.framework.apollo.portal.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.ctrip.framework.apollo.common.dto.ItemChangeSets;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
+import com.ctrip.framework.apollo.common.dto.NamespaceDTO;
+import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.portal.api.AdminServiceAPI.ItemAPI;
 import com.ctrip.framework.apollo.portal.api.AdminServiceAPI.NamespaceAPI;
 import com.ctrip.framework.apollo.portal.api.AdminServiceAPI.ReleaseAPI;
 import com.ctrip.framework.apollo.portal.component.txtresolver.ConfigTextResolver;
 import com.ctrip.framework.apollo.portal.environment.Env;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -58,6 +64,31 @@ class ItemServiceTest {
   void setUp() {
     itemService =
         new ItemService(namespaceAPI, itemAPI, releaseAPI, fileTextResolver, propertyResolver);
+  }
+
+  @Test
+  void revokeTargetsTheActiveReleaseEvenForCommentOnlyChanges() {
+    NamespaceDTO namespace = new NamespaceDTO();
+    namespace.setId(42);
+    ReleaseDTO release = new ReleaseDTO();
+    release.setId(17);
+    release.setConfigurations("{\"a\":\"1\"}");
+    when(namespaceAPI.loadNamespace("app", Env.DEV, "default", "application"))
+        .thenReturn(namespace);
+    when(releaseAPI.loadLatestRelease("app", Env.DEV, "default", "application"))
+        .thenReturn(release);
+    when(itemAPI.findItems("app", Env.DEV, "default", "application"))
+        .thenReturn(List.of(new ItemDTO("a", "1", "", 1)));
+
+    itemService.revokeItem("app", Env.DEV, "default", "application", "editor");
+
+    ArgumentCaptor<ItemChangeSets> changes = ArgumentCaptor.forClass(ItemChangeSets.class);
+    verify(itemAPI).updateItemsByChangeSet(eq("app"), eq(Env.DEV), eq("default"), eq("application"),
+        changes.capture());
+    assertThat(changes.getValue().getRevertToReleaseId()).isEqualTo(17L);
+    assertThat(changes.getValue().getCreateItems()).isEmpty();
+    assertThat(changes.getValue().getUpdateItems()).isEmpty();
+    assertThat(changes.getValue().getDeleteItems()).isEmpty();
   }
 
   @ParameterizedTest

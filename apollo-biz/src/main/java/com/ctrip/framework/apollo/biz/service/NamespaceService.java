@@ -33,6 +33,8 @@ import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
 import com.ctrip.framework.apollo.common.utils.BeanUtils;
 import com.ctrip.framework.apollo.core.ConfigConsts;
+import com.ctrip.framework.apollo.core.enums.ConfigFileFormat;
+import com.ctrip.framework.apollo.core.utils.StringUtils;
 import com.google.common.collect.Maps;
 import com.google.gson.Gson;
 import org.springframework.context.annotation.Lazy;
@@ -277,6 +279,16 @@ public class NamespaceService {
     return null;
   }
 
+  boolean isPropertiesNamespace(Namespace namespace) {
+    String name = namespace.getNamespaceName();
+    AppNamespace definition = appNamespaceService.findOne(namespace.getAppId(), name);
+    if (definition == null) {
+      definition = appNamespaceService.findPublicNamespaceByName(name);
+    }
+    return definition != null
+        && ConfigFileFormat.Properties.getValue().equalsIgnoreCase(definition.getFormat());
+  }
+
   public boolean isChildNamespace(String appId, String clusterName, String namespaceName) {
     return isChildNamespace(new Namespace(appId, clusterName, namespaceName));
   }
@@ -457,12 +469,21 @@ public class NamespaceService {
 
     Map<String, String> publishedConfiguration =
         GSON.fromJson(latestRelease.getConfigurations(), GsonType.CONFIG);
+    boolean commentsModified = false;
     for (Item item : itemsModifiedAfterLastPublish) {
-      if (!Objects.equals(item.getValue(), publishedConfiguration.get(item.getKey()))) {
+      if (StringUtils.isEmpty(item.getKey())) {
+        commentsModified = true;
+      } else if (!Objects.equals(item.getValue(), publishedConfiguration.get(item.getKey()))) {
         return true;
       }
     }
 
+    if (commentsModified) {
+      Map<Integer, String> publishedComments =
+          releaseService.findCommentLines(latestRelease.getId());
+      return publishedComments == null || !publishedComments
+          .equals(ReleaseItemLayout.capture(itemService.findItemsWithOrdered(namespaceId)));
+    }
     return false;
   }
 

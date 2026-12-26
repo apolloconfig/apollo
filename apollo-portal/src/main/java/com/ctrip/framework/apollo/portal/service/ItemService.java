@@ -249,6 +249,9 @@ public class ItemService {
       lineNum.set(lineNum.get() + 1);
     });
     oldKeyMapItem.forEach((key, value) -> changeSets.addDeleteItem(value));
+    if (latestRelease != null && latestRelease.getId() > 0) {
+      changeSets.setRevertToReleaseId(latestRelease.getId());
+    }
     changeSets.setDataChangeLastModifiedBy(operator);
 
     updateItems(appId, env, clusterName, namespaceName, changeSets);
