@@ -855,12 +855,36 @@ export class AgentBrowser {
     this.click(`${containerSelector} .monaco-editor .view-lines`);
     this.focus(`${containerSelector} .monaco-editor textarea.inputarea`);
     await sleep(100);
-    // Select all across macOS / Linux headless Chromium
-    this.press('Meta+a');
-    this.press('Control+a');
-    this.press('Backspace');
+    // Dispatch real KeyboardEvents with explicit keyCode (65=KeyA, 8=Backspace) that Monaco's
+    // StandardKeyboardEvent listens for across both macOS (metaKey) and Linux (ctrlKey).
+    this.eval(`(() => {
+      const ta = document.querySelector(${JSON.stringify(`${containerSelector} .monaco-editor textarea.inputarea`)});
+      if (!ta) return;
+      ta.focus();
+      const isMac = /mac/i.test(navigator.platform || navigator.userAgent || '');
+      ta.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'a',
+        code: 'KeyA',
+        keyCode: 65,
+        which: 65,
+        metaKey: isMac,
+        ctrlKey: !isMac,
+        bubbles: true,
+        cancelable: true,
+      }));
+      ta.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Backspace',
+        code: 'Backspace',
+        keyCode: 8,
+        which: 8,
+        bubbles: true,
+        cancelable: true,
+      }));
+    })()`);
     await sleep(100);
-    this.keyboardInsertText(text);
+    if (String(text).length > 0) {
+      this.keyboardInsertText(text);
+    }
     await sleep(200);
   }
 

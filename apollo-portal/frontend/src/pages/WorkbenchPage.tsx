@@ -61,15 +61,15 @@ import {
   Upload,
 } from 'antd';
 import type { UploadFile } from 'antd/es/upload/interface';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { addFavorite, fetchAppDetail, fetchFavorites, removeFavorite } from '@/api/apps';
 import {
-  checkAppPermission,
   checkNamespaceEffectivePermission,
   checkRootPermission,
   fetchPageSettings,
+  resolveAppPermission,
 } from '@/api/auth';
 import {
   fetchClusterReleaseStatus,
@@ -78,9 +78,25 @@ import {
   fetchNamespaces,
   revokeNamespaceChanges,
 } from '@/api/config';
-import { createMissingNamespaces, fetchMissEnvs, fetchMissingNamespaces } from '@/api/governance';
+import {
+  createMissingNamespaces,
+  fetchMissEnvs,
+  fetchMissingNamespaces,
+  type OpenMissEnvDTO,
+} from '@/api/governance';
 import { exportNamespaceItemsFile, importNamespaceItemsFile } from '@/api/phase2';
-import type { OpenUserInfoDTO } from '@/api/types';
+import {
+  invalidateAppTopology,
+  invalidateFavorites,
+  invalidateNamespaceData,
+  queryKeys,
+} from '@/api/queryKeys';
+import type {
+  FavoriteDTO,
+  OpenEnvClusterInfo,
+  OpenNamespaceDTO,
+  OpenUserInfoDTO,
+} from '@/api/types';
 import { PublishDiffModal } from '@/components/PublishDiffModal';
 import { CommitHistoryTab } from '@/components/workbench/CommitHistoryTab';
 import { ConfigTableTab } from '@/components/workbench/ConfigTableTab';
@@ -90,10 +106,17 @@ import { GrayscaleTab } from '@/components/workbench/GrayscaleTab';
 import { InstancesTab } from '@/components/workbench/InstancesTab';
 import { NamespaceTreePanel } from '@/components/workbench/NamespaceTreePanel';
 import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
+import { useUnsavedChanges } from '@/contexts/UnsavedChangesContext';
 import type { ThemePreset } from '@/theme/presets';
 import { getFormatBadgeColor, isPropertiesFormat } from '@/utils/format';
 
 type WorkbenchTabKey = 'table' | 'text' | 'grayscale' | 'commits' | 'history' | 'instances';
+
+const EMPTY_FAVORITES: FavoriteDTO[] = [];
+const EMPTY_MISS_ENVS: OpenMissEnvDTO[] = [];
+const EMPTY_ENV_CLUSTERS: OpenEnvClusterInfo[] = [];
+const EMPTY_NAMESPACES: OpenNamespaceDTO[] = [];
+const EMPTY_MISSING_NAMESPACES: string[] = [];
 
 interface WorkbenchPageProps {
   currentUser?: OpenUserInfoDTO;
@@ -106,6 +129,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const { token } = theme.useToken();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { setSourceDirty } = useUnsavedChanges();
   const { appId: rawAppId = '' } = useParams();
   const appId = decodeURIComponent(rawAppId);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -113,6 +137,16 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const [importNsModalOpen, setImportNsModalOpen] = useState(false);
   const [importNsFileList, setImportNsFileList] = useState<UploadFile[]>([]);
   const [deleteNsModalOpen, setDeleteNsModalOpen] = useState(false);
+  const [textEditorDirty, setTextEditorDirty] = useState(false);
+  const [textDiscardSeq, setTextDiscardSeq] = useState(0);
+
+  useEffect(() => {
+    setSourceDirty('workbench-source', textEditorDirty, () => {
+      setTextEditorDirty(false);
+      setTextDiscardSeq((seq) => seq + 1);
+    });
+    return () => setSourceDirty('workbench-source', false);
+  }, [textEditorDirty, setSourceDirty]);
 
   const paramEnv = searchParams.get('env') ?? '';
   const paramCluster = searchParams.get('cluster') ?? '';
@@ -149,13 +183,13 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   );
 
   const { data: appDetail } = useQuery({
-    queryKey: ['app', appId],
+    queryKey: queryKeys.app(appId),
     queryFn: () => fetchAppDetail(appId),
     enabled: Boolean(appId),
   });
 
-  const { data: favorites = [] } = useQuery({
-    queryKey: ['favorites', currentUser?.userId],
+  const { data: favorites = EMPTY_FAVORITES } = useQuery({
+    queryKey: queryKeys.favorites(currentUser?.userId),
     queryFn: () => fetchFavorites(currentUser!.userId, 0, 200),
     enabled: Boolean(currentUser?.userId),
   });
@@ -175,8 +209,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
       return 'added';
     },
     onSuccess: (action) => {
-      void queryClient.invalidateQueries({ queryKey: ['favorites', currentUser?.userId] });
-      void queryClient.invalidateQueries({ queryKey: ['favorites-infinite', currentUser?.userId] });
+      void invalidateFavorites(queryClient, currentUser?.userId);
       if (action === 'added') message.success(t('apps.favoriteAdded'));
       if (action === 'removed') message.success(t('apps.favoriteRemoved'));
     },
@@ -185,9 +218,9 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     },
   });
 
-  const { data: missEnvs = [] } = useQuery({
-    queryKey: ['miss-envs', appId],
-    queryFn: async () => (await fetchMissEnvs(appId)) ?? [],
+  const { data: missEnvs = EMPTY_MISS_ENVS } = useQuery({
+    queryKey: queryKeys.missEnvs(appId),
+    queryFn: async () => (await fetchMissEnvs(appId)) ?? EMPTY_MISS_ENVS,
     enabled: Boolean(appId),
     retry: false,
   });
@@ -195,68 +228,98 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const missingEnvNames = useMemo(() => missEnvs.map((e) => e.message).filter(Boolean), [missEnvs]);
 
   const {
-    data: envClusters = [],
+    data: envClusters = EMPTY_ENV_CLUSTERS,
     isLoading: envLoading,
+    isFetching: envFetching,
+    isSuccess: envSuccess,
+    isError: envError,
+    error: envErrorObj,
     refetch: refetchEnvClusters,
   } = useQuery({
-    queryKey: ['env-cluster-info', appId],
+    queryKey: queryKeys.envClusterInfo(appId),
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId),
   });
 
   const { data: clusterReleaseStatus, refetch: refetchReleaseStatus } = useQuery({
-    queryKey: ['cluster-release-status', appId],
+    queryKey: queryKeys.clusterReleaseStatus(appId),
     queryFn: () => fetchClusterReleaseStatus(appId),
     enabled: Boolean(appId),
   });
 
   const healthyEnvs = useMemo(() => envClusters.filter((ec) => ec.code === 200), [envClusters]);
 
+  // Keep the requested env selected even when `/envclusters` reports a per-env HTTP 200
+  // outage (`ec.code !== 200`), so we never jump to another env or wipe an open dirty editor.
   const selectedEnv = useMemo(() => {
-    if (paramEnv && healthyEnvs.some((e) => e.env === paramEnv)) {
+    if (paramEnv && envClusters.some((e) => e.env === paramEnv)) {
       return paramEnv;
     }
-    return healthyEnvs[0]?.env ?? '';
-  }, [paramEnv, healthyEnvs]);
+    return healthyEnvs[0]?.env ?? envClusters[0]?.env ?? '';
+  }, [paramEnv, envClusters, healthyEnvs]);
+
+  const selectedEnvEntry = useMemo(
+    () => envClusters.find((e) => e.env === selectedEnv),
+    [envClusters, selectedEnv],
+  );
+  const selectedEnvOutage = Boolean(selectedEnvEntry && selectedEnvEntry.code !== 200);
 
   const clustersInEnv = useMemo(() => {
     return healthyEnvs.find((e) => e.env === selectedEnv)?.clusters ?? [];
   }, [healthyEnvs, selectedEnv]);
 
   const selectedCluster = useMemo(() => {
+    if (selectedEnvOutage) {
+      return paramCluster;
+    }
     if (paramCluster && clustersInEnv.some((c) => c.name === paramCluster)) {
       return paramCluster;
     }
     const defaultCluster = clustersInEnv.find((c) => c.name === 'default');
     return defaultCluster?.name ?? clustersInEnv[0]?.name ?? '';
-  }, [paramCluster, clustersInEnv]);
+  }, [selectedEnvOutage, paramCluster, clustersInEnv]);
 
   const {
-    data: namespaces = [],
+    data: namespaces = EMPTY_NAMESPACES,
     isLoading: namespacesLoading,
+    isFetching: namespacesFetching,
+    isSuccess: namespacesSuccess,
+    isError: namespacesError,
+    error: namespacesErrorObj,
     refetch: refetchNamespaces,
   } = useQuery({
-    queryKey: ['namespaces', selectedEnv, appId, selectedCluster],
+    queryKey: queryKeys.namespaces(selectedEnv, appId, selectedCluster),
     queryFn: () => fetchNamespaces(selectedEnv, appId, selectedCluster),
-    enabled: Boolean(appId && selectedEnv && selectedCluster),
+    enabled: Boolean(appId && selectedEnv && selectedCluster && !selectedEnvOutage),
   });
 
-  const { data: missingNamespaces = [], refetch: refetchMissingNamespaces } = useQuery({
-    queryKey: ['missing-namespaces', appId, selectedEnv, selectedCluster],
-    queryFn: async () => (await fetchMissingNamespaces(appId, selectedEnv, selectedCluster)) ?? [],
-    enabled: Boolean(appId && selectedEnv && selectedCluster),
-    retry: false,
-  });
+  const { data: missingNamespaces = EMPTY_MISSING_NAMESPACES, refetch: refetchMissingNamespaces } =
+    useQuery({
+      queryKey: queryKeys.missingNamespaces(appId, selectedEnv, selectedCluster),
+      queryFn: async () =>
+        (await fetchMissingNamespaces(appId, selectedEnv, selectedCluster)) ??
+        EMPTY_MISSING_NAMESPACES,
+      enabled: Boolean(appId && selectedEnv && selectedCluster && !selectedEnvOutage),
+      retry: false,
+    });
 
   const repairMissingNamespacesMutation = useMutation({
-    mutationFn: () => createMissingNamespaces(appId, selectedEnv, selectedCluster),
+    mutationFn: (target: { env: string; clusterName: string }) =>
+      createMissingNamespaces(appId, target.env, target.clusterName),
     onSuccess: () => {
       message.success(t('workbench.missingNamespacesRepaired'));
-      void refetchNamespaces();
-      void refetchMissingNamespaces();
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: (_data, _err, target) => {
+      void invalidateAppTopology(queryClient, {
+        appId,
+        env: target.env,
+        clusterName: target.clusterName,
+      });
+      void refetchNamespaces();
+      void refetchMissingNamespaces();
     },
   });
 
@@ -270,20 +333,45 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   }, [paramNamespace, namespaces]);
 
   const selectedNamespace = selectedNamespaceObj?.namespaceName ?? '';
+  const prevResolvedNsRef = useRef('');
 
-  // Sync resolved defaults into URL cleanly so deep links & reloads preserve exact context
+  // Sync resolved defaults into URL strictly after topology & namespace queries succeed,
+  // so transient network/5xx errors never clobber valid deep-link URL query parameters.
+  // Also auto-switch from `table` to `text` whenever selecting a non-properties namespace
+  // (e.g., right after creating `routing.yaml` while `tab=table` was active on `application`).
   useEffect(() => {
-    if (!selectedEnv || !selectedCluster || namespacesLoading) return;
+    if (
+      !envSuccess ||
+      envFetching ||
+      selectedEnvOutage ||
+      !selectedEnv ||
+      !selectedCluster ||
+      !namespacesSuccess ||
+      namespacesLoading ||
+      namespacesFetching
+    ) {
+      return;
+    }
     const desiredNs = selectedNamespace || paramNamespace;
-    const defaultTab: WorkbenchTabKey =
-      selectedNamespaceObj && !isPropertiesFormat(selectedNamespaceObj.format) ? 'text' : 'table';
-    const desiredTab = paramTab || defaultTab;
+    const isNonProps = Boolean(
+      selectedNamespaceObj && !isPropertiesFormat(selectedNamespaceObj.format),
+    );
+    const nsChanged = Boolean(
+      selectedNamespaceObj && selectedNamespaceObj.namespaceName !== prevResolvedNsRef.current,
+    );
+    if (selectedNamespaceObj) {
+      prevResolvedNsRef.current = selectedNamespaceObj.namespaceName;
+    }
+
+    const defaultTab: WorkbenchTabKey = isNonProps ? 'text' : 'table';
+    const desiredTab: WorkbenchTabKey =
+      !paramTab || (nsChanged && isNonProps && paramTab === 'table') ? defaultTab : paramTab;
 
     if (
       paramEnv !== selectedEnv ||
       paramCluster !== selectedCluster ||
       (desiredNs && paramNamespace !== desiredNs) ||
-      !paramTab
+      paramTab !== desiredTab
     ) {
       updateUrlParams({
         env: selectedEnv,
@@ -293,9 +381,14 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
       });
     }
   }, [
+    envSuccess,
+    envFetching,
+    selectedEnvOutage,
     selectedEnv,
     selectedCluster,
+    namespacesSuccess,
     namespacesLoading,
+    namespacesFetching,
     selectedNamespace,
     selectedNamespaceObj,
     paramEnv,
@@ -308,7 +401,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const activeTab: WorkbenchTabKey = paramTab || 'table';
 
   const { data: namespaceLock, refetch: refetchLock } = useQuery({
-    queryKey: ['namespace-lock', selectedEnv, appId, selectedCluster, selectedNamespace],
+    queryKey: queryKeys.namespaceLock(selectedEnv, appId, selectedCluster, selectedNamespace),
     queryFn: async () =>
       (await fetchNamespaceLock(selectedEnv, appId, selectedCluster, selectedNamespace)) ?? null,
     enabled: Boolean(
@@ -316,27 +409,30 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         appId &&
         selectedCluster &&
         selectedNamespace &&
+        !selectedEnvOutage &&
         !selectedNamespaceObj?.extendInfo?.isConfigHidden,
     ),
   });
 
   const refreshWorkspace = useCallback(() => {
+    if (selectedEnvOutage || envError) {
+      void refetchEnvClusters();
+    }
     void refetchNamespaces();
     void refetchLock();
     void refetchReleaseStatus();
-    void queryClient.invalidateQueries({
-      queryKey: ['release-histories', selectedEnv, appId, selectedCluster, selectedNamespace],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ['namespace-commits', selectedEnv, appId, selectedCluster, selectedNamespace],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ['active-releases', selectedEnv, appId, selectedCluster, selectedNamespace],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ['instances-count', selectedEnv, appId, selectedCluster, selectedNamespace],
-    });
+    if (selectedEnv && appId && selectedCluster) {
+      void invalidateNamespaceData(queryClient, {
+        env: selectedEnv,
+        appId,
+        clusterName: selectedCluster,
+        namespaceName: selectedNamespace || undefined,
+      });
+    }
   }, [
+    selectedEnvOutage,
+    envError,
+    refetchEnvClusters,
     refetchNamespaces,
     refetchLock,
     refetchReleaseStatus,
@@ -382,14 +478,14 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   });
 
   const importNsMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (target: { env: string; clusterName: string; namespaceName: string }) => {
       const file = importNsFileList[0]?.originFileObj;
       if (!file) throw new Error(t('exportImport.selectFileFirst'));
       return importNamespaceItemsFile({
         appId,
-        env: selectedEnv,
-        clusterName: selectedCluster,
-        namespaceName: selectedNamespace,
+        env: target.env,
+        clusterName: target.clusterName,
+        namespaceName: target.namespaceName,
         file,
       });
     },
@@ -397,54 +493,73 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
       message.success(t('workbench.importNamespaceSuccess'));
       setImportNsModalOpen(false);
       setImportNsFileList([]);
-      refreshWorkspace();
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: (_data, _err, target) => {
+      void invalidateNamespaceData(queryClient, {
+        env: target.env,
+        appId,
+        clusterName: target.clusterName,
+        namespaceName: target.namespaceName,
+      });
+      void refetchNamespaces();
+      void refetchLock();
+      void refetchReleaseStatus();
     },
   });
 
   const userId = currentUser?.userId ?? '';
 
-  const { data: rootPerm, isFetched: rootPermFetched } = useQuery({
-    queryKey: ['perm-root', userId],
+  const {
+    data: rootPerm,
+    isFetched: rootPermFetched,
+    isError: rootPermError,
+    refetch: refetchRootPerm,
+  } = useQuery({
+    queryKey: queryKeys.permRoot(userId),
     queryFn: () => checkRootPermission(userId),
     enabled: Boolean(userId),
   });
   const isSuperAdmin = Boolean(rootPerm?.hasPermission);
 
   const { data: pageSettings } = useQuery({
-    queryKey: ['page-settings'],
+    queryKey: queryKeys.pageSettings(),
     queryFn: fetchPageSettings,
   });
 
-  const { data: appPerms } = useQuery({
-    queryKey: ['app-workbench-perms', appId, userId],
+  const {
+    data: appPerms,
+    isError: appPermsError,
+    refetch: refetchAppPerms,
+  } = useQuery({
+    queryKey: queryKeys.workbenchAppPerms(appId, userId),
     queryFn: async () => {
-      const [clusterRes, nsRes, assignRes] = await Promise.allSettled([
-        checkAppPermission(appId, 'CreateCluster', userId),
-        checkAppPermission(appId, 'CreateNamespace', userId),
-        checkAppPermission(appId, 'AssignRole', userId),
+      const [createCluster, createNamespace, assignRole] = await Promise.all([
+        resolveAppPermission(appId, 'CreateCluster', userId),
+        resolveAppPermission(appId, 'CreateNamespace', userId),
+        resolveAppPermission(appId, 'AssignRole', userId),
       ]);
-      return {
-        createCluster:
-          clusterRes.status === 'fulfilled' && Boolean(clusterRes.value?.hasPermission),
-        createNamespace: nsRes.status === 'fulfilled' && Boolean(nsRes.value?.hasPermission),
-        assignRole: assignRes.status === 'fulfilled' && Boolean(assignRes.value?.hasPermission),
-      };
+      return { createCluster, createNamespace, assignRole };
     },
-    enabled: Boolean(appId && userId && rootPermFetched && !isSuperAdmin),
+    enabled: Boolean(appId && userId && rootPermFetched && !rootPermError && !isSuperAdmin),
   });
 
-  const { data: nsEffectivePerms, isFetched: nsPermsFetched } = useQuery({
-    queryKey: [
-      'ns-effective-perms',
-      appId,
+  const {
+    data: nsEffectivePerms,
+    isFetched: nsPermsFetched,
+    isError: nsPermsError,
+    error: nsPermsErrorObj,
+    refetch: refetchNsPerms,
+  } = useQuery({
+    queryKey: queryKeys.nsEffectivePerms(
       selectedEnv,
+      appId,
       selectedCluster,
       selectedNamespace,
       userId,
-    ],
+    ),
     queryFn: async () => {
       const [canModify, canRelease] = await Promise.all([
         checkNamespaceEffectivePermission({
@@ -473,10 +588,12 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         selectedNamespace &&
         userId &&
         rootPermFetched &&
+        !rootPermError &&
         !isSuperAdmin,
     ),
   });
 
+  const hasPermissionCheckError = rootPermError || appPermsError || nsPermsError;
   const canCreateCluster = isSuperAdmin || Boolean(appPerms?.createCluster);
   const canCreateNamespace = isSuperAdmin || Boolean(appPerms?.createNamespace);
   const canAssignRole = isSuperAdmin || Boolean(appPerms?.assignRole);
@@ -487,7 +604,10 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const canModifyNamespace = isSuperAdmin || Boolean(nsEffectivePerms?.canModify);
   const canReleaseNamespace = isSuperAdmin || Boolean(nsEffectivePerms?.canRelease);
   const permissionsResolved =
-    Boolean(userId) && rootPermFetched && (isSuperAdmin || nsPermsFetched);
+    Boolean(userId) &&
+    rootPermFetched &&
+    !hasPermissionCheckError &&
+    (isSuperAdmin || nsPermsFetched);
 
   const unpublishedCount = selectedNamespaceObj?.extendInfo?.itemModifiedCnt ?? 0;
   const isConfigHidden = Boolean(selectedNamespaceObj?.extendInfo?.isConfigHidden);
@@ -574,6 +694,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         canCreateNamespace={canCreateNamespace}
         canCreatePrivateNamespace={canCreatePrivateNamespace}
         onSelectEnv={(env) => {
+          if (env === selectedEnv) return;
           const envInfo = healthyEnvs.find((e) => e.env === env);
           const nextCluster =
             envInfo?.clusters.find((c) => c.name === 'default')?.name ??
@@ -582,9 +703,11 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
           updateUrlParams({ env, cluster: nextCluster, namespace: '' });
         }}
         onSelectCluster={(cluster) => {
+          if (cluster === selectedCluster) return;
           updateUrlParams({ cluster, namespace: '' });
         }}
         onSelectNamespace={(nsName) => {
+          if (nsName === selectedNamespace) return;
           const nsObj = namespaces.find((n) => n.namespaceName === nsName);
           const nextTab: WorkbenchTabKey =
             nsObj && !isPropertiesFormat(nsObj.format) && activeTab === 'table'
@@ -593,12 +716,22 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
           updateUrlParams({ namespace: nsName, tab: nextTab });
         }}
         onClusterCreated={(clusterName) => {
+          void invalidateAppTopology(queryClient, { appId });
           void refetchEnvClusters();
           updateUrlParams({ cluster: clusterName, namespace: '' });
         }}
         onNamespaceCreated={(nsName) => {
+          void invalidateAppTopology(queryClient, {
+            appId,
+            env: selectedEnv,
+            clusterName: selectedCluster,
+          });
           void refetchNamespaces();
-          updateUrlParams({ namespace: nsName });
+          const isNonPropsName = /\.(yaml|yml|json|xml|txt)$/i.test(nsName);
+          updateUrlParams({
+            namespace: nsName,
+            ...(isNonPropsName && activeTab === 'table' ? { tab: 'text' } : {}),
+          });
         }}
       />
 
@@ -762,7 +895,12 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                     type="primary"
                     disabled={!canCreateNamespace}
                     loading={repairMissingNamespacesMutation.isPending}
-                    onClick={() => repairMissingNamespacesMutation.mutate()}
+                    onClick={() =>
+                      repairMissingNamespacesMutation.mutate({
+                        env: selectedEnv,
+                        clusterName: selectedCluster,
+                      })
+                    }
                   >
                     {t('workbench.repairMissingNamespaces')}
                   </Button>
@@ -772,14 +910,83 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
           </div>
         )}
 
-        {!selectedNamespaceObj ? (
-          <div className="p-10">
-            {envLoading || namespacesLoading ? (
-              <Skeleton active paragraph={{ rows: 6 }} />
-            ) : (
-              <Empty description={t('workbench.noNamespaces')} />
+        {/* Non-destructive Error Banners (keep mounted editor/drafts intact when cached data exists) */}
+        {(envError || selectedEnvOutage || namespacesError) && (
+          <div className="px-5 pt-3 flex flex-col gap-2">
+            {envError && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="workbench-env-error-alert"
+                title={t('errors.loadWorkbenchFailed')}
+                description={envErrorObj instanceof Error ? envErrorObj.message : undefined}
+                action={
+                  <Button
+                    size="small"
+                    loading={envFetching}
+                    onClick={() => void refetchEnvClusters()}
+                    data-testid="workbench-env-retry-btn"
+                  >
+                    {t('errors.retryBtn')}
+                  </Button>
+                }
+              />
+            )}
+            {selectedEnvOutage && selectedEnvEntry && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="workbench-env-outage-alert"
+                title={t('workbench.envDegradedWarning', {
+                  env: selectedEnvEntry.env,
+                  message: selectedEnvEntry.message || `HTTP ${selectedEnvEntry.code}`,
+                })}
+                action={
+                  <Button
+                    size="small"
+                    loading={envFetching}
+                    onClick={() => void refetchEnvClusters()}
+                    data-testid="workbench-env-retry-btn"
+                  >
+                    {t('errors.retryBtn')}
+                  </Button>
+                }
+              />
+            )}
+            {namespacesError && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="workbench-namespaces-error-alert"
+                title={t('errors.loadWorkbenchFailed')}
+                description={
+                  namespacesErrorObj instanceof Error ? namespacesErrorObj.message : undefined
+                }
+                action={
+                  <Button
+                    size="small"
+                    loading={namespacesFetching}
+                    onClick={() => void refetchNamespaces()}
+                    data-testid="workbench-namespaces-retry-btn"
+                  >
+                    {t('errors.retryBtn')}
+                  </Button>
+                }
+              />
             )}
           </div>
+        )}
+
+        {!selectedNamespaceObj ? (
+          envError || selectedEnvOutage || namespacesError ? null : (
+            <div className="p-10">
+              {envLoading || namespacesLoading ? (
+                <Skeleton active paragraph={{ rows: 6 }} />
+              ) : (
+                <Empty description={t('workbench.noNamespaces')} />
+              )}
+            </div>
+          )
         ) : (
           <>
             {/* Workspace Header Bar */}
@@ -921,6 +1128,36 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
               </div>
             )}
 
+            {/* Permission Verification Error Banner (fail-closed) */}
+            {hasPermissionCheckError && (
+              <div className="px-5 pt-3">
+                <Alert
+                  type="error"
+                  showIcon
+                  data-testid="workbench-perm-error-alert"
+                  title={t('workbench.permissionCheckErrorTitle')}
+                  description={
+                    nsPermsErrorObj instanceof Error
+                      ? `${t('workbench.permissionCheckErrorDesc')} (${nsPermsErrorObj.message})`
+                      : t('workbench.permissionCheckErrorDesc')
+                  }
+                  action={
+                    <Button
+                      size="small"
+                      data-testid="workbench-perm-retry-btn"
+                      onClick={() => {
+                        if (rootPermError) void refetchRootPerm();
+                        if (appPermsError) void refetchAppPerms();
+                        if (nsPermsError) void refetchNsPerms();
+                      }}
+                    >
+                      {t('errors.retryBtn')}
+                    </Button>
+                  }
+                />
+              </div>
+            )}
+
             {/* Effective Permission / Request-Access Guidance Banner */}
             {permissionsResolved &&
               !isConfigHidden &&
@@ -977,7 +1214,11 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
               <div className="px-5 pt-2 pb-5">
                 <Tabs
                   activeKey={activeTab}
-                  onChange={(key) => updateUrlParams({ tab: key as WorkbenchTabKey })}
+                  onChange={(key) => {
+                    const nextKey = key as WorkbenchTabKey;
+                    if (nextKey === activeTab) return;
+                    updateUrlParams({ tab: nextKey });
+                  }}
                   items={[
                     {
                       key: 'table',
@@ -1012,7 +1253,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                       ),
                       children: (
                         <ConfigTextTab
-                          key={`${selectedEnv}::${selectedCluster}::${selectedNamespaceObj.namespaceName}`}
+                          key={`${selectedEnv}::${selectedCluster}::${selectedNamespaceObj.namespaceName}::${textDiscardSeq}`}
                           env={selectedEnv}
                           appId={appId}
                           clusterName={selectedCluster}
@@ -1021,6 +1262,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
                           canModify={canModifyNamespace}
                           lockedByOther={lockedByOther}
                           onSaved={refreshWorkspace}
+                          onDirtyChange={setTextEditorDirty}
                         />
                       ),
                     },
@@ -1133,8 +1375,13 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         clusterName={selectedCluster}
         namespace={selectedNamespaceObj}
         operator={currentUser?.userId || 'portal-user'}
-        onDeleted={() => {
+        onDeleted={(scope) => {
           updateUrlParams({ namespace: '' });
+          void invalidateAppTopology(queryClient, {
+            appId,
+            env: scope === 'cluster' ? selectedEnv : undefined,
+            clusterName: scope === 'cluster' ? selectedCluster : undefined,
+          });
           void refetchNamespaces();
           void refetchMissingNamespaces();
         }}
@@ -1152,7 +1399,13 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
           setImportNsModalOpen(false);
           setImportNsFileList([]);
         }}
-        onOk={() => importNsMutation.mutate()}
+        onOk={() =>
+          importNsMutation.mutate({
+            env: selectedEnv,
+            clusterName: selectedCluster,
+            namespaceName: selectedNamespace,
+          })
+        }
         destroyOnHidden
       >
         <div className="mt-4">

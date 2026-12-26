@@ -146,6 +146,7 @@ export const en = {
     title: 'Applications',
     subtitle: 'Manage configuration namespaces, environments, and releases across your services.',
     createApp: 'Create App',
+    noCreatePermission: 'You do not have permission to create new applications.',
     tabMine: 'My Apps',
     tabFavorites: 'Favorites',
     tabAll: 'All Apps',
@@ -286,6 +287,8 @@ export const en = {
     associateSuccess: 'Public namespace associated successfully',
     associatePartialLinkedHint:
       'Already linked in {{linked}} selected cluster(s); will only link the remaining {{remaining}} cluster(s).',
+    associateTargetReadError:
+      'Failed to inspect existing namespaces in target cluster(s): {{targets}}. Retry before associating.',
     associateEmpty: 'No available public namespaces to associate',
     linkedFromBanner: 'Linked from public namespace owned by',
     parentHasUnpublished: 'Parent has {{count}} unpublished draft(s)',
@@ -320,6 +323,9 @@ export const en = {
     namespaceLengthError:
       'Effective name length ({{total}}/32) exceeds 32 characters (prefix {{prefix}} + name {{name}} + suffix {{suffix}}).',
     envDegradedWarning: 'Environment {{env}} failed to load: {{message}}',
+    permissionCheckErrorTitle: 'Failed to verify namespace permissions',
+    permissionCheckErrorDesc:
+      'Editing and publishing controls are temporarily disabled until permission verification succeeds.',
   },
   configTable: {
     filterPlaceholder: 'Filter by key, value, or comment...',
@@ -380,6 +386,11 @@ export const en = {
     lineCount: '{{count}} lines',
     parentPublicContentTitle: 'Parent Public Namespace (Published)',
     parentPublicContentEmpty: 'Parent public namespace has no published content yet.',
+    unsavedConfirmTitle: 'Discard unsaved source edits?',
+    unsavedConfirmDesc:
+      'You have unsaved edits in the Source Editor. Switching now will discard your local changes.',
+    unsavedDiscardBtn: 'Discard Changes',
+    unsavedStayBtn: 'Stay & Keep Editing',
   },
   publish: {
     modalTitle: 'Review & Publish Release',
@@ -402,6 +413,10 @@ export const en = {
     diffInline: 'Inline',
     diffWordWrap: 'Wrap lines',
     noDiffDetected: 'No configuration differences detected.',
+    previewLoading: 'Loading latest draft preview...',
+    draftChangedTitle: 'Draft changed since this preview was opened',
+    draftChangedDesc:
+      'Another change was saved to this namespace before publishing. Review the refreshed diff below and confirm again to publish.',
   },
   history: {
     searchPlaceholder: 'Filter by release name, comment, or operator...',
@@ -417,6 +432,10 @@ export const en = {
       'Rolling back will revert active configurations to "{{target}}" (replacing "{{current}}"). Connected clients will receive the reverted config immediately.',
     confirmRollback: 'Confirm Rollback',
     rollbackSuccess: 'Rolled back successfully',
+    rollbackPreviewError: 'Failed to load latest active and target releases for rollback preview.',
+    rollbackDriftTitle: 'Active release changed since rollback preview opened',
+    rollbackDriftDesc:
+      'Another release became active after you opened this rollback dialog. Review the refreshed diff below and confirm again to roll back.',
     opNormalRelease: 'Release',
     opRollback: 'Rollback',
     opGrayRelease: 'Gray Release',
@@ -431,6 +450,8 @@ export const en = {
     loadedHistoryCount: 'Loaded {{count}} records',
     allHistoryLoaded: 'All history loaded',
     sparseBatchEmpty: 'No matching branch releases found in the loaded pages yet.',
+    branchHistoryReadError:
+      'Failed to load grayscale branch history records. Retry to load missing branch/rollback entries.',
     empty: 'No release history found for this namespace.',
     latestBadge: 'Active',
     abandonedBadge: 'Rolled Back',
@@ -462,6 +483,13 @@ export const en = {
     loadWorkbenchFailed: 'Failed to load workspace data',
     loadUserTitle: 'Failed to load user session',
     retryBtn: 'Retry',
+    deletionCheckFailedTitle: 'Deletion pre-check failed',
+    deletionCheckFailedDesc:
+      'App-wide deletion is disabled until /deletion-check succeeds so partial deletions are prevented.',
+    loadDataFailed: 'Failed to load data',
+    lookupNamespaceFailedTitle: 'Failed to look up AppNamespace',
+    clusterNamespacesReadError:
+      'Failed to load namespaces for cluster {{cluster}} in {{env}}. Retry before modifying roles.',
   },
   grayscale: {
     emptyTitle: 'No Active Grayscale Branch',
@@ -477,10 +505,16 @@ export const en = {
     grayPublish: 'Gray Publish',
     grayPublishTitle: 'Publish Grayscale Release',
     grayPublishSuccess: 'Grayscale release published',
+    grayPublishDraftChangedTitle: 'Grayscale draft or master baseline changed',
+    grayPublishDraftChangedDesc:
+      'Either the grayscale branch or the active master release changed after this preview was opened. Review the refreshed diff below and confirm again to publish.',
     grayPublishNoRulesHint:
       'No grayscale rules are configured yet. Add IP or Label rules in the Gray Rules tab so target clients receive this gray release.',
     fullMerge: 'Merge & Publish to Master',
     mergeModalTitle: 'Full Merge & Publish to Master',
+    grayMergeDraftChangedTitle: 'Grayscale branch or master changed before merge',
+    grayMergeDraftChangedDesc:
+      'Either the grayscale branch or the master namespace changed after this merge preview was opened. Review the refreshed diff below and confirm again to merge.',
     mergeMasterDraftGuard:
       'Master namespace currently has {{count}} unpublished draft(s). Publish or revoke master drafts before merging grayscale changes.',
     mergeDeleteBranchLabel: 'Delete grayscale branch after successful merge',
@@ -498,6 +532,8 @@ export const en = {
     ruleIps: 'Client IPs',
     ruleLabels: 'Client Labels',
     ruleApplyAll: 'Apply to all instances (*)',
+    ruleAllIps: 'All IPs (*)',
+    ruleAllLabels: 'All Labels (*)',
     ruleAllInstancesTag: 'All Instances (*)',
     ruleIpsPlaceholder: 'Comma or newline separated IPs, e.g. 10.0.0.1, 10.0.0.2',
     ruleLabelsPlaceholder: 'Comma or newline separated labels, e.g. canary, blue',
@@ -543,6 +579,9 @@ export const en = {
     summaryDiff: '{{count}} differences',
     noDiff: 'Both targets have identical configuration items.',
     selectTargetsPrompt: 'Select two clusters and namespaces to compare.',
+    readErrorTitle: 'Failed to load configuration for {{targets}}',
+    readErrorDesc:
+      'Diff comparison is hidden to avoid misleading results while a target cannot be read.',
   },
   syncPage: {
     title: 'Config Sync',
@@ -576,6 +615,10 @@ export const en = {
       'Sync writes unpublished drafts to target clusters. Open each target to review and publish.',
     concurrencyWarning:
       'Preview is a point-in-time snapshot. Concurrent changes made on target clusters after previewing may be overwritten when you confirm sync.',
+    targetReadErrorTitle: 'Failed to load current values for target cluster(s): {{targets}}',
+    targetReadErrorDesc:
+      'Sync confirmation is disabled until all target current values are loaded cleanly so overwrites can be reviewed accurately.',
+    targetReadErrorBadge: 'Read failed',
     partialSyncTitle: 'Partial sync completed ({{count}} target(s) succeeded): {{message}}',
     partialSyncDesc:
       'Some targets already received drafts before an error occurred. Please re-preview the diff before retrying remaining targets.',

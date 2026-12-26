@@ -41,6 +41,7 @@ import {
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createAppNamespace, createCluster } from '@/api/config';
+import { queryKeys } from '@/api/queryKeys';
 import type { ConfigFormat, OpenAppDTO, OpenEnvClusterInfo, OpenNamespaceDTO } from '@/api/types';
 import { AssociateNamespaceModal } from '@/components/workbench/AssociateNamespaceModal';
 import {
@@ -149,7 +150,7 @@ export function NamespaceTreePanel({
       message.success(t('workbench.namespaceCreated'));
       setNsModalOpen(false);
       nsForm.resetFields();
-      void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.publicAppNamespaces() });
       onNamespaceCreated(created.name);
     },
     onError: (err: Error) => {

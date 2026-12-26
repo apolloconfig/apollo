@@ -21,7 +21,7 @@ import {
   SyncOutlined,
   UndoOutlined,
 } from '@ant-design/icons';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   App as AntdApp,
@@ -48,6 +48,7 @@ import {
   fetchSingleNamespace,
   syncNamespaceItems,
 } from '@/api/phase2';
+import { invalidateNamespaceData, queryKeys } from '@/api/queryKeys';
 import type {
   OpenEnvClusterInfo,
   OpenItemDiffDTO,
@@ -56,6 +57,11 @@ import type {
   OpenNamespaceIdentifier,
   OpenNamespaceSyncDTO,
 } from '@/api/types';
+
+interface SyncTargetReadError {
+  target: OpenNamespaceIdentifier;
+  message: string;
+}
 
 const EMPTY_ENV_CLUSTERS: OpenEnvClusterInfo[] = [];
 const EMPTY_NAMESPACES: OpenNamespaceDTO[] = [];
@@ -83,10 +89,31 @@ class PartialSyncError extends Error {
   }
 }
 
+class SyncTargetDriftError extends Error {
+  target: OpenNamespaceIdentifier;
+  driftedKeys: string[];
+  completedTargets: OpenNamespaceIdentifier[];
+
+  constructor(
+    target: OpenNamespaceIdentifier,
+    driftedKeys: string[],
+    completedTargets: OpenNamespaceIdentifier[],
+  ) {
+    super(
+      `Target ${target.env}/${target.clusterName} changed since preview (${driftedKeys.join(', ')})`,
+    );
+    this.name = 'SyncTargetDriftError';
+    this.target = target;
+    this.driftedKeys = driftedKeys;
+    this.completedTargets = completedTargets;
+  }
+}
+
 export function ConfigSyncPage() {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { appId: rawAppId = '' } = useParams();
   const appId = decodeURIComponent(rawAppId);
   const [searchParams] = useSearchParams();
@@ -100,12 +127,20 @@ export function ConfigSyncPage() {
   const [step, setStep] = useState<0 | 1>(0);
   const [diffResults, setDiffResults] = useState<OpenItemDiffDTO[]>([]);
   const [previewSnapshot, setPreviewSnapshot] = useState<SyncPreviewSnapshot | null>(null);
+  const [targetReadErrors, setTargetReadErrors] = useState<Record<string, SyncTargetReadError>>({});
   const [syncCompletedTargets, setSyncCompletedTargets] = useState<OpenNamespaceIdentifier[]>([]);
   const [partialSyncError, setPartialSyncError] = useState<string | null>(null);
+  const [targetDriftError, setTargetDriftError] = useState<string | null>(null);
   const previewRequestIdRef = useRef(0);
 
-  const { data: envClusters = EMPTY_ENV_CLUSTERS, isLoading: envLoading } = useQuery({
-    queryKey: ['env-cluster-info', appId],
+  const {
+    data: envClusters = EMPTY_ENV_CLUSTERS,
+    isLoading: envLoading,
+    isError: envError,
+    error: envErrObj,
+    refetch: refetchEnvClusters,
+  } = useQuery({
+    queryKey: queryKeys.envClusterInfo(appId),
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId),
   });
@@ -126,29 +161,56 @@ export function ConfigSyncPage() {
     return pairs;
   }, [envClusters]);
 
+  const unhealthyEnvs = useMemo(() => envClusters.filter((ec) => ec.code !== 200), [envClusters]);
+  const selectedSourceEnvOutage = useMemo(
+    () => unhealthyEnvs.find((ec) => ec.env === sourceEnv),
+    [unhealthyEnvs, sourceEnv],
+  );
+
   useEffect(() => {
+    if (selectedSourceEnvOutage) return;
     if (clusterPairs.length === 0) return;
     if (!sourceEnv || !sourceCluster) {
       const def = clusterPairs.find((p) => p.cluster === 'default') ?? clusterPairs[0];
       setSourceEnv(def.env);
       setSourceCluster(def.cluster);
     }
-  }, [clusterPairs, sourceEnv, sourceCluster]);
+  }, [clusterPairs, selectedSourceEnvOutage, sourceEnv, sourceCluster]);
 
-  const { data: namespacesMeta = EMPTY_NAMESPACES } = useQuery({
-    queryKey: ['ns-meta', sourceEnv, appId, sourceCluster],
+  const {
+    data: namespacesMeta = EMPTY_NAMESPACES,
+    isPending: namespacesMetaPending,
+    isFetching: namespacesMetaFetching,
+    isError: namespacesMetaError,
+    error: namespacesMetaErrObj,
+    refetch: refetchNamespacesMeta,
+  } = useQuery({
+    queryKey: queryKeys.nsMeta(sourceEnv, appId, sourceCluster),
     queryFn: () => fetchNamespacesMeta(sourceEnv, appId, sourceCluster),
     enabled: Boolean(appId && sourceEnv && sourceCluster),
   });
 
   useEffect(() => {
+    if (namespacesMetaPending || namespacesMetaFetching || namespacesMetaError) return;
     if (namespacesMeta.length > 0 && !namespacesMeta.some((n) => n.namespaceName === sourceNs)) {
       setSourceNs(namespacesMeta[0].namespaceName);
     }
-  }, [namespacesMeta, sourceNs]);
+  }, [
+    namespacesMeta,
+    sourceNs,
+    namespacesMetaPending,
+    namespacesMetaFetching,
+    namespacesMetaError,
+  ]);
 
-  const { data: sourceDetail, isLoading: sourceLoading } = useQuery({
-    queryKey: ['single-ns', sourceEnv, appId, sourceCluster, sourceNs],
+  const {
+    data: sourceDetail,
+    isLoading: sourceLoading,
+    isError: sourceError,
+    error: sourceErrObj,
+    refetch: refetchSourceDetail,
+  } = useQuery({
+    queryKey: queryKeys.singleNs(sourceEnv, appId, sourceCluster, sourceNs),
     queryFn: () =>
       fetchSingleNamespace({
         env: sourceEnv,
@@ -179,8 +241,10 @@ export function ConfigSyncPage() {
     setStep(0);
     setDiffResults((prev) => (prev.length === 0 ? prev : []));
     setPreviewSnapshot(null);
+    setTargetReadErrors((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     setSyncCompletedTargets((prev) => (prev.length === 0 ? prev : []));
     setPartialSyncError(null);
+    setTargetDriftError(null);
   }, [activeSourceItems]);
 
   const invalidatePreview = () => {
@@ -189,8 +253,10 @@ export function ConfigSyncPage() {
     setStep(0);
     setDiffResults([]);
     setPreviewSnapshot(null);
+    setTargetReadErrors({});
     setSyncCompletedTargets([]);
     setPartialSyncError(null);
+    setTargetDriftError(null);
   };
 
   const availableTargets = useMemo(
@@ -230,65 +296,120 @@ export function ConfigSyncPage() {
     return { syncToNamespaces, syncItems };
   };
 
+  const readTargetCurrentValues = async (target: OpenNamespaceIdentifier) => {
+    const tKey = targetIdKey(target);
+    try {
+      const ns = await fetchSingleNamespace({
+        env: target.env,
+        appId,
+        clusterName: target.clusterName,
+        namespaceName: target.namespaceName,
+      });
+      const valueMap: Record<string, string> = {};
+      if (!ns.extendInfo?.isConfigHidden) {
+        for (const item of ns.items ?? []) {
+          if (item.key && !item.extendInfo?.isDeleted) {
+            valueMap[item.key] = item.value ?? '';
+          }
+        }
+      }
+      return { tKey, target, ok: true as const, valueMap };
+    } catch (err) {
+      return {
+        tKey,
+        target,
+        ok: false as const,
+        error: err instanceof Error ? err.message : t('errors.requestFailed'),
+      };
+    }
+  };
+
   const previewMutation = useMutation({
-    mutationFn: async (vars: { requestId: number }) => {
-      const payload = buildPayload();
+    mutationFn: async (vars: {
+      requestId: number;
+      retryFromSnapshot?: {
+        sourceEnv: string;
+        sourceCluster: string;
+        sourceNs: string;
+        payload: OpenNamespaceSyncDTO;
+      };
+    }) => {
+      const effectiveSourceEnv = vars.retryFromSnapshot?.sourceEnv ?? sourceEnv;
+      const effectiveSourceCluster = vars.retryFromSnapshot?.sourceCluster ?? sourceCluster;
+      const effectiveSourceNs = vars.retryFromSnapshot?.sourceNs ?? sourceNs;
+      const payload = vars.retryFromSnapshot?.payload ?? buildPayload();
       const [diffs, targetDetails] = await Promise.all([
         diffSyncItems({
-          env: sourceEnv,
+          env: effectiveSourceEnv,
           appId,
-          clusterName: sourceCluster,
-          namespaceName: sourceNs,
+          clusterName: effectiveSourceCluster,
+          namespaceName: effectiveSourceNs,
           payload,
         }),
-        Promise.all(
-          payload.syncToNamespaces.map(async (target) => {
-            try {
-              const ns = await fetchSingleNamespace({
-                env: target.env,
-                appId,
-                clusterName: target.clusterName,
-                namespaceName: target.namespaceName,
-              });
-              const valueMap: Record<string, string> = {};
-              if (!ns.extendInfo?.isConfigHidden) {
-                for (const item of ns.items ?? []) {
-                  if (item.key && !item.extendInfo?.isDeleted) {
-                    valueMap[item.key] = item.value ?? '';
-                  }
-                }
-              }
-              return [targetIdKey(target), valueMap] as const;
-            } catch {
-              return [targetIdKey(target), {} as Record<string, string>] as const;
-            }
-          }),
-        ),
+        Promise.all(payload.syncToNamespaces.map((target) => readTargetCurrentValues(target))),
       ]);
-      const targetOldValues = Object.fromEntries(targetDetails);
+      const targetOldValues: Record<string, Record<string, string>> = {};
+      const readErrors: Record<string, SyncTargetReadError> = {};
+      for (const result of targetDetails) {
+        if (result.ok) {
+          targetOldValues[result.tKey] = result.valueMap;
+        } else {
+          readErrors[result.tKey] = { target: result.target, message: result.error };
+        }
+      }
       const snapshot: SyncPreviewSnapshot = {
-        sourceEnv,
-        sourceCluster,
-        sourceNs,
+        sourceEnv: effectiveSourceEnv,
+        sourceCluster: effectiveSourceCluster,
+        sourceNs: effectiveSourceNs,
         syncItems: payload.syncItems,
         targetOldValues,
       };
-      return { diffs: diffs ?? [], snapshot, requestId: vars.requestId };
+      return { diffs: diffs ?? [], snapshot, readErrors, requestId: vars.requestId };
     },
-    onSuccess: ({ diffs, snapshot, requestId }) => {
+    onSuccess: ({ diffs, snapshot, readErrors, requestId }) => {
       if (requestId !== previewRequestIdRef.current) return;
       setExcludedByTarget({});
       setDiffResults(diffs);
       setPreviewSnapshot(snapshot);
+      setTargetReadErrors(readErrors);
       setStep(1);
       setSyncCompletedTargets([]);
       setPartialSyncError(null);
+      setTargetDriftError(null);
     },
     onError: (err: Error, vars) => {
       if (vars.requestId !== previewRequestIdRef.current) return;
       message.error(err.message || t('errors.requestFailed'));
     },
   });
+
+  const handleRetryCoupledPreview = () => {
+    const retryTargets =
+      diffResults.length > 0
+        ? diffResults.map((d) => d.namespace)
+        : failedTargetReadEntries.map((e) => e.target);
+    previewRequestIdRef.current += 1;
+    previewMutation.mutate({
+      requestId: previewRequestIdRef.current,
+      retryFromSnapshot: previewSnapshot
+        ? {
+            sourceEnv: previewSnapshot.sourceEnv,
+            sourceCluster: previewSnapshot.sourceCluster,
+            sourceNs: previewSnapshot.sourceNs,
+            payload: {
+              syncToNamespaces: retryTargets,
+              syncItems: previewSnapshot.syncItems,
+            },
+          }
+        : undefined,
+    });
+  };
+
+  const failedTargetReadEntries = useMemo(
+    () => Object.values(targetReadErrors),
+    [targetReadErrors],
+  );
+  const hasTargetReadErrors = failedTargetReadEntries.length > 0;
 
   const syncMutation = useMutation({
     mutationFn: async (vars: {
@@ -299,10 +420,11 @@ export function ConfigSyncPage() {
       const { snapshot, diffs, excluded } = vars;
       const syncedTargets: OpenNamespaceIdentifier[] = [];
 
-      // Always sync target-by-target so per-target exclusions are exact and any
-      // partial progress before an error is preserved and reported accurately.
+      // Always sync target-by-target so per-target exclusions are exact, target drift
+      // is detected before overwriting, and any partial progress is reported accurately.
       for (const diff of diffs) {
-        const excludedSet = new Set(excluded[targetIdKey(diff.namespace)] ?? []);
+        const tKey = targetIdKey(diff.namespace);
+        const excludedSet = new Set(excluded[tKey] ?? []);
         const createKeys = new Set((diff.createItems ?? []).map((item) => item.key));
         const updateKeys = new Set((diff.updateItems ?? []).map((item) => item.key));
         const perTargetItems = snapshot.syncItems.filter(
@@ -310,6 +432,23 @@ export function ConfigSyncPage() {
             !excludedSet.has(item.key) && (createKeys.has(item.key) || updateKeys.has(item.key)),
         );
         if (perTargetItems.length === 0) continue;
+
+        const liveTarget = await readTargetCurrentValues(diff.namespace);
+        if (!liveTarget.ok) {
+          if (syncedTargets.length > 0) {
+            throw new PartialSyncError(liveTarget.error, syncedTargets);
+          }
+          throw new Error(liveTarget.error);
+        }
+
+        const expectedValues = snapshot.targetOldValues[tKey] ?? {};
+        const driftedKeys = perTargetItems
+          .map((item) => item.key)
+          .filter((key) => liveTarget.valueMap[key] !== expectedValues[key]);
+        if (driftedKeys.length > 0) {
+          throw new SyncTargetDriftError(diff.namespace, driftedKeys, syncedTargets);
+        }
+
         try {
           await syncNamespaceItems({
             env: snapshot.sourceEnv,
@@ -336,16 +475,39 @@ export function ConfigSyncPage() {
     onSuccess: (targets) => {
       message.success(t('syncPage.syncSuccess'));
       setPartialSyncError(null);
+      setTargetDriftError(null);
       setSyncCompletedTargets(targets);
       setPreviewSnapshot(null);
     },
     onError: (err: Error, vars) => {
+      if (err instanceof SyncTargetDriftError) {
+        setTargetDriftError(err.message);
+        setPreviewSnapshot((prev) => (prev === vars.snapshot ? null : prev));
+        if (err.completedTargets.length > 0) {
+          setSyncCompletedTargets(err.completedTargets);
+          setPartialSyncError(err.message);
+        }
+        message.warning(err.message);
+        return;
+      }
       if (err instanceof PartialSyncError) {
         setSyncCompletedTargets(err.completedTargets);
         setPartialSyncError(err.message);
         setPreviewSnapshot((prev) => (prev === vars.snapshot ? null : prev));
       }
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: (_data, _error, vars) => {
+      // Invalidate every attempted target on BOTH success and failure so partial server writes never leave stale cache.
+      for (const diff of vars.diffs) {
+        void invalidateNamespaceData(queryClient, {
+          env: diff.namespace.env,
+          appId,
+          clusterName: diff.namespace.clusterName,
+          namespaceName: diff.namespace.namespaceName,
+          includeReleases: false,
+        });
+      }
     },
   });
 
@@ -482,10 +644,59 @@ export function ConfigSyncPage() {
         />
       )}
 
+      {unhealthyEnvs.length > 0 && (
+        <Alert
+          type={selectedSourceEnvOutage ? 'error' : 'warning'}
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={unhealthyEnvs
+            .map((ec) => `${ec.env}: ${ec.message || `HTTP ${ec.code}`}`)
+            .join('; ')}
+          action={
+            <Button
+              size="small"
+              onClick={() => void refetchEnvClusters()}
+              data-testid="sync-env-outage-retry-btn"
+            >
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="sync-env-outage-alert"
+        />
+      )}
+
+      {envError && clusterPairs.length > 0 && (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={envErrObj instanceof Error ? envErrObj.message : t('errors.requestFailed')}
+          action={
+            <Button size="small" onClick={() => void refetchEnvClusters()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="sync-env-error-alert"
+        />
+      )}
+
       {envLoading ? (
         <div className="apollo-surface rounded-xl p-6">
           <Skeleton active paragraph={{ rows: 6 }} />
         </div>
+      ) : envError && clusterPairs.length === 0 ? (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={envErrObj instanceof Error ? envErrObj.message : t('errors.requestFailed')}
+          action={
+            <Button size="small" onClick={() => void refetchEnvClusters()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="sync-env-error-alert"
+        />
       ) : availableTargets.length === 0 ? (
         <div className="apollo-surface rounded-xl py-12">
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('syncPage.noOtherClusters')} />
@@ -577,6 +788,36 @@ export function ConfigSyncPage() {
             </Button>
           </div>
 
+          {(namespacesMetaError || sourceError) && (
+            <Alert
+              type="error"
+              showIcon
+              title={t('errors.loadDataFailed')}
+              description={
+                [
+                  namespacesMetaError && namespacesMetaErrObj instanceof Error
+                    ? namespacesMetaErrObj.message
+                    : null,
+                  sourceError && sourceErrObj instanceof Error ? sourceErrObj.message : null,
+                ]
+                  .filter(Boolean)
+                  .join('; ') || t('errors.requestFailed')
+              }
+              action={
+                <Button
+                  size="small"
+                  onClick={() => {
+                    if (namespacesMetaError) void refetchNamespacesMeta();
+                    if (sourceError) void refetchSourceDetail();
+                  }}
+                >
+                  {t('errors.retryBtn')}
+                </Button>
+              }
+              data-testid="sync-source-error-alert"
+            />
+          )}
+
           {isSourceConfigHidden ? (
             <Alert
               type="warning"
@@ -585,7 +826,7 @@ export function ConfigSyncPage() {
               description={t('workbench.configHiddenDesc')}
               data-testid="sync-config-hidden-alert"
             />
-          ) : (
+          ) : !sourceDetail && sourceError ? null : (
             <Table<OpenItemDTO>
               rowKey="key"
               loading={sourceLoading}
@@ -605,6 +846,44 @@ export function ConfigSyncPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-4">
+          {targetDriftError && !partialSyncError && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="sync-target-drift-alert"
+              title={targetDriftError}
+              action={
+                <Button size="small" type="primary" onClick={invalidatePreview}>
+                  {t('syncPage.repreviewBtn')}
+                </Button>
+              }
+            />
+          )}
+
+          {hasTargetReadErrors && (
+            <Alert
+              type="error"
+              showIcon
+              data-testid="sync-target-read-error-alert"
+              title={t('syncPage.targetReadErrorTitle', {
+                targets: failedTargetReadEntries
+                  .map((e) => `${e.target.env} / ${e.target.clusterName}`)
+                  .join(', '),
+              })}
+              description={t('syncPage.targetReadErrorDesc')}
+              action={
+                <Button
+                  size="small"
+                  loading={previewMutation.isPending}
+                  onClick={handleRetryCoupledPreview}
+                  data-testid="sync-target-retry-btn"
+                >
+                  {t('errors.retryBtn')}
+                </Button>
+              }
+            />
+          )}
+
           <Alert
             type="warning"
             showIcon
@@ -626,6 +905,8 @@ export function ConfigSyncPage() {
                 icon={<SyncOutlined />}
                 disabled={
                   !previewSnapshot ||
+                  hasTargetReadErrors ||
+                  previewMutation.isPending ||
                   diffResults.reduce((acc, d) => {
                     const excludedSet = new Set(excludedByTarget[targetIdKey(d.namespace)] ?? []);
                     const activeCreates = (d.createItems ?? []).filter(
@@ -639,7 +920,7 @@ export function ConfigSyncPage() {
                 }
                 loading={syncMutation.isPending}
                 onClick={() => {
-                  if (!previewSnapshot) return;
+                  if (!previewSnapshot || hasTargetReadErrors) return;
                   syncMutation.mutate({
                     snapshot: previewSnapshot,
                     diffs: diffResults,
@@ -766,7 +1047,13 @@ export function ConfigSyncPage() {
                         dataIndex: '_oldValue',
                         width: '28%',
                         render: (oldVal: string | undefined, row) =>
-                          row._action === 'create' || oldVal === undefined ? (
+                          row._action === 'create' ? (
+                            <span className="text-xs opacity-45">—</span>
+                          ) : targetReadErrors[tKey] ? (
+                            <Tag color="error" className="m-0 text-xs">
+                              {t('syncPage.targetReadErrorBadge')}
+                            </Tag>
+                          ) : oldVal === undefined ? (
                             <span className="text-xs opacity-45">—</span>
                           ) : (
                             <pre

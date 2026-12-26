@@ -65,6 +65,7 @@ import {
   fetchAccessKeys,
   type OpenAccessKeyDTO,
 } from '@/api/governance';
+import { queryKeys } from '@/api/queryKeys';
 import type { OpenUserInfoDTO } from '@/api/types';
 
 export interface AccessKeysPageProps {
@@ -95,14 +96,21 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
   const appId = decodeURIComponent(rawAppId);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [selectedEnv, setSelectedEnv] = useState<string>(searchParams.get('env') ?? '');
+  const urlEnvParam = searchParams.get('env')?.trim() ?? '';
+  const [selectedEnv, setSelectedEnv] = useState<string>(urlEnvParam);
   const [revealedIds, setRevealedIds] = useState<Set<number>>(() => new Set());
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [initialState, setInitialState] = useState<InitialKeyState>('disabled');
-  const [busyKeyId, setBusyKeyId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (urlEnvParam && urlEnvParam !== selectedEnv) {
+      setSelectedEnv(urlEnvParam);
+      setRevealedIds(new Set());
+    }
+  }, [urlEnvParam, selectedEnv]);
 
   const { data: fetchedUser } = useQuery({
-    queryKey: ['current-user'],
+    queryKey: queryKeys.currentUser(),
     queryFn: fetchCurrentUser,
     enabled: !currentUserProp,
   });
@@ -110,22 +118,29 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
   const operator = currentUser?.userId ?? '';
 
   const { data: appDetail } = useQuery({
-    queryKey: ['app-detail', appId],
+    queryKey: queryKeys.app(appId),
     queryFn: () => fetchAppDetail(appId),
     enabled: Boolean(appId),
   });
 
-  const { data: envs = [], isLoading: envsLoading } = useQuery({
-    queryKey: ['envs'],
+  const {
+    data: envs = [],
+    isLoading: envsLoading,
+    isPending: envsPending,
+    isError: envsError,
+    error: envsErrObj,
+    refetch: refetchEnvs,
+  } = useQuery({
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
   });
 
   useEffect(() => {
-    if (envs.length === 0) return;
+    if (envsPending || envsError || envs.length === 0) return;
     if (!selectedEnv || !envs.includes(selectedEnv)) {
       setSelectedEnv(envs[0]);
     }
-  }, [envs, selectedEnv]);
+  }, [envs, envsPending, envsError, selectedEnv]);
 
   const handleEnvChange = (nextEnv: string) => {
     setSelectedEnv(nextEnv);
@@ -138,10 +153,11 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
   const {
     data: accessKeys = [],
     isLoading: keysLoading,
+    isError: keysIsError,
     error: keysError,
     refetch: refetchKeys,
   } = useQuery({
-    queryKey: ['access-keys', appId, selectedEnv],
+    queryKey: queryKeys.accessKeys(appId, selectedEnv),
     queryFn: () => fetchAccessKeys(appId, selectedEnv),
     enabled: Boolean(appId && selectedEnv),
     retry: false,
@@ -180,7 +196,7 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
           return next;
         });
       }
-      void queryClient.invalidateQueries({ queryKey: ['access-keys', appId, selectedEnv] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accessKeys(appId, selectedEnv) });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -189,7 +205,6 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
 
   const enableMutation = useMutation({
     mutationFn: async (vars: { id: number; mode: AccessKeyMode }) => {
-      setBusyKeyId(vars.id);
       await enableAccessKey({
         appId,
         env: selectedEnv,
@@ -204,17 +219,15 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
           ? t('governance.accessKeys.enableEnforcedSuccess')
           : t('governance.accessKeys.enableObservedSuccess'),
       );
-      void queryClient.invalidateQueries({ queryKey: ['access-keys', appId, selectedEnv] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accessKeys(appId, selectedEnv) });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
     },
-    onSettled: () => setBusyKeyId(null),
   });
 
   const disableMutation = useMutation({
     mutationFn: async (id: number) => {
-      setBusyKeyId(id);
       await disableAccessKey({
         appId,
         env: selectedEnv,
@@ -224,17 +237,15 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
     },
     onSuccess: () => {
       message.success(t('governance.accessKeys.disableSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['access-keys', appId, selectedEnv] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accessKeys(appId, selectedEnv) });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
     },
-    onSettled: () => setBusyKeyId(null),
   });
 
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
-      setBusyKeyId(id);
       await deleteAccessKey({
         appId,
         env: selectedEnv,
@@ -244,13 +255,20 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
     },
     onSuccess: () => {
       message.success(t('governance.accessKeys.deleteSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['access-keys', appId, selectedEnv] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accessKeys(appId, selectedEnv) });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
     },
-    onSettled: () => setBusyKeyId(null),
   });
+
+  const busyKeyId = enableMutation.isPending
+    ? (enableMutation.variables?.id ?? null)
+    : disableMutation.isPending
+      ? (disableMutation.variables ?? null)
+      : deleteMutation.isPending
+        ? (deleteMutation.variables ?? null)
+        : null;
 
   const toggleReveal = (id: number) => {
     setRevealedIds((prev) => {
@@ -606,8 +624,57 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
           </Space>
         }
       >
+        {envsError && envs.length > 0 && (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginBottom: token.marginSM }}
+            title={t('errors.loadDataFailed')}
+            description={
+              envsErrObj instanceof Error ? envsErrObj.message : t('errors.requestFailed')
+            }
+            action={
+              <Button size="small" onClick={() => void refetchEnvs()}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="accesskeys-envs-error-alert"
+          />
+        )}
+
+        {keysIsError && !isForbidden && accessKeys.length > 0 && (
+          <Alert
+            type="error"
+            showIcon
+            style={{ marginBottom: token.marginSM }}
+            title={t('errors.loadDataFailed')}
+            description={keysError instanceof Error ? keysError.message : t('errors.requestFailed')}
+            action={
+              <Button size="small" onClick={() => void refetchKeys()}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="accesskeys-load-error-alert"
+          />
+        )}
+
         {envsLoading ? (
           <Skeleton active paragraph={{ rows: 4 }} />
+        ) : envsError && envs.length === 0 ? (
+          <Alert
+            type="error"
+            showIcon
+            title={t('errors.loadDataFailed')}
+            description={
+              envsErrObj instanceof Error ? envsErrObj.message : t('errors.requestFailed')
+            }
+            action={
+              <Button size="small" onClick={() => void refetchEnvs()}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="accesskeys-envs-error-alert"
+          />
         ) : envs.length === 0 ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -619,6 +686,19 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
             title={t('governance.accessKeys.noPermissionTitle')}
             subTitle={t('governance.accessKeys.noPermissionDesc')}
             data-testid="accesskeys-forbidden-result"
+          />
+        ) : keysIsError && accessKeys.length === 0 ? (
+          <Alert
+            type="error"
+            showIcon
+            title={t('errors.loadDataFailed')}
+            description={keysError instanceof Error ? keysError.message : t('errors.requestFailed')}
+            action={
+              <Button size="small" onClick={() => void refetchKeys()}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="accesskeys-load-error-alert"
           />
         ) : (
           <Table<OpenAccessKeyDTO>

@@ -87,6 +87,8 @@ export async function runAuthThemeSuite(browser, cfg) {
   const contextPath = portalUrl.pathname.replace(/\/v2(?:\/.*)?$/, '').replace(/\/+$/, '');
   const legacyHomeUrl = `${portalUrl.origin}${contextPath}/`;
   const legacySignInUrl = `${portalUrl.origin}${contextPath}/signin`;
+  let compatApp = 'payment-core';
+  const compatCluster = 'canary-shanghai';
 
   await step('Unauthenticated /v2/ redirects to /v2/signin', async () => {
     browser.open(cfg.portalBaseUrl);
@@ -394,8 +396,58 @@ export async function runAuthThemeSuite(browser, cfg) {
   );
 
   await step(
-    'Authenticated legacy / and config.html?#/appid=SampleApp show #switch-to-modern-ui and deep-link to /v2/#/apps/SampleApp',
+    'Authenticated legacy / and config.html cluster switch deep-link directly to /v2/ matching cluster',
     async () => {
+      // Use payment-core / canary-shanghai when present (showcase), or seed an isolated compat app/cluster (fresh CI H2)
+      const hasShowcase = browser.eval(`(async () => {
+        const res = await fetch('/openapi/v1/envs/LOCAL/apps/payment-core/clusters/canary-shanghai', {
+          credentials: 'include',
+        });
+        return res.ok;
+      })()`);
+      if (!hasShowcase) {
+        compatApp = `e2e-compat-${cfg.runId}`;
+        const seeded = browser.eval(`(async () => {
+          const orgRes = await fetch('/openapi/v1/organizations', { credentials: 'include' });
+          const orgs = await orgRes.json();
+          const org = Array.isArray(orgs) ? orgs[0] : null;
+          if (!org) return { ok: false, step: 'org' };
+          const a = await fetch('/openapi/v1/apps', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              assignAppRoleToSelf: true,
+              admins: [],
+              app: {
+                appId: ${JSON.stringify(compatApp)},
+                name: 'E2E Legacy Compat App',
+                orgId: org.orgId,
+                orgName: org.orgName,
+                ownerName: ${JSON.stringify(cfg.username)},
+                ownerEmail: ${JSON.stringify(`${cfg.username}@apollo.dev`)},
+              },
+            }),
+          });
+          if (!a.ok) return { ok: false, step: 'app', status: a.status };
+          const c = await fetch(
+            '/openapi/v1/envs/LOCAL/apps/' + encodeURIComponent(${JSON.stringify(compatApp)}) + '/clusters',
+            {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                name: ${JSON.stringify(compatCluster)},
+                appId: ${JSON.stringify(compatApp)},
+                dataChangeCreatedBy: ${JSON.stringify(cfg.username)},
+              }),
+            },
+          );
+          return { ok: c.ok, step: 'cluster', status: c.status };
+        })()`);
+        assert(seeded?.ok, `Failed to seed compat app/cluster: ${JSON.stringify(seeded)}`);
+      }
+
       browser.open(legacyHomeUrl);
       await browser.waitForVisible('#switch-to-modern-ui', 15_000);
       const homeHref = browser.getAttr('#switch-to-modern-ui', 'href') || '';
@@ -404,45 +456,63 @@ export async function runAuthThemeSuite(browser, cfg) {
         `Expected legacy home navbar link to target /v2/, got "${homeHref}"`,
       );
 
-      // Click SampleApp on legacy home -> navigates to config.html?#/appid=SampleApp
-      await pollUntil(
-        async () =>
-          browser.eval(`(() => {
-            document.querySelectorAll('[data-e2e-legacy-app="1"]').forEach((n) => n.removeAttribute('data-e2e-legacy-app'));
-            const candidates = Array.from(
-              document.querySelectorAll('tr[ng-click*="goToAppHomePage"], .app-item, a[href*="appid=SampleApp"]'),
-            );
-            const target = candidates.find((el) => {
-              const r = el.getBoundingClientRect();
-              return r.height > 0 && r.width > 0 && (el.innerText || '').includes('SampleApp');
-            });
-            if (!target) return false;
-            target.setAttribute('data-e2e-legacy-app', '1');
-            return true;
-          })()`),
-        { timeoutMs: 15_000, label: 'SampleApp row on legacy home' },
+      // Open legacy config.html for compatApp and switch to canary-shanghai cluster
+      browser.open(
+        `${portalUrl.origin}${contextPath}/config.html?#/appid=${encodeURIComponent(compatApp)}`,
       );
-      browser.click('[data-e2e-legacy-app="1"]');
-      await pollUntil(
-        async () => {
-          const url = browser.getUrl();
-          return url.includes('config.html') && url.includes('SampleApp');
-        },
-        { timeoutMs: 15_000, label: 'legacy config.html?#/appid=SampleApp navigation' },
-      );
-
       await browser.waitForVisible('#switch-to-modern-ui', 15_000);
       await pollUntil(
         async () =>
-          (browser.getAttr('#switch-to-modern-ui', 'href') || '').includes('/v2/#/apps/SampleApp'),
-        { timeoutMs: 10_000, label: 'legacy config.html #switch-to-modern-ui deep-link href' },
+          browser.eval(`(() => {
+            document.querySelectorAll('[data-e2e-legacy-cluster="1"]').forEach((n) => n.removeAttribute('data-e2e-legacy-cluster'));
+            const nodes = Array.from(document.querySelectorAll('#treeview li, .list-group-item, a')).filter((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0 || r.height > 64) return false;
+              const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+              return txt.includes(${JSON.stringify(compatCluster)}) && txt.length < 64;
+            });
+            const target = nodes[0];
+            if (!target) return false;
+            target.setAttribute('data-e2e-legacy-cluster', '1');
+            return true;
+          })()`),
+        { timeoutMs: 15_000, label: `legacy config.html cluster ${compatCluster}` },
+      );
+      browser.click('[data-e2e-legacy-cluster="1"]');
+
+      await pollUntil(
+        async () => {
+          const href = decodeURIComponent(browser.getAttr('#switch-to-modern-ui', 'href') || '');
+          return (
+            href.includes(`/v2/#/apps/${compatApp}`) && href.includes(`cluster=${compatCluster}`)
+          );
+        },
+        {
+          timeoutMs: 12_000,
+          label: `legacy #switch-to-modern-ui href preserves ${compatApp} + ${compatCluster}`,
+        },
       );
       browser.click('#switch-to-modern-ui');
-      await pollUntil(async () => browser.getUrl().includes('/v2/#/apps/SampleApp'), {
-        timeoutMs: 15_000,
-        label: 'navigate from legacy config.html directly to /v2/#/apps/SampleApp',
-      });
-      await browser.waitForTestId('namespace-item-application', 15_000);
+      await pollUntil(
+        async () => {
+          const url = decodeURIComponent(browser.getUrl());
+          return (
+            url.includes(`/v2/#/apps/${compatApp}`) && url.includes(`cluster=${compatCluster}`)
+          );
+        },
+        {
+          timeoutMs: 15_000,
+          label: `navigate from legacy config.html directly to /v2/#/apps/${compatApp} (${compatCluster})`,
+        },
+      );
+      await browser.waitForTestId(`cluster-item-${compatCluster}`, 15_000);
+      await pollUntil(
+        async () =>
+          browser.eval(
+            `document.querySelector(${JSON.stringify(testid(`cluster-item-${compatCluster}`))})?.getAttribute('aria-current') === 'true'`,
+          ),
+        { timeoutMs: 12_000, label: `Modern Workbench active cluster is ${compatCluster}` },
+      );
       await browser.waitForTestId('user-menu', 15_000);
     },
   );
@@ -535,6 +605,47 @@ export async function runAuthThemeSuite(browser, cfg) {
         label: 'navigate from legacy /signin to /v2/signin',
       });
       await browser.waitForTestId('login-submit-btn', 15_000);
+    },
+  );
+
+  await step(
+    'Unauthenticated deep #hash URL is restored back to exact app & cluster after login',
+    async () => {
+      const deepTarget = `${cfg.portalBaseUrl}#/apps/${encodeURIComponent(compatApp)}?env=LOCAL&cluster=${encodeURIComponent(compatCluster)}`;
+      browser.open(deepTarget);
+      await pollUntil(async () => browser.getUrl().includes('/v2/signin'), {
+        timeoutMs: 15_000,
+        label: 'unauthenticated deep hash redirects to /v2/signin',
+      });
+      await browser.waitForTestId('login-submit-btn', 15_000);
+      await pollUntil(async () => browser.isEnabled(testid('login-submit-btn')), {
+        timeoutMs: 10_000,
+        label: 'login submit enabled for deep hash restore',
+      });
+      browser.fill('input[name="username"]', cfg.username);
+      browser.fill('input[name="password"]', cfg.password);
+      browser.clickTestId('login-submit-btn');
+
+      await pollUntil(
+        async () => {
+          const url = decodeURIComponent(browser.getUrl());
+          return (
+            url.includes(`/v2/#/apps/${compatApp}`) && url.includes(`cluster=${compatCluster}`)
+          );
+        },
+        {
+          timeoutMs: 20_000,
+          label: `post-login hash restored to /v2/#/apps/${compatApp} (${compatCluster})`,
+        },
+      );
+      await browser.waitForTestId(`cluster-item-${compatCluster}`, 15_000);
+      await pollUntil(
+        async () =>
+          browser.eval(
+            `document.querySelector(${JSON.stringify(testid(`cluster-item-${compatCluster}`))})?.getAttribute('aria-current') === 'true'`,
+          ),
+        { timeoutMs: 12_000, label: `restored active cluster is ${compatCluster}` },
+      );
     },
   );
 }

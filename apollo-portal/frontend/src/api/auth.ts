@@ -13,11 +13,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { apiRequest } from '@/api/client';
+import { ApiError, apiRequest, resetSignInRedirectLatch } from '@/api/client';
 import type { OpenUserInfoDTO, PageSettingDTO, PermissionResultDTO } from '@/api/types';
 
-export function fetchCurrentUser(): Promise<OpenUserInfoDTO> {
-  return apiRequest<OpenUserInfoDTO>('/openapi/v1/user');
+export function isForbiddenError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 401);
+}
+
+export async function fetchCurrentUser(): Promise<OpenUserInfoDTO> {
+  const user = await apiRequest<OpenUserInfoDTO>('/openapi/v1/user');
+  resetSignInRedirectLatch();
+  return user;
 }
 
 export function searchUsers(keyword: string, limit = 20): Promise<OpenUserInfoDTO[]> {
@@ -56,6 +62,22 @@ export function checkAppPermission(
   );
 }
 
+export async function resolveAppPermission(
+  appId: string,
+  permissionType: 'CreateNamespace' | 'CreateCluster' | 'AssignRole' | 'ManageAppMaster',
+  userId: string,
+): Promise<boolean> {
+  try {
+    const res = await checkAppPermission(appId, permissionType, userId);
+    return Boolean(res?.hasPermission);
+  } catch (err) {
+    if (isForbiddenError(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 export async function checkNamespaceEffectivePermission(params: {
   appId: string;
   env: string;
@@ -84,5 +106,16 @@ export async function checkNamespaceEffectivePermission(params: {
     ),
   ]);
 
-  return results.some((r) => r.status === 'fulfilled' && r.value?.hasPermission === true);
+  if (results.some((r) => r.status === 'fulfilled' && r.value?.hasPermission === true)) {
+    return true;
+  }
+
+  const transientFailure = results.find(
+    (r): r is PromiseRejectedResult => r.status === 'rejected' && !isForbiddenError(r.reason),
+  );
+  if (transientFailure) {
+    throw transientFailure.reason;
+  }
+
+  return false;
 }

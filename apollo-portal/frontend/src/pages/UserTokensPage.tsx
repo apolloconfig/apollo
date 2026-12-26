@@ -57,6 +57,7 @@ import { useTranslation } from 'react-i18next';
 import { fetchAllApps } from '@/api/apps';
 import { checkRootPermission } from '@/api/auth';
 import { fetchEnvs } from '@/api/config';
+import { queryKeys } from '@/api/queryKeys';
 import {
   adminDeleteUserToken,
   adminFetchUserTokens,
@@ -176,14 +177,14 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
   }, [adminMode]);
 
   const { data: rootPerm, isLoading: permLoading } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });
   const isSuperAdmin = Boolean(rootPerm?.hasPermission);
 
   const { data: capabilities } = useQuery({
-    queryKey: ['user-token-capabilities'],
+    queryKey: queryKeys.userTokenCapabilities(),
     queryFn: fetchUserTokenCapabilities,
     enabled: Boolean(currentUser?.userId),
   });
@@ -192,9 +193,11 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
     data: myTokens = [],
     isLoading: myTokensLoading,
     isFetching: myTokensFetching,
+    isError: myTokensError,
+    error: myTokensErrObj,
     refetch: refetchMyTokens,
   } = useQuery({
-    queryKey: ['user-tokens', 'my'],
+    queryKey: queryKeys.userTokensMy(),
     queryFn: fetchMyUserTokens,
     enabled: Boolean(currentUser?.userId),
   });
@@ -203,9 +206,11 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
     data: adminTokens = [],
     isLoading: adminTokensLoading,
     isFetching: adminTokensFetching,
+    isError: adminTokensError,
+    error: adminTokensErrObj,
     refetch: refetchAdminTokens,
   } = useQuery({
-    queryKey: ['user-tokens', 'admin', submittedAdminFilter],
+    queryKey: queryKeys.userTokensAdmin(submittedAdminFilter),
     queryFn: () =>
       adminFetchUserTokens({
         userId: submittedAdminFilter.userId || undefined,
@@ -215,13 +220,13 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
   });
 
   const { data: allApps = [] } = useQuery({
-    queryKey: ['apps', 'all'],
+    queryKey: queryKeys.appsAll(),
     queryFn: fetchAllApps,
     enabled: createOpen,
   });
 
   const { data: allEnvs = [] } = useQuery({
-    queryKey: ['envs'],
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
     enabled: createOpen,
   });
@@ -262,7 +267,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
         tokenValue: created.tokenValue,
         expires: created.expires,
       });
-      void queryClient.invalidateQueries({ queryKey: ['user-tokens'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userTokensRoot() });
     },
     onError: (err: Error) => {
       message.error(err.message || t('tokensAudit.common.requestFailed'));
@@ -281,7 +286,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
         tokenValue: rotated.tokenValue,
         expires: rotated.expires,
       });
-      void queryClient.invalidateQueries({ queryKey: ['user-tokens'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userTokensRoot() });
     },
     onError: (err: Error) => {
       message.error(err.message || t('tokensAudit.common.requestFailed'));
@@ -292,7 +297,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
     mutationFn: (tokenId: number) => revokeUserToken(tokenId),
     onSuccess: () => {
       message.success(t('tokensAudit.userTokens.revokeSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['user-tokens'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userTokensRoot() });
     },
     onError: (err: Error) => {
       message.error(err.message || t('tokensAudit.common.requestFailed'));
@@ -303,7 +308,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
     mutationFn: (tokenId: number) => deleteUserToken(tokenId),
     onSuccess: () => {
       message.success(t('tokensAudit.userTokens.deleteSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['user-tokens'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userTokensRoot() });
     },
     onError: (err: Error) => {
       message.error(err.message || t('tokensAudit.common.requestFailed'));
@@ -314,7 +319,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
     mutationFn: (tokenId: number) => adminRevokeUserToken(tokenId),
     onSuccess: () => {
       message.success(t('tokensAudit.userTokens.revokeSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['user-tokens'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userTokensRoot() });
     },
     onError: (err: Error) => {
       message.error(err.message || t('tokensAudit.common.requestFailed'));
@@ -325,7 +330,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
     mutationFn: (tokenId: number) => adminDeleteUserToken(tokenId),
     onSuccess: () => {
       message.success(t('tokensAudit.userTokens.deleteSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['user-tokens'] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.userTokensRoot() });
     },
     onError: (err: Error) => {
       message.error(err.message || t('tokensAudit.common.requestFailed'));
@@ -764,6 +769,23 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
         </Space>
       </div>
 
+      {myTokensError && (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={
+            myTokensErrObj instanceof Error ? myTokensErrObj.message : t('errors.requestFailed')
+          }
+          action={
+            <Button size="small" onClick={() => void refetchMyTokens()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="my-tokens-error-alert"
+        />
+      )}
+
       <div className="apollo-surface rounded-xl p-4">
         <Table<OpenUserTokenSummary>
           data-testid="my-tokens-table"
@@ -856,6 +878,25 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
           {t('common.refresh')}
         </Button>
       </div>
+
+      {adminTokensError && (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={
+            adminTokensErrObj instanceof Error
+              ? adminTokensErrObj.message
+              : t('errors.requestFailed')
+          }
+          action={
+            <Button size="small" onClick={() => void refetchAdminTokens()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="admin-tokens-error-alert"
+        />
+      )}
 
       <div className="apollo-surface rounded-xl p-4">
         <Table<OpenUserTokenSummary>

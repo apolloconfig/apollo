@@ -57,6 +57,7 @@ import { getLegacyUiUrl, getLogoutUrl } from '@/api/client';
 import type { OpenUserInfoDTO } from '@/api/types';
 import { ApolloLogo } from '@/components/ApolloLogo';
 import { ThemeLangControls } from '@/components/ThemeLangControls';
+import { useUnsavedChanges } from '@/contexts/UnsavedChangesContext';
 import type { ThemePreset } from '@/theme/presets';
 
 const { Header, Sider, Content } = Layout;
@@ -111,6 +112,7 @@ export function AppShell({
   const { token } = theme.useToken();
   const navigate = useNavigate();
   const location = useLocation();
+  const { confirmExternalNavigation } = useUnsavedChanges();
   const [collapsed, setCollapsed] = useState(false);
 
   // Global Cmd+K / Ctrl+K listener
@@ -375,7 +377,9 @@ export function AppShell({
         danger: true,
         label: t('common.logout'),
         onClick: () => {
-          window.location.href = getLogoutUrl();
+          confirmExternalNavigation(() => {
+            window.location.href = getLogoutUrl();
+          });
         },
       },
     ],

@@ -22,6 +22,7 @@ import {
 } from '@ant-design/icons';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Alert,
   Button,
   Empty,
   Input,
@@ -37,8 +38,9 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { invalidateNamespaceData, queryKeys } from '@/api/queryKeys';
 import { fetchActiveReleases, fetchReleaseById, fetchReleaseHistories } from '@/api/releases';
-import type { ConfigFormat, ReleaseHistoryBO } from '@/api/types';
+import type { ConfigFormat, OpenReleaseDTO, ReleaseHistoryBO } from '@/api/types';
 import { MonacoDiffViewer } from '@/components/MonacoConfigEditor';
 import { RollbackDiffModal } from '@/components/RollbackDiffModal';
 import type { ThemePreset } from '@/theme/presets';
@@ -67,11 +69,14 @@ interface HistoryPageCursor {
   branchPage: number;
   parentDone: boolean;
   branchDone: boolean;
+  /** When true, the next fetch retries only the failed branch page without advancing parentPage. */
+  retryBranchOnly?: boolean;
 }
 
 interface HistoryPageResult {
   items: ReleaseHistoryBO[];
   nextCursor?: HistoryPageCursor;
+  branchError?: string;
 }
 
 const INITIAL_CURSOR: HistoryPageCursor = {
@@ -84,6 +89,7 @@ const INITIAL_CURSOR: HistoryPageCursor = {
 
 const HISTORY_PAGE_SIZE = 50;
 const BRANCH_SCAN_PAGES_PER_BATCH = 5;
+const EMPTY_RELEASES: OpenReleaseDTO[] = [];
 
 function getOperationMeta(
   op: number,
@@ -125,9 +131,12 @@ async function fetchBranchHistoryBatch(params: {
 
   let nextBranchPage = cursor.branchPage;
   let branchDone = cursor.branchDone;
+  let branchError: string | undefined;
   const branchOwn: ReleaseHistoryBO[] = [];
 
   // ReleaseService.rollbackTo stores gray rollback records under the branch cluster.
+  // Never mark branchDone=true on a transient fetch error; preserve the failed branchPage
+  // cursor so the user can explicitly retry the exact failed page without losing records.
   if (!branchDone) {
     try {
       const batch = await fetchReleaseHistories({
@@ -143,41 +152,45 @@ async function fetchBranchHistoryBatch(params: {
       if (batch.length < HISTORY_PAGE_SIZE) {
         branchDone = true;
       }
-    } catch {
-      branchDone = true;
+    } catch (err) {
+      branchError = err instanceof Error ? err.message : 'Failed to load branch history';
     }
   }
 
   // ReleaseService.branchRelease stores gray publish records under the parent cluster.
   // Scan parent cluster pages incrementally per batch with NO hard page cap so users can
   // always load older branch records via "Load More History".
+  // Skip parent scanning when retrying a previously failed branch page so parent pagination
+  // does not advance unexpectedly on Retry.
   let nextParentPage = cursor.parentPage;
   let parentDone = cursor.parentDone;
   const parentMatched: ReleaseHistoryBO[] = [];
 
-  for (
-    let scanned = 0;
-    !parentDone &&
-    scanned < BRANCH_SCAN_PAGES_PER_BATCH &&
-    parentMatched.length < HISTORY_PAGE_SIZE;
-    scanned += 1
-  ) {
-    const batch = await fetchReleaseHistories({
-      env,
-      appId,
-      clusterName: parentClusterName,
-      namespaceName,
-      page: nextParentPage,
-      size: HISTORY_PAGE_SIZE,
-    });
-    for (const entry of batch) {
-      if (entry.branchName === branchName) {
-        parentMatched.push(entry);
+  if (!cursor.retryBranchOnly) {
+    for (
+      let scanned = 0;
+      !parentDone &&
+      scanned < BRANCH_SCAN_PAGES_PER_BATCH &&
+      parentMatched.length < HISTORY_PAGE_SIZE;
+      scanned += 1
+    ) {
+      const batch = await fetchReleaseHistories({
+        env,
+        appId,
+        clusterName: parentClusterName,
+        namespaceName,
+        page: nextParentPage,
+        size: HISTORY_PAGE_SIZE,
+      });
+      for (const entry of batch) {
+        if (entry.branchName === branchName) {
+          parentMatched.push(entry);
+        }
       }
-    }
-    nextParentPage += 1;
-    if (batch.length < HISTORY_PAGE_SIZE) {
-      parentDone = true;
+      nextParentPage += 1;
+      if (batch.length < HISTORY_PAGE_SIZE) {
+        parentDone = true;
+      }
     }
   }
 
@@ -190,11 +203,13 @@ async function fetchBranchHistoryBatch(params: {
           branchPage: nextBranchPage,
           parentDone,
           branchDone,
+          retryBranchOnly: Boolean(branchError),
         };
 
   return {
     items: [...parentMatched, ...branchOwn],
     nextCursor,
+    branchError,
   };
 }
 
@@ -223,12 +238,14 @@ export function ReleaseHistoryTab({
   const {
     data: historyPages,
     isLoading,
+    isError: historyError,
+    error: historyErrorObj,
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
     refetch,
   } = useInfiniteQuery({
-    queryKey: ['release-histories', env, appId, clusterName, namespaceName, branchName ?? 'master'],
+    queryKey: queryKeys.releaseHistories(env, appId, clusterName, namespaceName, branchName),
     initialPageParam: INITIAL_CURSOR,
     queryFn: async ({ pageParam }): Promise<HistoryPageResult> => {
       if (branchName) {
@@ -260,6 +277,12 @@ export function ReleaseHistoryTab({
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
 
+  const latestBranchError = useMemo(() => {
+    const pages = historyPages?.pages;
+    if (!pages || pages.length === 0) return undefined;
+    return pages[pages.length - 1]?.branchError;
+  }, [historyPages]);
+
   const histories = useMemo(() => {
     const deduped = new Map<string, ReleaseHistoryBO>();
     for (const page of historyPages?.pages ?? []) {
@@ -280,8 +303,8 @@ export function ReleaseHistoryTab({
     });
   }, [historyPages]);
 
-  const { data: activeReleases = [], refetch: refetchActive } = useQuery({
-    queryKey: ['active-releases', env, appId, activeCluster, namespaceName, 0, 5],
+  const { data: activeReleases = EMPTY_RELEASES, refetch: refetchActive } = useQuery({
+    queryKey: queryKeys.activeReleases(env, appId, activeCluster, namespaceName, 0, 5),
     queryFn: () =>
       fetchActiveReleases({
         env,
@@ -308,7 +331,7 @@ export function ReleaseHistoryTab({
   }, [inspectTarget]);
 
   const { data: baseRelease, isLoading: baseReleaseLoading } = useQuery({
-    queryKey: ['release', env, inspectBaseId],
+    queryKey: queryKeys.release(env, inspectBaseId),
     queryFn: () => fetchReleaseById(env, inspectBaseId),
     enabled: Boolean(inspectTarget && inspectBaseId > 0),
   });
@@ -474,17 +497,13 @@ export function ReleaseHistoryTab({
   const handleRefresh = () => {
     void refetch();
     void refetchActive();
-    void queryClient.invalidateQueries({
-      queryKey: ['active-releases', env, appId, activeCluster, namespaceName],
+    void invalidateNamespaceData(queryClient, {
+      env,
+      appId,
+      clusterName,
+      namespaceName,
+      branchName,
     });
-    void queryClient.invalidateQueries({
-      queryKey: ['release-histories', env, appId, clusterName, namespaceName],
-    });
-    if (branchName) {
-      void queryClient.invalidateQueries({
-        queryKey: ['release-histories', env, appId, branchName, namespaceName],
-      });
-    }
   };
 
   return (
@@ -525,6 +544,48 @@ export function ReleaseHistoryTab({
         </Space>
       </div>
 
+      {latestBranchError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="release-history-branch-error-alert"
+          title={t('history.branchHistoryReadError')}
+          description={latestBranchError}
+          action={
+            <Button
+              size="small"
+              loading={isFetchingNextPage}
+              onClick={() => void fetchNextPage()}
+              data-testid="release-history-branch-retry-btn"
+            >
+              {t('errors.retryBtn')}
+            </Button>
+          }
+        />
+      )}
+
+      {historyError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="release-history-error-alert"
+          title={t('errors.loadDataFailed')}
+          description={historyErrorObj instanceof Error ? historyErrorObj.message : undefined}
+          action={
+            <Button
+              size="small"
+              loading={isFetchingNextPage}
+              onClick={() =>
+                void (histories.length > 0 && hasNextPage ? fetchNextPage() : refetch())
+              }
+              data-testid="release-history-retry-btn"
+            >
+              {t('errors.retryBtn')}
+            </Button>
+          }
+        />
+      )}
+
       <Table<ReleaseHistoryBO>
         rowKey="id"
         loading={isLoading}
@@ -538,7 +599,7 @@ export function ReleaseHistoryTab({
         }}
         locale={{
           emptyText:
-            histories.length === 0 && hasNextPage ? (
+            histories.length === 0 && hasNextPage && !latestBranchError ? (
               <Empty
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
                 description={t('history.sparseBatchEmpty')}
@@ -564,7 +625,7 @@ export function ReleaseHistoryTab({
           <Typography.Text type="secondary" className="text-xs apollo-mono">
             {t('history.loadedHistoryCount', { count: histories.length })}
           </Typography.Text>
-          {hasNextPage ? (
+          {hasNextPage && !latestBranchError ? (
             <Button
               size="small"
               loading={isFetchingNextPage}
@@ -573,11 +634,11 @@ export function ReleaseHistoryTab({
             >
               {t('history.loadMoreHistory')}
             </Button>
-          ) : (
+          ) : !latestBranchError ? (
             <Typography.Text type="secondary" className="text-xs">
               {t('history.allHistoryLoaded')}
             </Typography.Text>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -625,6 +686,9 @@ export function ReleaseHistoryTab({
         open={Boolean(rollbackTarget)}
         onClose={() => setRollbackTarget(null)}
         env={env}
+        appId={appId}
+        clusterName={activeCluster}
+        namespaceName={namespaceName}
         format={format}
         currentActiveRelease={currentActiveRelease}
         targetReleaseId={rollbackTarget?.releaseId}

@@ -29,8 +29,9 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
-import { saveNamespaceText, validateNamespaceSyntax } from '@/api/config';
+import { createItem, saveNamespaceText, validateNamespaceSyntax } from '@/api/config';
 import { fetchAssociatedPublicNamespace } from '@/api/phase2';
+import { queryKeys } from '@/api/queryKeys';
 import type { OpenNamespaceDTO } from '@/api/types';
 import { MonacoCodeEditor } from '@/components/MonacoConfigEditor';
 import type { ThemePreset } from '@/theme/presets';
@@ -53,6 +54,7 @@ interface ConfigTextTabProps {
   canModify?: boolean;
   lockedByOther: boolean;
   onSaved: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function ConfigTextTab({
@@ -65,26 +67,38 @@ export function ConfigTextTab({
   canModify = true,
   lockedByOther,
   onSaved,
+  onDirtyChange,
 }: ConfigTextTabProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const isReadOnly = lockedByOther || !canModify;
 
+  const namespaceScopeKey = `${env}::${appId}::${clusterName}::${namespace.namespaceName}`;
+  const hasActiveContentItem = useMemo(
+    () =>
+      Boolean((namespace.items ?? []).some((i) => i.key === 'content' && !i.extendInfo?.isDeleted)),
+    [namespace.items],
+  );
   const rawServerText = useMemo(() => extractNamespaceSourceText(namespace), [namespace]);
   const serverText =
-    rawServerText === '' && fallbackInitialText !== undefined ? fallbackInitialText : rawServerText;
+    !hasActiveContentItem && rawServerText === '' && fallbackInitialText !== undefined
+      ? fallbackInitialText
+      : rawServerText;
+
   const [draftText, setDraftText] = useState(serverText);
   const [syntaxFeedback, setSyntaxFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const draftRevisionRef = useRef(0);
+  const lastSyncedRevisionRef = useRef(0);
+  const lastScopeKeyRef = useRef(namespaceScopeKey);
 
   const parentAppId = namespace.extendInfo?.parentAppId;
   const isLinkedNamespace = Boolean(namespace.isPublic && parentAppId && parentAppId !== appId);
 
   const { data: parentNamespace } = useQuery({
-    queryKey: ['associated-public-ns', env, appId, clusterName, namespace.namespaceName],
+    queryKey: queryKeys.associatedPublicNs(env, appId, clusterName, namespace.namespaceName),
     queryFn: () =>
       fetchAssociatedPublicNamespace({
         env,
@@ -100,15 +114,48 @@ export function ConfigTextTab({
     [parentNamespace],
   );
 
+  // Sync draftText when switching namespaces, OR when serverText refreshes on the SAME
+  // namespace and no newer local edits have been typed since the last synced revision.
   useEffect(() => {
-    draftRevisionRef.current += 1;
-    setDraftText(serverText);
-    setSyntaxFeedback(null);
-  }, [serverText]);
+    const scopeChanged = lastScopeKeyRef.current !== namespaceScopeKey;
+    if (scopeChanged) {
+      lastScopeKeyRef.current = namespaceScopeKey;
+      draftRevisionRef.current += 1;
+      lastSyncedRevisionRef.current = draftRevisionRef.current;
+      setDraftText(serverText);
+      setSyntaxFeedback(null);
+      return;
+    }
+
+    if (draftRevisionRef.current <= lastSyncedRevisionRef.current) {
+      setDraftText(serverText);
+      setSyntaxFeedback(null);
+    }
+  }, [namespaceScopeKey, serverText]);
 
   const isDirty = draftText !== serverText;
   const lineCount = draftText ? draftText.split('\n').length : 0;
   const normalizedFormat = normalizeFormat(namespace.format);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
 
   const validateMutation = useMutation({
     mutationFn: async (revision: number) => {
@@ -137,17 +184,42 @@ export function ConfigTextTab({
   });
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      saveNamespaceText({
-        env,
-        appId,
-        clusterName,
-        namespaceName: namespace.namespaceName,
-        configText: draftText,
-        format: normalizedFormat,
-      }),
-    onSuccess: () => {
-      setSyntaxFeedback(null);
+    mutationFn: async (vars: { text: string; submittedRevision: number }) => {
+      // Apollo's FileTextResolver treats `updateItemsByText("")` as a silent no-op when
+      // a non-properties namespace/branch has no active `content` item yet. Persist an
+      // explicit empty `content` item via createItem so clearing inherited master text
+      // on a gray branch creates a real publishable override.
+      if (!isPropertiesFormat(normalizedFormat) && vars.text === '' && !hasActiveContentItem) {
+        await createItem({
+          env,
+          appId,
+          clusterName,
+          namespaceName: namespace.namespaceName,
+          key: 'content',
+          value: '',
+          type: 0,
+          comment: '',
+        });
+      } else {
+        await saveNamespaceText({
+          env,
+          appId,
+          clusterName,
+          namespaceName: namespace.namespaceName,
+          configText: vars.text,
+          format: normalizedFormat,
+        });
+      }
+      return vars.submittedRevision;
+    },
+    onSuccess: (submittedRevision) => {
+      // Only mark revisions up to `submittedRevision` as synced; if the user kept typing
+      // while the save request was in flight, `draftRevisionRef.current > submittedRevision`
+      // preserves their newer edits across the subsequent refetch.
+      lastSyncedRevisionRef.current = Math.max(lastSyncedRevisionRef.current, submittedRevision);
+      if (draftRevisionRef.current === submittedRevision) {
+        setSyntaxFeedback(null);
+      }
       message.success(t('configText.saveSuccess'));
       onSaved();
     },
@@ -171,7 +243,7 @@ export function ConfigTextTab({
             {t('configText.lineCount', { count: lineCount })}
           </Typography.Text>
           {isDirty && (
-            <Tag color="processing" className="m-0 text-xs">
+            <Tag color="processing" className="m-0 text-xs" data-testid="source-unsaved-tag">
               {t('configText.unsavedIndicator')}
             </Tag>
           )}
@@ -184,6 +256,7 @@ export function ConfigTextTab({
               icon={<UndoOutlined />}
               onClick={() => {
                 draftRevisionRef.current += 1;
+                lastSyncedRevisionRef.current = draftRevisionRef.current;
                 setDraftText(serverText);
                 setSyntaxFeedback(null);
               }}
@@ -207,7 +280,12 @@ export function ConfigTextTab({
               icon={<SaveOutlined />}
               disabled={isReadOnly || !isDirty}
               loading={saveMutation.isPending}
-              onClick={() => saveMutation.mutate()}
+              onClick={() =>
+                saveMutation.mutate({
+                  text: draftText,
+                  submittedRevision: draftRevisionRef.current,
+                })
+              }
               data-testid="save-text-btn"
             >
               {t('configText.saveChanges')}

@@ -15,9 +15,56 @@
  */
 import type { ApiErrorPayload } from '@/api/types';
 
-let cachedPrefixPath = '';
+function inferPrefixPathFromLocation(): string {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  const pathname = window.location.pathname;
+  const stripped = pathname.replace(/\/v2(?:\/(?:index\.html|signin|login))?\/?$/, '');
+  if (stripped === pathname) {
+    return '';
+  }
+  return stripped.replace(/\/+$/, '');
+}
+
+let cachedPrefixPath = inferPrefixPathFromLocation();
 let prefixLoaded = false;
 let redirectingToSignIn = false;
+
+export function resetSignInRedirectLatch(): void {
+  redirectingToSignIn = false;
+}
+
+const POST_LOGIN_HASH_KEY = 'apollo.portal.postLoginHash';
+
+function isRestorableHash(rawHash: string): boolean {
+  if (!rawHash?.startsWith('#/')) return false;
+  const path = rawHash.slice(1).split('?')[0];
+  if (!path || path === '/' || path === '/signin' || path === '/login') {
+    return false;
+  }
+  return true;
+}
+
+export function savePostLoginHash(rawHash: string = window.location.hash): void {
+  if (!isRestorableHash(rawHash)) return;
+  try {
+    window.sessionStorage.setItem(POST_LOGIN_HASH_KEY, rawHash);
+  } catch {
+    // sessionStorage may be unavailable in restricted contexts
+  }
+}
+
+export function consumePostLoginHash(): string | null {
+  try {
+    const saved = window.sessionStorage.getItem(POST_LOGIN_HASH_KEY);
+    if (!saved) return null;
+    window.sessionStorage.removeItem(POST_LOGIN_HASH_KEY);
+    return isRestorableHash(saved) ? saved.slice(1) : null;
+  } catch {
+    return null;
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -65,9 +112,17 @@ export function getPortalEntryUrl(): string {
   return buildUrl('/v2/');
 }
 
+function getDevPortalBase(): string {
+  const base =
+    typeof __APOLLO_DEV_PORTAL_URL__ === 'string' && __APOLLO_DEV_PORTAL_URL__
+      ? __APOLLO_DEV_PORTAL_URL__
+      : 'http://127.0.0.1:8070';
+  return base.replace(/\/+$/, '');
+}
+
 export function getLegacySignInUrl(): string {
   if (import.meta.env.DEV) {
-    return 'http://127.0.0.1:8070/signin';
+    return `${getDevPortalBase()}/signin`;
   }
   return buildUrl('/signin');
 }
@@ -78,9 +133,9 @@ export function getLogoutUrl(): string {
 
 export function getLegacyUiUrl(): string {
   if (import.meta.env.DEV) {
-    return 'http://127.0.0.1:8070/';
+    return `${getDevPortalBase()}/`;
   }
-  return cachedPrefixPath ? `${cachedPrefixPath}/` : '../';
+  return buildUrl('/');
 }
 
 export function encodeBase64UrlKey(key: string): string {
@@ -90,15 +145,6 @@ export function encodeBase64UrlKey(key: string): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function inferPrefixPathFromLocation(): string {
-  const pathname = window.location.pathname;
-  const stripped = pathname.replace(/\/v2(?:\/(?:index\.html|signin|login))?\/?$/, '');
-  if (stripped === pathname) {
-    return '';
-  }
-  return stripped.replace(/\/+$/, '');
 }
 
 export async function loadPrefixPath(): Promise<string> {
@@ -205,6 +251,7 @@ export async function loadSignInCsrfToken(): Promise<CsrfTokenPayload> {
 function redirectToSignIn(): never {
   if (!redirectingToSignIn && !isOnSignInPage()) {
     redirectingToSignIn = true;
+    savePostLoginHash();
     window.location.href = getSignInUrl();
   }
   throw new ApiError('Unauthorized', 401);
@@ -310,6 +357,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   try {
     return JSON.parse(text) as T;
   } catch {
-    return text as T;
+    throw new ApiError(
+      `Invalid JSON response (HTTP ${response.status}): ${text.slice(0, 200)}`,
+      response.status,
+    );
   }
 }

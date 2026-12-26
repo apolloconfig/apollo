@@ -65,15 +65,15 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 import { fetchAllApps } from '@/api/apps';
 import { checkRootPermission, fetchCurrentUser, searchUsers } from '@/api/auth';
 import { ApiError } from '@/api/client';
 import { fetchEnvs } from '@/api/config';
+import { invalidateAppMetadata, invalidateAppTopology, queryKeys } from '@/api/queryKeys';
 import {
-  type AppNamespaceDeletionCheckDTO,
   type AppNamespaceDeletionCheckEnvDTO,
   allowAppMasterManageRole,
   changeLocalUserEnabled,
@@ -168,7 +168,7 @@ function UserSearchSelect({
   }, [keyword]);
 
   const { data: users = [], isFetching } = useQuery({
-    queryKey: ['system-admin', 'user-search', debouncedKeyword],
+    queryKey: queryKeys.systemAdminUserSearch(debouncedKeyword),
     queryFn: () => searchUsers(debouncedKeyword, 50),
     staleTime: 15_000,
   });
@@ -237,7 +237,7 @@ function UsersTab({
     refetch,
     isFetching,
   } = useQuery({
-    queryKey: ['system-admin', 'users'],
+    queryKey: queryKeys.systemAdminUsers(),
     queryFn: () => listLocalUsers({ keyword: '', includeInactiveUsers: true, limit: 1000 }),
     enabled: isSuperAdmin,
   });
@@ -654,17 +654,17 @@ function SystemRolesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
     isLoading: createAppUsersLoading,
     refetch: refetchCreateAppUsers,
   } = useQuery({
-    queryKey: ['system-admin', 'roles', 'create-application'],
+    queryKey: queryKeys.systemAdminCreateAppRoleUsers(),
     queryFn: fetchCreateApplicationRoleUsers,
   });
 
   const { data: manageMasterLimit } = useQuery({
-    queryKey: ['system-admin', 'roles', 'manage-app-master-limit'],
+    queryKey: queryKeys.systemAdminManageAppMasterLimit(),
     queryFn: fetchManageAppMasterLimitStatus,
   });
 
   const { data: allApps = [] } = useQuery({
-    queryKey: ['apps', 'all'],
+    queryKey: queryKeys.appsAll(),
     queryFn: fetchAllApps,
     staleTime: 60_000,
   });
@@ -682,7 +682,7 @@ function SystemRolesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
       message.success(t('systemAdmin.roles.grantSuccess', { userId }));
       setSelectedCreateAppUser(undefined);
       void queryClient.invalidateQueries({
-        queryKey: ['system-admin', 'roles', 'create-application'],
+        queryKey: queryKeys.systemAdminCreateAppRoleUsers(),
       });
     },
     onError: (err: Error) => {
@@ -695,7 +695,7 @@ function SystemRolesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
     onSuccess: (_, userId) => {
       message.success(t('systemAdmin.roles.revokeSuccess', { userId }));
       void queryClient.invalidateQueries({
-        queryKey: ['system-admin', 'roles', 'create-application'],
+        queryKey: queryKeys.systemAdminCreateAppRoleUsers(),
       });
     },
     onError: (err: Error) => {
@@ -1140,7 +1140,7 @@ function ServerConfigTab() {
   const [useCustomCluster, setUseCustomCluster] = useState(false);
 
   const { data: envs = [], isLoading: envsLoading } = useQuery({
-    queryKey: ['envs'],
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
     staleTime: 60_000,
   });
@@ -1157,7 +1157,7 @@ function ServerConfigTab() {
     isFetching: portalFetching,
     refetch: refetchPortal,
   } = useQuery({
-    queryKey: ['system-admin', 'server-config', 'portal-db'],
+    queryKey: queryKeys.systemAdminPortalDbConfigs(),
     queryFn: fetchPortalDBConfigs,
     enabled: dbMode === 'portal-db',
   });
@@ -1168,7 +1168,7 @@ function ServerConfigTab() {
     isFetching: configDbFetching,
     refetch: refetchConfigDb,
   } = useQuery({
-    queryKey: ['system-admin', 'server-config', 'config-db', selectedEnv],
+    queryKey: queryKeys.systemAdminConfigDbConfigs(selectedEnv),
     queryFn: () => fetchConfigDBConfigs(selectedEnv),
     enabled: dbMode === 'config-db' && Boolean(selectedEnv),
   });
@@ -1213,7 +1213,7 @@ function ServerConfigTab() {
       setEditingRow(null);
       form.resetFields();
       void queryClient.invalidateQueries({
-        queryKey: ['system-admin', 'server-config', 'portal-db'],
+        queryKey: queryKeys.systemAdminPortalDbConfigs(),
       });
     },
     onError: (err: Error) => {
@@ -1235,7 +1235,7 @@ function ServerConfigTab() {
       setEditingRow(null);
       form.resetFields();
       void queryClient.invalidateQueries({
-        queryKey: ['system-admin', 'server-config', 'config-db', env],
+        queryKey: queryKeys.systemAdminConfigDbConfigs(env),
       });
     },
     onError: (err: Error) => {
@@ -1248,7 +1248,7 @@ function ServerConfigTab() {
     onSuccess: (_, key) => {
       message.success(t('systemAdmin.serverConfig.deleteSuccess', { key }));
       void queryClient.invalidateQueries({
-        queryKey: ['system-admin', 'server-config', 'portal-db'],
+        queryKey: queryKeys.systemAdminPortalDbConfigs(),
       });
     },
     onError: (err: Error) => {
@@ -1262,7 +1262,7 @@ function ServerConfigTab() {
     onSuccess: (_, { env, key }) => {
       message.success(t('systemAdmin.serverConfig.deleteSuccess', { key }));
       void queryClient.invalidateQueries({
-        queryKey: ['system-admin', 'server-config', 'config-db', env],
+        queryKey: queryKeys.systemAdminConfigDbConfigs(env),
       });
     },
     onError: (err: Error) => {
@@ -1718,7 +1718,7 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
   const queryClient = useQueryClient();
 
   const { data: envs = [] } = useQuery({
-    queryKey: ['envs'],
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
     staleTime: 60_000,
   });
@@ -1753,11 +1753,13 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
       setInspectedApp(null);
       setAppConfirmText('');
       setAppIdInput('');
-      void queryClient.invalidateQueries({ queryKey: ['apps'] });
-      void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: (_data, _error, appId) => {
+      void invalidateAppMetadata(queryClient, appId);
+      void invalidateAppTopology(queryClient, { appId });
     },
   });
 
@@ -1803,73 +1805,100 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
     },
+    onSettled: (_data, _error, { env, appId, name }) => {
+      void invalidateAppTopology(queryClient, { appId, env, clusterName: name });
+    },
   });
 
-  // --- 3. Delete AppNamespace state (with deletion-check & ?recovery=true) ---
+  // --- 3. Delete AppNamespace state (declarative useQuery for lookup + /deletion-check) ---
   const [nsAppId, setNsAppId] = useState('');
   const [nsNameInput, setNsNameInput] = useState('');
-  const [inspectedAppNs, setInspectedAppNs] = useState<OpenAppNamespaceDTO | null>(null);
-  const [nsNotInPortal, setNsNotInPortal] = useState(false);
-  const [deletionCheck, setDeletionCheck] = useState<AppNamespaceDeletionCheckDTO | null>(null);
+  const [appNsTarget, setAppNsTarget] = useState<{
+    appId: string;
+    namespaceName: string;
+  } | null>(null);
+  const [inspectSeq, setInspectSeq] = useState(0);
   const [nsConfirmText, setNsConfirmText] = useState('');
-  const [nsInspecting, setNsInspecting] = useState(false);
-  const checkSeqRef = useRef(0);
 
   const resetAppNsState = () => {
-    checkSeqRef.current += 1;
-    setInspectedAppNs(null);
-    setNsNotInPortal(false);
-    setDeletionCheck(null);
+    setAppNsTarget(null);
     setNsConfirmText('');
   };
 
-  const runInspectAndCheckAppNs = async (targetAppId: string, targetNsName: string) => {
+  const triggerInspectAppNs = (targetAppId: string, targetNsName: string) => {
     const appId = targetAppId.trim();
     const namespaceName = targetNsName.trim();
     if (!appId || !namespaceName) return;
-
-    const seq = ++checkSeqRef.current;
-    setNsInspecting(true);
-    setInspectedAppNs(null);
-    setNsNotInPortal(false);
-    setDeletionCheck(null);
     setNsConfirmText('');
-
-    try {
-      const [lookupResult, checkResult] = await Promise.allSettled([
-        lookupAppNamespaceForDelete(appId, namespaceName),
-        checkAppNamespaceDeletion(appId, namespaceName),
-      ]);
-
-      if (seq !== checkSeqRef.current) return;
-
-      if (lookupResult.status === 'fulfilled' && lookupResult.value) {
-        setInspectedAppNs(lookupResult.value);
-        setNsNotInPortal(false);
-      } else if (lookupResult.status === 'rejected') {
-        const err = lookupResult.reason;
-        if (err instanceof ApiError && err.status === 400) {
-          setNsNotInPortal(true);
-        } else {
-          message.error(err instanceof Error ? err.message : t('errors.requestFailed'));
-        }
-      }
-
-      if (checkResult.status === 'fulfilled' && checkResult.value) {
-        setDeletionCheck(checkResult.value);
-        if (!checkResult.value.existsInPortal) {
-          setNsNotInPortal(true);
-        }
-      } else if (checkResult.status === 'rejected') {
-        const err = checkResult.reason;
-        message.error(err instanceof Error ? err.message : t('errors.requestFailed'));
-      }
-    } finally {
-      if (seq === checkSeqRef.current) {
-        setNsInspecting(false);
-      }
-    }
+    setAppNsTarget({ appId, namespaceName });
+    setInspectSeq((seq) => seq + 1);
   };
+
+  const appNsLookupQuery = useQuery({
+    queryKey: [
+      ...queryKeys.systemAdminDeleteInspectAppNs(
+        appNsTarget?.appId ?? '',
+        appNsTarget?.namespaceName ?? '',
+      ),
+      inspectSeq,
+    ],
+    queryFn: async (): Promise<{
+      existsInPortal: boolean;
+      appNamespace: OpenAppNamespaceDTO | null;
+    }> => {
+      try {
+        const result = await lookupAppNamespaceForDelete(
+          appNsTarget!.appId,
+          appNsTarget!.namespaceName,
+        );
+        return { existsInPortal: true, appNamespace: result ?? null };
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 400) {
+          return { existsInPortal: false, appNamespace: null };
+        }
+        throw err;
+      }
+    },
+    enabled: Boolean(appNsTarget),
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+  const deletionCheckQuery = useQuery({
+    queryKey: [
+      ...queryKeys.systemAdminDeleteInspectAppNsCheck(
+        appNsTarget?.appId ?? '',
+        appNsTarget?.namespaceName ?? '',
+      ),
+      inspectSeq,
+    ],
+    queryFn: () => checkAppNamespaceDeletion(appNsTarget!.appId, appNsTarget!.namespaceName),
+    enabled: Boolean(appNsTarget),
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+  const inspectedAppNs = appNsLookupQuery.data?.appNamespace ?? null;
+  const deletionCheck = deletionCheckQuery.data ?? null;
+  const lookupError = appNsLookupQuery.isError
+    ? appNsLookupQuery.error instanceof Error
+      ? appNsLookupQuery.error.message
+      : t('errors.requestFailed')
+    : null;
+  const deletionCheckError = deletionCheckQuery.isError
+    ? deletionCheckQuery.error instanceof Error
+      ? deletionCheckQuery.error.message
+      : t('errors.requestFailed')
+    : null;
+  const nsNotInPortal = Boolean(
+    appNsTarget &&
+      (appNsLookupQuery.data?.existsInPortal === false || deletionCheck?.existsInPortal === false),
+  );
+  const nsInspecting =
+    Boolean(appNsTarget) && (appNsLookupQuery.isFetching || deletionCheckQuery.isFetching);
+  const retryingDeletionCheck = Boolean(appNsTarget) && deletionCheckQuery.isFetching;
 
   const deleteAppNsMutation = useMutation({
     mutationFn: ({
@@ -1888,9 +1917,8 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
           : t('systemAdmin.deleteZone.appNsDeleted', { name: namespaceName }),
       );
       setNsConfirmText('');
-      void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
       if (recovery) {
-        void runInspectAndCheckAppNs(appId, namespaceName);
+        triggerInspectAppNs(appId, namespaceName);
       } else {
         resetAppNsState();
         setNsNameInput('');
@@ -1899,8 +1927,11 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
     onError: (err: Error, { appId, namespaceName, recovery }) => {
       message.error(err.message || t('errors.requestFailed'));
       if (recovery) {
-        void runInspectAndCheckAppNs(appId, namespaceName);
+        triggerInspectAppNs(appId, namespaceName);
       }
+    },
+    onSettled: (_data, _error, { appId }) => {
+      void invalidateAppTopology(queryClient, { appId });
     },
   });
 
@@ -1918,11 +1949,25 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
     [deletionCheck],
   );
 
-  const canNormalDeleteAppNs = Boolean(
+  const showNormalDeleteAppNs = Boolean(
     inspectedAppNs && (!deletionCheck || deletionCheck.existsInPortal),
   );
+  // Require a successful lookup + /deletion-check result before enabling app-wide Delete so
+  // partial deletion cannot proceed blindly when an env/check endpoint returns 503.
+  const canNormalDeleteAppNs = Boolean(
+    inspectedAppNs &&
+      !lookupError &&
+      deletionCheck &&
+      !deletionCheckError &&
+      !deletionCheckQuery.isFetching &&
+      deletionCheck.existsInPortal,
+  );
   const canRecoveryCleanupAppNs = Boolean(
-    deletionCheck && !deletionCheck.existsInPortal && remainingEnvs.length > 0,
+    deletionCheck &&
+      !deletionCheckError &&
+      !deletionCheckQuery.isFetching &&
+      !deletionCheck.existsInPortal &&
+      remainingEnvs.length > 0,
   );
   const activeAppNsTargetName = deletionCheck?.namespaceName ?? inspectedAppNs?.name ?? '';
   const activeAppNsTargetAppId = deletionCheck?.appId ?? inspectedAppNs?.appId ?? '';
@@ -2209,41 +2254,67 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
             icon={<SearchOutlined />}
             loading={nsInspecting}
             disabled={!nsAppId.trim() || !nsNameInput.trim()}
-            onClick={() => void runInspectAndCheckAppNs(nsAppId, nsNameInput)}
+            onClick={() => triggerInspectAppNs(nsAppId, nsNameInput)}
             data-testid="delete-appns-lookup-btn"
           >
             {t('systemAdmin.deleteZone.inspectAppNsBtn')}
           </Button>
         </div>
 
-        {(inspectedAppNs || deletionCheck || nsNotInPortal) && (
+        {(inspectedAppNs ||
+          deletionCheck ||
+          lookupError ||
+          deletionCheckError ||
+          nsNotInPortal) && (
           <div className="mt-4 flex flex-col gap-4" data-testid="delete-appns-inspected">
-            <Descriptions size="small" bordered column={{ xs: 1, sm: 3 }}>
-              <Descriptions.Item label={t('systemAdmin.deleteZone.portalStatusLabel')}>
-                <Tag
-                  color={nsNotInPortal ? 'warning' : 'processing'}
-                  data-testid="delete-appns-portal-status"
-                >
-                  {nsNotInPortal
-                    ? t('systemAdmin.deleteZone.portalAbsent')
-                    : t('systemAdmin.deleteZone.portalExists')}
-                </Tag>
-              </Descriptions.Item>
-              {inspectedAppNs && (
-                <>
-                  <Descriptions.Item label={t('systemAdmin.deleteZone.fieldFormat')}>
-                    <Tag className="apollo-mono m-0">{inspectedAppNs.format}</Tag>
-                  </Descriptions.Item>
-                  <Descriptions.Item label={t('systemAdmin.deleteZone.fieldVisibility')}>
-                    <Tag color={inspectedAppNs.isPublic ? 'blue' : 'default'} className="m-0">
-                      {inspectedAppNs.isPublic
-                        ? t('systemAdmin.deleteZone.publicTag')
-                        : t('systemAdmin.deleteZone.privateTag')}
-                    </Tag>
-                  </Descriptions.Item>
-                </>
-              )}
-            </Descriptions>
+            {lookupError && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="admin-appns-lookup-error-alert"
+                title={t('errors.lookupNamespaceFailedTitle')}
+                description={lookupError}
+                action={
+                  <Button
+                    size="small"
+                    loading={appNsLookupQuery.isFetching}
+                    onClick={() => void appNsLookupQuery.refetch()}
+                    data-testid="admin-appns-lookup-retry-btn"
+                  >
+                    {t('errors.retryBtn')}
+                  </Button>
+                }
+              />
+            )}
+
+            {(inspectedAppNs || nsNotInPortal) && (
+              <Descriptions size="small" bordered column={{ xs: 1, sm: 3 }}>
+                <Descriptions.Item label={t('systemAdmin.deleteZone.portalStatusLabel')}>
+                  <Tag
+                    color={nsNotInPortal ? 'warning' : 'processing'}
+                    data-testid="delete-appns-portal-status"
+                  >
+                    {nsNotInPortal
+                      ? t('systemAdmin.deleteZone.portalAbsent')
+                      : t('systemAdmin.deleteZone.portalExists')}
+                  </Tag>
+                </Descriptions.Item>
+                {inspectedAppNs && (
+                  <>
+                    <Descriptions.Item label={t('systemAdmin.deleteZone.fieldFormat')}>
+                      <Tag className="apollo-mono m-0">{inspectedAppNs.format}</Tag>
+                    </Descriptions.Item>
+                    <Descriptions.Item label={t('systemAdmin.deleteZone.fieldVisibility')}>
+                      <Tag color={inspectedAppNs.isPublic ? 'blue' : 'default'} className="m-0">
+                        {inspectedAppNs.isPublic
+                          ? t('systemAdmin.deleteZone.publicTag')
+                          : t('systemAdmin.deleteZone.privateTag')}
+                      </Tag>
+                    </Descriptions.Item>
+                  </>
+                )}
+              </Descriptions>
+            )}
 
             {deletionCheck && (
               <div>
@@ -2256,7 +2327,7 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
                     icon={<ReloadOutlined />}
                     loading={nsInspecting}
                     onClick={() =>
-                      void runInspectAndCheckAppNs(deletionCheck.appId, deletionCheck.namespaceName)
+                      triggerInspectAppNs(deletionCheck.appId, deletionCheck.namespaceName)
                     }
                     data-testid="delete-appns-recheck-btn"
                   >
@@ -2304,6 +2375,26 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
               </div>
             )}
 
+            {deletionCheckError && (
+              <Alert
+                type="error"
+                showIcon
+                data-testid="admin-deletion-check-error-alert"
+                title={t('errors.deletionCheckFailedTitle')}
+                description={`${t('errors.deletionCheckFailedDesc')} (${deletionCheckError})`}
+                action={
+                  <Button
+                    size="small"
+                    loading={retryingDeletionCheck}
+                    onClick={() => void deletionCheckQuery.refetch()}
+                    data-testid="admin-deletion-check-retry-btn"
+                  >
+                    {t('errors.retryBtn')}
+                  </Button>
+                }
+              />
+            )}
+
             {canRecoveryCleanupAppNs && (
               <Alert
                 type="warning"
@@ -2322,11 +2413,11 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
               />
             )}
 
-            {!canNormalDeleteAppNs && !canRecoveryCleanupAppNs && deletionCheck && (
+            {!showNormalDeleteAppNs && !canRecoveryCleanupAppNs && deletionCheck && (
               <Alert type="info" showIcon title={t('systemAdmin.deleteZone.noRemainingHint')} />
             )}
 
-            {(canNormalDeleteAppNs || canRecoveryCleanupAppNs) && activeAppNsTargetName && (
+            {(showNormalDeleteAppNs || canRecoveryCleanupAppNs) && activeAppNsTargetName && (
               <div className="flex flex-wrap items-center gap-3">
                 <Input
                   placeholder={t('systemAdmin.deleteZone.confirmLabel', {
@@ -2338,12 +2429,16 @@ function DeleteResourcesTab({ currentUser }: { currentUser: OpenUserInfoDTO }) {
                   data-testid="delete-appns-confirm-input"
                 />
 
-                {canNormalDeleteAppNs && (
+                {showNormalDeleteAppNs && (
                   <Button
                     type="primary"
                     danger
                     icon={<DeleteOutlined />}
-                    disabled={nsConfirmText.trim() !== activeAppNsTargetName}
+                    disabled={
+                      !canNormalDeleteAppNs ||
+                      retryingDeletionCheck ||
+                      nsConfirmText.trim() !== activeAppNsTargetName
+                    }
                     loading={deleteAppNsMutation.isPending}
                     onClick={() =>
                       deleteAppNsMutation.mutate({
@@ -2408,7 +2503,7 @@ function SystemInfoTab() {
     isFetching,
     refetch,
   } = useQuery({
-    queryKey: ['system-admin', 'system-info'],
+    queryKey: queryKeys.systemAdminSystemInfo(),
     queryFn: fetchSystemInfo,
   });
 
@@ -2736,7 +2831,7 @@ export function SystemAdminPage({ currentUser: propUser }: SystemAdminPageProps)
   const [searchParams, setSearchParams] = useSearchParams();
 
   const { data: fetchedUser, isLoading: userLoading } = useQuery({
-    queryKey: ['current-user'],
+    queryKey: queryKeys.currentUser(),
     queryFn: fetchCurrentUser,
     enabled: !propUser,
   });
@@ -2744,7 +2839,7 @@ export function SystemAdminPage({ currentUser: propUser }: SystemAdminPageProps)
   const currentUser = propUser ?? fetchedUser;
 
   const { data: rootPerm, isLoading: permLoading } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });

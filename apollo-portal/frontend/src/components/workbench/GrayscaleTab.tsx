@@ -44,6 +44,7 @@ import {
   Select,
   Skeleton,
   Space,
+  Spin,
   Switch,
   Table,
   Tabs,
@@ -54,7 +55,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createBranch,
@@ -67,6 +68,8 @@ import {
 } from '@/api/branches';
 import { createItem, deleteItem, fetchNamespaceLock, updateItem } from '@/api/config';
 import { fetchInstancesByRelease } from '@/api/instances';
+import { fetchSingleNamespace } from '@/api/phase2';
+import { invalidateNamespaceData, queryKeys } from '@/api/queryKeys';
 import { fetchActiveReleases } from '@/api/releases';
 import type {
   ItemType,
@@ -74,11 +77,15 @@ import type {
   OpenInstanceDTO,
   OpenItemDTO,
   OpenNamespaceDTO,
+  OpenNamespaceLockDTO,
+  OpenReleaseDTO,
   OpenUserInfoDTO,
 } from '@/api/types';
 import { MonacoDiffViewer } from '@/components/MonacoConfigEditor';
 import { ConfigTextTab } from '@/components/workbench/ConfigTextTab';
 import { ReleaseHistoryTab } from '@/components/workbench/ReleaseHistoryTab';
+import { useUnsavedChanges } from '@/contexts/UnsavedChangesContext';
+import { useVerifiedActionPreview } from '@/hooks/useVerifiedActionPreview';
 import type { ThemePreset } from '@/theme/presets';
 import {
   formatToMonacoLanguage,
@@ -114,6 +121,8 @@ interface BranchItemFormValues {
 interface RuleFormValues {
   clientAppId: string;
   applyAll: boolean;
+  allIps: boolean;
+  allLabels: boolean;
   ipsText: string;
   labelsText: string;
 }
@@ -123,6 +132,111 @@ interface ReleaseFormValues {
   releaseComment: string;
   isEmergencyPublish: boolean;
   deleteBranch: boolean;
+}
+
+interface GrayPublishSnapshot {
+  branch: OpenNamespaceDTO | null;
+  masterConfig: Record<string, string>;
+  latestBranchConfig?: Record<string, string>;
+  lock: OpenNamespaceLockDTO | null;
+}
+
+interface GrayMergeSnapshot {
+  branch: OpenNamespaceDTO | null;
+  masterNamespace: OpenNamespaceDTO;
+  masterConfig: Record<string, string>;
+  masterLock: OpenNamespaceLockDTO | null;
+}
+
+const EMPTY_RELEASES: OpenReleaseDTO[] = [];
+const EMPTY_RULES: OpenGrayReleaseRuleItemDTO[] = [];
+const EMPTY_INSTANCES: OpenInstanceDTO[] = [];
+const EMPTY_CONFIG: Record<string, string> = {};
+
+function computePreservedGrayDelKeys(
+  masterConfig: Record<string, string>,
+  latestBranchConfig: Record<string, string> | undefined,
+  branchItems: OpenItemDTO[] | undefined,
+): string[] {
+  if (!latestBranchConfig) return [];
+  const activeBranchKeys = new Set(
+    (branchItems ?? []).filter((i) => i.key && !i.extendInfo?.isDeleted).map((i) => i.key),
+  );
+  return Object.keys(masterConfig)
+    .filter((k) => !Object.hasOwn(latestBranchConfig, k) && !activeBranchKeys.has(k))
+    .sort((a, b) => a.localeCompare(b));
+}
+
+function computeEffectiveGrayConfig(
+  masterConfig: Record<string, string>,
+  items: OpenItemDTO[] | undefined,
+  grayDelKeys?: readonly string[],
+): Record<string, string> {
+  const mergedConfig: Record<string, string> = { ...masterConfig };
+  for (const item of items ?? []) {
+    if (!item.key || item.extendInfo?.isDeleted) continue;
+    mergedConfig[item.key] = item.value ?? '';
+  }
+  for (const key of grayDelKeys ?? []) {
+    delete mergedConfig[key];
+  }
+  return mergedConfig;
+}
+
+function serializeBranchItemsSignature(items: OpenItemDTO[] | undefined) {
+  return (items ?? [])
+    .map((i) => ({
+      k: i.key,
+      v: i.value ?? '',
+      c: i.comment ?? '',
+      m: Boolean(i.extendInfo?.isModified),
+      d: Boolean(i.extendInfo?.isDeleted),
+      n: Boolean(i.extendInfo?.isNewlyAdded),
+      o: i.extendInfo?.oldValue ?? '',
+    }))
+    .sort((a, b) => a.k.localeCompare(b.k));
+}
+
+function buildGrayPublishFingerprint(snapshot: GrayPublishSnapshot, format?: string): string {
+  const preservedGrayDelKeys = computePreservedGrayDelKeys(
+    snapshot.masterConfig,
+    snapshot.latestBranchConfig,
+    snapshot.branch?.items,
+  );
+  const effective = computeEffectiveGrayConfig(
+    snapshot.masterConfig,
+    snapshot.branch?.items,
+    preservedGrayDelKeys,
+  );
+  const baseline = snapshot.latestBranchConfig ?? snapshot.masterConfig;
+  return JSON.stringify({
+    orig: serializeConfigurationsToText(baseline, format),
+    mod: serializeConfigurationsToText(effective, format),
+    master: serializeConfigurationsToText(snapshot.masterConfig, format),
+    grayDelKeys: preservedGrayDelKeys,
+    items: serializeBranchItemsSignature(snapshot.branch?.items),
+    lock: {
+      isLocked: Boolean(snapshot.lock?.isLocked),
+      lockedBy: snapshot.lock?.lockedBy ?? '',
+      emergency: Boolean(snapshot.lock?.isEmergencyPublishAllowed),
+    },
+  });
+}
+
+function buildGrayMergeFingerprint(snapshot: GrayMergeSnapshot, format?: string): string {
+  const effective = computeEffectiveGrayConfig(snapshot.masterConfig, snapshot.branch?.items);
+  return JSON.stringify({
+    orig: serializeConfigurationsToText(snapshot.masterConfig, format),
+    mod: serializeConfigurationsToText(effective, format),
+    branchItems: serializeBranchItemsSignature(snapshot.branch?.items),
+    masterDraftCnt: snapshot.masterNamespace.extendInfo?.itemModifiedCnt ?? 0,
+    masterItems: serializeBranchItemsSignature(snapshot.masterNamespace.items),
+    masterLock: {
+      isLocked: Boolean(snapshot.masterLock?.isLocked),
+      lockedBy: snapshot.masterLock?.lockedBy ?? '',
+      emergency: Boolean(snapshot.masterLock?.isEmergencyPublishAllowed),
+    },
+  });
 }
 
 function splitTokens(raw?: string): string[] {
@@ -152,6 +266,7 @@ export function GrayscaleTab({
   const { message } = AntdApp.useApp();
   const { token } = theme.useToken();
   const queryClient = useQueryClient();
+  const { setSourceDirty, confirmExternalNavigation } = useUnsavedChanges();
 
   const namespaceName = masterNamespace.namespaceName;
   const isProps = isPropertiesFormat(masterNamespace.format);
@@ -169,8 +284,18 @@ export function GrayscaleTab({
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [grayTextDirty, setGrayTextDirty] = useState(false);
+  const [grayTextDiscardSeq, setGrayTextDiscardSeq] = useState(0);
   const [mergeModalOpen, setMergeModalOpen] = useState(false);
   const [showNoRulesHint, setShowNoRulesHint] = useState(false);
+
+  useEffect(() => {
+    setSourceDirty('grayscale-source', grayTextDirty, () => {
+      setGrayTextDirty(false);
+      setGrayTextDiscardSeq((seq) => seq + 1);
+    });
+    return () => setSourceDirty('grayscale-source', false);
+  }, [grayTextDirty, setSourceDirty]);
 
   const [itemForm] = Form.useForm<BranchItemFormValues>();
   const [ruleForm] = Form.useForm<RuleFormValues>();
@@ -178,46 +303,55 @@ export function GrayscaleTab({
   const [mergeForm] = Form.useForm<ReleaseFormValues>();
 
   const watchedApplyAll = Form.useWatch('applyAll', ruleForm) ?? false;
+  const watchedAllIps = Form.useWatch('allIps', ruleForm) ?? false;
+  const watchedAllLabels = Form.useWatch('allLabels', ruleForm) ?? false;
   const watchedGrayEmergency = Form.useWatch('isEmergencyPublish', publishForm) ?? false;
 
   const {
     data: branch,
     isLoading: branchLoading,
+    isError: branchError,
+    error: branchErrorObj,
     refetch: refetchBranch,
   } = useQuery({
-    queryKey: ['branch', env, appId, clusterName, namespaceName],
+    queryKey: queryKeys.branch(env, appId, clusterName, namespaceName),
     queryFn: () => fetchBranch({ env, appId, clusterName, namespaceName }),
   });
 
   const branchName = branch?.clusterName ?? '';
   const hasBranch = Boolean(branchName);
 
-  const { data: branchRules, refetch: refetchRules } = useQuery({
-    queryKey: ['branch-rules', env, appId, clusterName, namespaceName, branchName],
+  const grayRulesQuery = useQuery({
+    queryKey: queryKeys.branchRules(env, appId, clusterName, namespaceName, branchName),
     queryFn: () => fetchGrayRules({ env, appId, clusterName, namespaceName, branchName }),
     enabled: hasBranch,
+    retry: false,
   });
+  const branchRules = grayRulesQuery.data;
+  const refetchRules = grayRulesQuery.refetch;
+  const rulesReady =
+    grayRulesQuery.isSuccess && !grayRulesQuery.isError && !grayRulesQuery.isFetching;
 
   const { data: branchLock, refetch: refetchBranchLock } = useQuery({
-    queryKey: ['namespace-lock', env, appId, branchName, namespaceName],
-    queryFn: () => fetchNamespaceLock(env, appId, branchName, namespaceName),
+    queryKey: queryKeys.namespaceLock(env, appId, branchName, namespaceName),
+    queryFn: async () => (await fetchNamespaceLock(env, appId, branchName, namespaceName)) ?? null,
     enabled: hasBranch,
   });
 
   const masterReleaseQuery = useQuery({
-    queryKey: ['active-releases', env, appId, clusterName, namespaceName, 0, 1],
+    queryKey: queryKeys.activeReleases(env, appId, clusterName, namespaceName, 0, 1),
     queryFn: () =>
       fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
   });
-  const masterActiveReleases = masterReleaseQuery.data ?? [];
+  const masterActiveReleases = masterReleaseQuery.data ?? EMPTY_RELEASES;
 
   const branchReleaseQuery = useQuery({
-    queryKey: ['active-releases', env, appId, branchName, namespaceName, 0, 1],
+    queryKey: queryKeys.activeReleases(env, appId, branchName, namespaceName, 0, 1),
     queryFn: () =>
       fetchActiveReleases({ env, appId, clusterName: branchName, namespaceName, page: 0, size: 1 }),
     enabled: hasBranch,
   });
-  const branchActiveReleases = branchReleaseQuery.data ?? [];
+  const branchActiveReleases = branchReleaseQuery.data ?? EMPTY_RELEASES;
 
   const releasesReady =
     masterReleaseQuery.isSuccess &&
@@ -229,34 +363,40 @@ export function GrayscaleTab({
 
   const latestBranchReleaseId = branchActiveReleases[0]?.id;
   const { data: branchInstancesPage, isLoading: branchInstancesLoading } = useQuery({
-    queryKey: ['instances-by-release', env, latestBranchReleaseId, 0, 200],
+    queryKey: queryKeys.instancesByRelease(env, latestBranchReleaseId, 0, 200),
     queryFn: () =>
       fetchInstancesByRelease({ env, releaseId: latestBranchReleaseId!, page: 0, size: 200 }),
     enabled: hasBranch && subTab === 'instances' && Boolean(latestBranchReleaseId),
   });
 
-  const refreshAllBranchData = () => {
+  const refreshAllBranchData = useCallback(() => {
     void refetchBranch();
     void refetchRules();
     void refetchBranchLock();
     void masterReleaseQuery.refetch();
     void branchReleaseQuery.refetch();
-    void queryClient.invalidateQueries({
-      queryKey: ['active-releases', env, appId, clusterName, namespaceName],
+    void invalidateNamespaceData(queryClient, {
+      env,
+      appId,
+      clusterName,
+      namespaceName,
+      branchName: branchName || undefined,
     });
-    void queryClient.invalidateQueries({
-      queryKey: ['active-releases', env, appId, branchName, namespaceName],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ['release-histories', env, appId, clusterName, namespaceName],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ['release-histories', env, appId, branchName, namespaceName],
-    });
-  };
+  }, [
+    refetchBranch,
+    refetchRules,
+    refetchBranchLock,
+    masterReleaseQuery,
+    branchReleaseQuery,
+    queryClient,
+    env,
+    appId,
+    clusterName,
+    namespaceName,
+    branchName,
+  ]);
 
-  const masterReleaseConfig = masterActiveReleases[0]?.configurations ?? {};
-  const latestBranchReleaseConfig = branchActiveReleases[0]?.configurations;
+  const masterReleaseConfig = masterActiveReleases[0]?.configurations ?? EMPTY_CONFIG;
 
   const masterItemsMap = useMemo(() => {
     const map = new Map<string, OpenItemDTO>();
@@ -384,13 +524,14 @@ export function GrayscaleTab({
   );
   // Seed an empty non-properties gray branch STRICTLY from the published master release
   // (never from unpublished master drafts); empty string if master has never been published.
+  const hasMasterReleaseBaseline = masterReleaseQuery.data !== undefined;
   const nonPropsFallbackText = useMemo(() => {
-    if (isProps || branchHasActiveContent || !masterReleaseQuery.isSuccess) return undefined;
+    if (isProps || branchHasActiveContent || !hasMasterReleaseBaseline) return undefined;
     return masterReleaseConfig.content ?? '';
-  }, [isProps, branchHasActiveContent, masterReleaseQuery.isSuccess, masterReleaseConfig.content]);
+  }, [isProps, branchHasActiveContent, hasMasterReleaseBaseline, masterReleaseConfig.content]);
 
   const masterDraftCount = masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
-  const ruleItems = branchRules?.ruleItems ?? [];
+  const ruleItems = branchRules?.ruleItems ?? EMPTY_RULES;
 
   const lockedBySelf = Boolean(
     branchLock?.isLocked &&
@@ -406,12 +547,10 @@ export function GrayscaleTab({
   );
   const grayEditDisabled = lockedByOther || !canModify;
   const canEditGrayRules = canModify || canRelease;
+  const canMutateGrayRules = canEditGrayRules && rulesReady;
   const canDeleteBranch = canRelease || (!latestBranchReleaseId && canModify);
   const grayPublishBlockedBySelfLock = Boolean(
     lockedBySelf && !branchLock?.isEmergencyPublishAllowed,
-  );
-  const grayModalSelfPublishBlocked = Boolean(
-    lockedBySelf && (!branchLock?.isEmergencyPublishAllowed || !watchedGrayEmergency),
   );
 
   // Mutations
@@ -485,8 +624,11 @@ export function GrayscaleTab({
   });
 
   const saveRulesMutation = useMutation({
-    mutationFn: (nextRuleItems: OpenGrayReleaseRuleItemDTO[]) =>
-      updateGrayRules({
+    mutationFn: async (nextRuleItems: OpenGrayReleaseRuleItemDTO[]) => {
+      if (!rulesReady) {
+        throw new Error(t('errors.loadDataFailed'));
+      }
+      return updateGrayRules({
         env,
         appId,
         clusterName,
@@ -499,7 +641,8 @@ export function GrayscaleTab({
           branchName,
           ruleItems: nextRuleItems,
         },
-      }),
+      });
+    },
     onSuccess: () => {
       message.success(t('grayscale.ruleSaved'));
       setRuleModalOpen(false);
@@ -510,9 +653,42 @@ export function GrayscaleTab({
     onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
   });
 
-  const publishGrayMutation = useMutation({
-    mutationFn: (values: ReleaseFormValues) =>
-      publishGrayRelease({
+  const fetchFreshGrayPublishSnapshot = useCallback(async (): Promise<GrayPublishSnapshot> => {
+    const [freshBranch, freshMasterReleases, freshBranchReleases, freshLock] = await Promise.all([
+      fetchBranch({ env, appId, clusterName, namespaceName }),
+      fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
+      fetchActiveReleases({ env, appId, clusterName: branchName, namespaceName, page: 0, size: 1 }),
+      fetchNamespaceLock(env, appId, branchName, namespaceName),
+    ]);
+    return {
+      branch: freshBranch,
+      masterConfig: freshMasterReleases[0]?.configurations ?? EMPTY_CONFIG,
+      latestBranchConfig: freshBranchReleases[0]?.configurations,
+      lock: freshLock ?? null,
+    };
+  }, [env, appId, clusterName, namespaceName, branchName]);
+
+  const grayPublishFingerprint = useCallback(
+    (snap: GrayPublishSnapshot) => buildGrayPublishFingerprint(snap, masterNamespace.format),
+    [masterNamespace.format],
+  );
+
+  const grayPublishPreview = useVerifiedActionPreview<
+    GrayPublishSnapshot,
+    ReleaseFormValues,
+    unknown
+  >({
+    open: publishModalOpen && hasBranch,
+    queryKeyBase: queryKeys.grayPublishPreview(env, appId, clusterName, namespaceName, branchName),
+    fetchSnapshot: fetchFreshGrayPublishSnapshot,
+    fingerprint: grayPublishFingerprint,
+    commit: async (values, verifiedSnapshot) => {
+      const preservedGrayDelKeys = computePreservedGrayDelKeys(
+        verifiedSnapshot.masterConfig,
+        verifiedSnapshot.latestBranchConfig,
+        verifiedSnapshot.branch?.items,
+      );
+      return publishGrayRelease({
         env,
         appId,
         clusterName,
@@ -521,21 +697,89 @@ export function GrayscaleTab({
         releaseTitle: values.releaseTitle.trim(),
         releaseComment: values.releaseComment?.trim() ?? '',
         isEmergencyPublish: values.isEmergencyPublish,
-      }),
-    onSuccess: () => {
+        grayDelKeys: preservedGrayDelKeys.length > 0 ? preservedGrayDelKeys : undefined,
+      });
+    },
+    onCommitted: () => {
       message.success(t('grayscale.grayPublishSuccess'));
       setPublishModalOpen(false);
-      if (ruleItems.length === 0) {
+      if (rulesReady && ruleItems.length === 0) {
         setShowNoRulesHint(true);
       }
       refreshAllBranchData();
     },
-    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+    onDrift: () => {
+      refreshAllBranchData();
+    },
+    onCommitError: (err) => {
+      message.error(err instanceof Error ? err.message : t('errors.requestFailed'));
+    },
   });
 
-  const mergeMutation = useMutation({
-    mutationFn: (values: ReleaseFormValues) =>
-      mergeBranchToMaster({
+  const modalBranchDiff = useMemo(() => {
+    const activeGrayPreview = grayPublishPreview.snapshot;
+    if (!activeGrayPreview) {
+      return { original: '', modified: '' };
+    }
+    const preservedGrayDelKeys = computePreservedGrayDelKeys(
+      activeGrayPreview.masterConfig,
+      activeGrayPreview.latestBranchConfig,
+      activeGrayPreview.branch?.items,
+    );
+    const effective = computeEffectiveGrayConfig(
+      activeGrayPreview.masterConfig,
+      activeGrayPreview.branch?.items,
+      preservedGrayDelKeys,
+    );
+    const baseline = activeGrayPreview.latestBranchConfig ?? activeGrayPreview.masterConfig;
+    return {
+      original: serializeConfigurationsToText(baseline, masterNamespace.format),
+      modified: serializeConfigurationsToText(effective, masterNamespace.format),
+    };
+  }, [grayPublishPreview.snapshot, masterNamespace.format]);
+
+  const modalGrayLock = grayPublishPreview.snapshot?.lock ?? branchLock;
+  const modalLockedBySelf = Boolean(
+    modalGrayLock?.isLocked &&
+      modalGrayLock.lockedBy &&
+      currentUser?.userId &&
+      modalGrayLock.lockedBy === currentUser.userId,
+  );
+  const modalSelfPublishBlocked = Boolean(
+    modalLockedBySelf && (!modalGrayLock?.isEmergencyPublishAllowed || !watchedGrayEmergency),
+  );
+
+  const fetchFreshGrayMergeSnapshot = useCallback(async (): Promise<GrayMergeSnapshot> => {
+    const [freshBranch, freshMasterNs, freshMasterReleases, freshMasterLock] = await Promise.all([
+      fetchBranch({ env, appId, clusterName, namespaceName }),
+      fetchSingleNamespace({ env, appId, clusterName, namespaceName }),
+      fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
+      fetchNamespaceLock(env, appId, clusterName, namespaceName),
+    ]);
+    return {
+      branch: freshBranch,
+      masterNamespace: freshMasterNs,
+      masterConfig: freshMasterReleases[0]?.configurations ?? EMPTY_CONFIG,
+      masterLock: freshMasterLock ?? null,
+    };
+  }, [env, appId, clusterName, namespaceName]);
+
+  const grayMergeFingerprint = useCallback(
+    (snap: GrayMergeSnapshot) => buildGrayMergeFingerprint(snap, masterNamespace.format),
+    [masterNamespace.format],
+  );
+
+  const grayMergePreview = useVerifiedActionPreview<GrayMergeSnapshot, ReleaseFormValues, unknown>({
+    open: mergeModalOpen && hasBranch,
+    queryKeyBase: queryKeys.grayMergePreview(env, appId, clusterName, namespaceName, branchName),
+    fetchSnapshot: fetchFreshGrayMergeSnapshot,
+    fingerprint: grayMergeFingerprint,
+    commit: async (values, verifiedSnapshot) => {
+      const freshMasterDrafts = verifiedSnapshot.masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
+      if (freshMasterDrafts > 0) {
+        throw new Error(t('grayscale.mergeMasterDraftGuard', { count: freshMasterDrafts }));
+      }
+      return mergeBranchToMaster({
         env,
         appId,
         clusterName,
@@ -545,44 +789,41 @@ export function GrayscaleTab({
         releaseTitle: values.releaseTitle.trim(),
         releaseComment: values.releaseComment?.trim() ?? '',
         isEmergencyPublish: values.isEmergencyPublish,
-      }),
-    onSuccess: () => {
+      });
+    },
+    onCommitted: () => {
       message.success(t('grayscale.mergeSuccess'));
       setMergeModalOpen(false);
       setShowNoRulesHint(false);
       refreshAllBranchData();
       onMasterChanged();
     },
-    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+    onDrift: () => {
+      refreshAllBranchData();
+      onMasterChanged();
+    },
+    onCommitError: (err) => {
+      message.error(err instanceof Error ? err.message : t('errors.requestFailed'));
+    },
   });
 
-  // Effective gray configuration matches ReleaseService.publishBranchNamespace:
-  // start from the active master release and overlay non-deleted branch items,
-  // so reverted/deleted branch overrides fall back to master rather than showing as deletions.
-  const effectiveGrayConfig = useMemo(() => {
-    const mergedConfig: Record<string, string> = { ...masterReleaseConfig };
-    for (const item of branch?.items ?? []) {
-      if (!item.key || item.extendInfo?.isDeleted) continue;
-      mergedConfig[item.key] = item.value ?? '';
+  const mergeDiffTexts = useMemo(() => {
+    const activeMerge = grayMergePreview.snapshot;
+    if (!activeMerge) {
+      return { original: '', modified: '' };
     }
-    return mergedConfig;
-  }, [masterReleaseConfig, branch?.items]);
-
-  const branchDiff = useMemo(() => {
-    const baseline = latestBranchReleaseConfig ?? masterReleaseConfig;
+    const effective = computeEffectiveGrayConfig(
+      activeMerge.masterConfig,
+      activeMerge.branch?.items,
+    );
     return {
-      original: serializeConfigurationsToText(baseline, masterNamespace.format),
-      modified: serializeConfigurationsToText(effectiveGrayConfig, masterNamespace.format),
+      original: serializeConfigurationsToText(activeMerge.masterConfig, masterNamespace.format),
+      modified: serializeConfigurationsToText(effective, masterNamespace.format),
     };
-  }, [latestBranchReleaseConfig, masterReleaseConfig, effectiveGrayConfig, masterNamespace.format]);
+  }, [grayMergePreview.snapshot, masterNamespace.format]);
 
-  const mergeDiffTexts = useMemo(
-    () => ({
-      original: serializeConfigurationsToText(masterReleaseConfig, masterNamespace.format),
-      modified: serializeConfigurationsToText(effectiveGrayConfig, masterNamespace.format),
-    }),
-    [masterReleaseConfig, effectiveGrayConfig, masterNamespace.format],
-  );
+  const mergeFreshMasterDraftCount =
+    grayMergePreview.snapshot?.masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
 
   const openAddRuleModal = () => {
     setEditingRuleIdx(null);
@@ -590,6 +831,8 @@ export function GrayscaleTab({
     ruleForm.setFieldsValue({
       clientAppId: appId,
       applyAll: false,
+      allIps: false,
+      allLabels: false,
       ipsText: '',
       labelsText: '',
     });
@@ -598,10 +841,14 @@ export function GrayscaleTab({
 
   const openEditRuleModal = (idx: number, rule: OpenGrayReleaseRuleItemDTO) => {
     setEditingRuleIdx(idx);
-    const isAll = rule.clientIpList.includes('*') && rule.clientLabelList.includes('*');
+    const hasAllIps = rule.clientIpList.includes('*');
+    const hasAllLabels = rule.clientLabelList.includes('*');
+    const isBothAll = hasAllIps && hasAllLabels;
     ruleForm.setFieldsValue({
       clientAppId: rule.clientAppId,
-      applyAll: isAll,
+      applyAll: isBothAll,
+      allIps: hasAllIps,
+      allLabels: hasAllLabels,
       ipsText: rule.clientIpList.filter((ip) => ip !== '*').join(', '),
       labelsText: rule.clientLabelList.filter((l) => l !== '*').join(', '),
     });
@@ -609,11 +856,18 @@ export function GrayscaleTab({
   };
 
   const handleRuleFormFinish = (values: RuleFormValues) => {
+    if (!rulesReady) {
+      message.error(t('errors.loadDataFailed'));
+      return;
+    }
     const targetAppId = isOwnedPublic ? values.clientAppId.trim() : appId;
-    const ips = values.applyAll ? ['*'] : splitTokens(values.ipsText);
-    const labels = values.applyAll ? ['*'] : splitTokens(values.labelsText);
+    const parsedIps = splitTokens(values.ipsText);
+    const parsedLabels = splitTokens(values.labelsText);
+    const ips = values.applyAll || values.allIps || parsedIps.includes('*') ? ['*'] : parsedIps;
+    const labels =
+      values.applyAll || values.allLabels || parsedLabels.includes('*') ? ['*'] : parsedLabels;
 
-    if (!values.applyAll && ips.length === 0 && labels.length === 0) {
+    if (ips.length === 0 && labels.length === 0) {
       message.error(t('grayscale.ruleRequiredTarget'));
       return;
     }
@@ -643,6 +897,25 @@ export function GrayscaleTab({
     return (
       <div className="py-6">
         <Skeleton active paragraph={{ rows: 5 }} />
+      </div>
+    );
+  }
+
+  if (branchError && !hasBranch) {
+    return (
+      <div className="py-6">
+        <Alert
+          type="error"
+          showIcon
+          data-testid="gray-branch-error-alert"
+          title={t('errors.loadDataFailed')}
+          description={branchErrorObj instanceof Error ? branchErrorObj.message : undefined}
+          action={
+            <Button size="small" onClick={() => void refetchBranch()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+        />
       </div>
     );
   }
@@ -965,15 +1238,16 @@ export function GrayscaleTab({
             type="text"
             size="small"
             icon={<EditOutlined />}
-            disabled={!canEditGrayRules}
+            disabled={!canMutateGrayRules}
             onClick={() => openEditRuleModal(idx, rule)}
             data-testid={`edit-rule-${rule.clientAppId}`}
           />
           <Popconfirm
             title={t('grayscale.deleteRule')}
             okButtonProps={{ danger: true }}
-            disabled={!canEditGrayRules}
+            disabled={!canMutateGrayRules}
             onConfirm={() => {
+              if (!rulesReady) return;
               const next = ruleItems.filter((_, i) => i !== idx);
               saveRulesMutation.mutate(next);
             }}
@@ -982,7 +1256,7 @@ export function GrayscaleTab({
               type="text"
               size="small"
               danger
-              disabled={!canEditGrayRules}
+              disabled={!canMutateGrayRules}
               icon={<DeleteOutlined />}
               data-testid={`delete-rule-${rule.clientAppId}`}
             />
@@ -1183,7 +1457,11 @@ export function GrayscaleTab({
       <Tabs
         size="small"
         activeKey={subTab}
-        onChange={(k) => setSubTab(k as typeof subTab)}
+        onChange={(k) => {
+          const nextTab = k as typeof subTab;
+          if (nextTab === subTab) return;
+          confirmExternalNavigation(() => setSubTab(nextTab));
+        }}
         items={[
           {
             key: 'items',
@@ -1221,7 +1499,9 @@ export function GrayscaleTab({
                 </div>
 
                 {!isProps && branch ? (
-                  !branchHasActiveContent && masterReleaseQuery.isError ? (
+                  !branchHasActiveContent &&
+                  !hasMasterReleaseBaseline &&
+                  masterReleaseQuery.isError ? (
                     <Alert
                       type="error"
                       showIcon
@@ -1232,12 +1512,11 @@ export function GrayscaleTab({
                         </Button>
                       }
                     />
-                  ) : !branchHasActiveContent &&
-                    (!masterReleaseQuery.isSuccess || masterReleaseQuery.isFetching) ? (
+                  ) : !branchHasActiveContent && !hasMasterReleaseBaseline ? (
                     <Skeleton active paragraph={{ rows: 6 }} />
                   ) : (
                     <ConfigTextTab
-                      key={`branch::${env}::${branchName}::${namespaceName}`}
+                      key={`branch::${env}::${branchName}::${namespaceName}::${grayTextDiscardSeq}`}
                       env={env}
                       appId={appId}
                       clusterName={branchName}
@@ -1247,6 +1526,7 @@ export function GrayscaleTab({
                       canModify={canModify}
                       lockedByOther={lockedByOther}
                       onSaved={refreshAllBranchData}
+                      onDirtyChange={setGrayTextDirty}
                     />
                   )
                 ) : (
@@ -1336,6 +1616,30 @@ export function GrayscaleTab({
             ),
             children: (
               <div className="flex flex-col gap-3">
+                {grayRulesQuery.isError && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    data-testid="gray-rules-error-alert"
+                    title={t('errors.loadDataFailed')}
+                    description={
+                      grayRulesQuery.error instanceof Error
+                        ? grayRulesQuery.error.message
+                        : undefined
+                    }
+                    action={
+                      <Button
+                        size="small"
+                        loading={grayRulesQuery.isFetching}
+                        onClick={() => void refetchRules()}
+                        data-testid="gray-rules-retry-btn"
+                      >
+                        {t('errors.retryBtn')}
+                      </Button>
+                    }
+                  />
+                )}
+
                 <div className="flex items-center justify-between gap-2">
                   <Typography.Text type="secondary" className="text-xs">
                     {!isOwnedPublic ? t('grayscale.privateSingleRuleHint') : ''}
@@ -1344,7 +1648,7 @@ export function GrayscaleTab({
                     <Button
                       type="primary"
                       size="small"
-                      disabled={!canEditGrayRules}
+                      disabled={!canMutateGrayRules}
                       icon={<PlusOutlined />}
                       onClick={openAddRuleModal}
                       data-testid="add-gray-rule-btn"
@@ -1356,12 +1660,15 @@ export function GrayscaleTab({
 
                 <Table<OpenGrayReleaseRuleItemDTO>
                   rowKey="clientAppId"
+                  loading={grayRulesQuery.isPending}
                   columns={ruleColumns}
                   dataSource={ruleItems}
                   size="small"
                   pagination={false}
                   locale={{
-                    emptyText: (
+                    emptyText: grayRulesQuery.isError ? (
+                      <span className="text-xs opacity-60">{t('errors.loadDataFailed')}</span>
+                    ) : (
                       <Empty
                         image={Empty.PRESENTED_IMAGE_SIMPLE}
                         description={t('grayscale.ruleEmpty')}
@@ -1407,7 +1714,7 @@ export function GrayscaleTab({
                 rowKey={(r) => `${r.id}-${r.ip}`}
                 loading={branchInstancesLoading}
                 columns={instanceColumns}
-                dataSource={branchInstancesPage?.instances ?? []}
+                dataSource={branchInstancesPage?.instances ?? EMPTY_INSTANCES}
                 size="small"
                 pagination={{ pageSize: 20, hideOnSinglePage: true }}
                 locale={{
@@ -1496,6 +1803,10 @@ export function GrayscaleTab({
         open={ruleModalOpen}
         title={editingRuleIdx !== null ? t('grayscale.editRule') : t('grayscale.addRule')}
         okText={t('common.save')}
+        okButtonProps={{
+          disabled: !canMutateGrayRules,
+          'data-testid': 'gray-rule-save-btn',
+        }}
         cancelText={t('common.cancel')}
         confirmLoading={saveRulesMutation.isPending}
         onCancel={() => setRuleModalOpen(false)}
@@ -1519,27 +1830,46 @@ export function GrayscaleTab({
             <Switch
               checkedChildren={t('grayscale.ruleApplyAll')}
               unCheckedChildren={t('grayscale.ruleApplyAll')}
+              data-testid="gray-rule-apply-all-switch"
+              onChange={(checked) => {
+                ruleForm.setFieldsValue({ allIps: checked, allLabels: checked });
+              }}
             />
           </Form.Item>
 
           {!watchedApplyAll && (
             <>
-              <Form.Item name="ipsText" label={t('grayscale.ruleIps')}>
-                <Input.TextArea
-                  rows={2}
-                  className="apollo-mono"
-                  placeholder={t('grayscale.ruleIpsPlaceholder')}
-                  data-testid="gray-rule-ips-input"
-                />
+              <Form.Item name="allIps" valuePropName="checked" className="mb-1">
+                <Checkbox data-testid="gray-rule-all-ips-checkbox">
+                  {t('grayscale.ruleAllIps')}
+                </Checkbox>
               </Form.Item>
-              <Form.Item name="labelsText" label={t('grayscale.ruleLabels')}>
-                <Input.TextArea
-                  rows={2}
-                  className="apollo-mono"
-                  placeholder={t('grayscale.ruleLabelsPlaceholder')}
-                  data-testid="gray-rule-labels-input"
-                />
+              {!watchedAllIps && (
+                <Form.Item name="ipsText" label={t('grayscale.ruleIps')}>
+                  <Input.TextArea
+                    rows={2}
+                    className="apollo-mono"
+                    placeholder={t('grayscale.ruleIpsPlaceholder')}
+                    data-testid="gray-rule-ips-input"
+                  />
+                </Form.Item>
+              )}
+
+              <Form.Item name="allLabels" valuePropName="checked" className="mb-1">
+                <Checkbox data-testid="gray-rule-all-labels-checkbox">
+                  {t('grayscale.ruleAllLabels')}
+                </Checkbox>
               </Form.Item>
+              {!watchedAllLabels && (
+                <Form.Item name="labelsText" label={t('grayscale.ruleLabels')}>
+                  <Input.TextArea
+                    rows={2}
+                    className="apollo-mono"
+                    placeholder={t('grayscale.ruleLabelsPlaceholder')}
+                    data-testid="gray-rule-labels-input"
+                  />
+                </Form.Item>
+              )}
             </>
           )}
         </Form>
@@ -1556,31 +1886,73 @@ export function GrayscaleTab({
         }
         width={980}
         okText={t('grayscale.grayPublish')}
-        okButtonProps={{ disabled: grayModalSelfPublishBlocked || !releasesReady }}
+        okButtonProps={{
+          disabled:
+            !grayPublishPreview.isReady ||
+            !grayPublishPreview.snapshot?.branch ||
+            modalSelfPublishBlocked,
+          'data-testid': 'gray-publish-confirm-btn',
+        }}
         cancelText={t('common.cancel')}
-        confirmLoading={publishGrayMutation.isPending}
+        confirmLoading={grayPublishPreview.isCommitting}
         onCancel={() => setPublishModalOpen(false)}
         onOk={() => publishForm.submit()}
         destroyOnHidden
       >
         <div className="flex flex-col gap-3 mt-3">
-          {lockedBySelf && <Alert type="warning" showIcon title={t('publish.lockedSelfWarning')} />}
-          <div
-            className="rounded-lg overflow-hidden"
-            style={{ border: `1px solid ${token.colorBorderSecondary}` }}
-          >
-            <MonacoDiffViewer
-              original={branchDiff.original}
-              modified={branchDiff.modified}
-              language={formatToMonacoLanguage(masterNamespace.format)}
-              themePreset={themePreset}
-              height="320px"
+          {grayPublishPreview.driftDetected && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="gray-publish-draft-changed-alert"
+              title={t('grayscale.grayPublishDraftChangedTitle')}
+              description={t('grayscale.grayPublishDraftChangedDesc')}
             />
-          </div>
+          )}
+          {modalLockedBySelf && (
+            <Alert type="warning" showIcon title={t('publish.lockedSelfWarning')} />
+          )}
+          {grayPublishPreview.isInitialLoading ? (
+            <div className="py-4" data-testid="gray-publish-preview-loading">
+              <Skeleton active paragraph={{ rows: 5 }} />
+            </div>
+          ) : grayPublishPreview.isError ? (
+            <Alert
+              type="error"
+              showIcon
+              data-testid="gray-publish-preview-error"
+              title={t('errors.requestFailed')}
+              description={
+                grayPublishPreview.error instanceof Error
+                  ? grayPublishPreview.error.message
+                  : undefined
+              }
+              action={
+                <Button size="small" onClick={grayPublishPreview.retry}>
+                  {t('errors.retryBtn')}
+                </Button>
+              }
+            />
+          ) : (
+            <Spin spinning={grayPublishPreview.isFetching}>
+              <div
+                className="rounded-lg overflow-hidden"
+                style={{ border: `1px solid ${token.colorBorderSecondary}` }}
+              >
+                <MonacoDiffViewer
+                  original={modalBranchDiff.original}
+                  modified={modalBranchDiff.modified}
+                  language={formatToMonacoLanguage(masterNamespace.format)}
+                  themePreset={themePreset}
+                  height="320px"
+                />
+              </div>
+            </Spin>
+          )}
           <Form
             form={publishForm}
             layout="vertical"
-            onFinish={(v) => publishGrayMutation.mutate(v)}
+            onFinish={(v) => grayPublishPreview.verifyAndCommit(v)}
             className="grid grid-cols-1 md:grid-cols-2 gap-x-4"
           >
             <Form.Item
@@ -1593,7 +1965,7 @@ export function GrayscaleTab({
             <Form.Item name="releaseComment" label={t('publish.releaseComment')}>
               <Input data-testid="gray-publish-comment-input" />
             </Form.Item>
-            {lockedBySelf && branchLock?.isEmergencyPublishAllowed && (
+            {modalLockedBySelf && modalGrayLock?.isEmergencyPublishAllowed && (
               <Form.Item
                 name="isEmergencyPublish"
                 valuePropName="checked"
@@ -1617,29 +1989,75 @@ export function GrayscaleTab({
         }
         width={980}
         okText={t('grayscale.fullMerge')}
-        okButtonProps={{ disabled: !releasesReady }}
+        okButtonProps={{
+          disabled:
+            !grayMergePreview.isReady ||
+            !grayMergePreview.snapshot?.branch ||
+            mergeFreshMasterDraftCount > 0,
+          'data-testid': 'gray-merge-confirm-btn',
+        }}
         cancelText={t('common.cancel')}
-        confirmLoading={mergeMutation.isPending}
+        confirmLoading={grayMergePreview.isCommitting}
         onCancel={() => setMergeModalOpen(false)}
         onOk={() => mergeForm.submit()}
         destroyOnHidden
       >
         <div className="flex flex-col gap-3 mt-3">
+          {grayMergePreview.driftDetected && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="gray-merge-draft-changed-alert"
+              title={t('grayscale.grayMergeDraftChangedTitle')}
+              description={t('grayscale.grayMergeDraftChangedDesc')}
+            />
+          )}
+          {mergeFreshMasterDraftCount > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="gray-merge-master-draft-alert"
+              title={t('grayscale.mergeMasterDraftGuard', { count: mergeFreshMasterDraftCount })}
+            />
+          )}
           <Typography.Text type="secondary" className="text-xs">
             {t('grayscale.branchDiffSubtitle')}
           </Typography.Text>
-          <div
-            className="rounded-lg overflow-hidden"
-            style={{ border: `1px solid ${token.colorBorderSecondary}` }}
-          >
-            <MonacoDiffViewer
-              original={mergeDiffTexts.original}
-              modified={mergeDiffTexts.modified}
-              language={formatToMonacoLanguage(masterNamespace.format)}
-              themePreset={themePreset}
-              height="320px"
+          {grayMergePreview.isInitialLoading ? (
+            <div className="py-4" data-testid="gray-merge-preview-loading">
+              <Skeleton active paragraph={{ rows: 5 }} />
+            </div>
+          ) : grayMergePreview.isError ? (
+            <Alert
+              type="error"
+              showIcon
+              data-testid="gray-merge-preview-error"
+              title={t('errors.requestFailed')}
+              description={
+                grayMergePreview.error instanceof Error ? grayMergePreview.error.message : undefined
+              }
+              action={
+                <Button size="small" onClick={grayMergePreview.retry}>
+                  {t('errors.retryBtn')}
+                </Button>
+              }
             />
-          </div>
+          ) : (
+            <Spin spinning={grayMergePreview.isFetching}>
+              <div
+                className="rounded-lg overflow-hidden"
+                style={{ border: `1px solid ${token.colorBorderSecondary}` }}
+              >
+                <MonacoDiffViewer
+                  original={mergeDiffTexts.original}
+                  modified={mergeDiffTexts.modified}
+                  language={formatToMonacoLanguage(masterNamespace.format)}
+                  themePreset={themePreset}
+                  height="320px"
+                />
+              </div>
+            </Spin>
+          )}
           <Form
             form={mergeForm}
             layout="vertical"
@@ -1648,7 +2066,7 @@ export function GrayscaleTab({
               isEmergencyPublish: false,
               releaseComment: '',
             }}
-            onFinish={(v) => mergeMutation.mutate(v)}
+            onFinish={(v) => grayMergePreview.verifyAndCommit(v)}
             className="grid grid-cols-1 md:grid-cols-2 gap-x-4"
           >
             <Form.Item

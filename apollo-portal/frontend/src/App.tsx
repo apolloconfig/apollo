@@ -18,16 +18,46 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, ConfigProvider, Result, Spin, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCNLocale from 'antd/locale/zh_CN';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  createContext,
+  Fragment,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
-import { HashRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
+import {
+  createHashRouter,
+  Navigate,
+  Outlet,
+  RouterProvider,
+  useLocation,
+  useNavigate,
+  useOutletContext,
+  useParams,
+} from 'react-router';
 import { fetchAllApps, fetchFavorites } from '@/api/apps';
-import { checkRootPermission, fetchCurrentUser, fetchPageSettings } from '@/api/auth';
-import { isOnSignInPage, loadPrefixPath } from '@/api/client';
+import {
+  checkCreateApplicationPermission,
+  checkRootPermission,
+  fetchCurrentUser,
+  fetchPageSettings,
+} from '@/api/auth';
+import {
+  consumePostLoginHash,
+  isOnSignInPage,
+  loadPrefixPath,
+  resetSignInRedirectLatch,
+} from '@/api/client';
+import { queryKeys } from '@/api/queryKeys';
 import { fetchAuditProperties } from '@/api/tokensAudit';
+import type { FavoriteDTO, OpenAppDTO, OpenUserInfoDTO } from '@/api/types';
 import { AppShell } from '@/components/AppShell';
 import { CommandPalette } from '@/components/CommandPalette';
 import { CreateAppModal } from '@/components/CreateAppModal';
+import { UnsavedChangesProvider, UnsavedNavigationBlocker } from '@/contexts/UnsavedChangesContext';
 import { useThemeMode } from '@/hooks/useThemeMode';
 import { AccessKeysPage } from '@/pages/AccessKeysPage';
 import { AdminCenterPage } from '@/pages/AdminCenterPage';
@@ -44,6 +74,9 @@ import { SystemAdminPage } from '@/pages/SystemAdminPage';
 import { UserTokensPage } from '@/pages/UserTokensPage';
 import { WorkbenchPage } from '@/pages/WorkbenchPage';
 import { getAntdThemeConfig, type ThemePreset } from '@/theme/presets';
+
+const EMPTY_APPS: OpenAppDTO[] = [];
+const EMPTY_FAVORITES: FavoriteDTO[] = [];
 
 /**
  * Mirrors Ant Design 6's computed design tokens to CSS variables on `:root`
@@ -75,6 +108,122 @@ interface PortalProps {
   onResetPrimaryColor: () => void;
 }
 
+const PortalThemeContext = createContext<PortalProps | null>(null);
+
+function usePortalTheme(): PortalProps {
+  const ctx = useContext(PortalThemeContext);
+  if (!ctx) {
+    throw new Error('usePortalTheme must be used within PortalThemeContext');
+  }
+  return ctx;
+}
+
+interface PortalOutletContext {
+  currentUser: OpenUserInfoDTO;
+  canCreateApp: boolean;
+  onOpenCreateApp: () => void;
+  themePreset: ThemePreset;
+}
+
+function usePortalOutlet(): PortalOutletContext {
+  return useOutletContext<PortalOutletContext>();
+}
+
+function AppScopedRoute({ children }: { children: ReactNode }) {
+  const { appId } = useParams<{ appId: string }>();
+  return <Fragment key={appId ?? ''}>{children}</Fragment>;
+}
+
+function AppsRoute() {
+  const { currentUser, canCreateApp, onOpenCreateApp } = usePortalOutlet();
+  return (
+    <AppsPage
+      currentUser={currentUser}
+      canCreateApp={canCreateApp}
+      onOpenCreateApp={onOpenCreateApp}
+    />
+  );
+}
+
+function WorkbenchRoute() {
+  const { currentUser, themePreset } = usePortalOutlet();
+  return (
+    <AppScopedRoute>
+      <WorkbenchPage currentUser={currentUser} themePreset={themePreset} />
+    </AppScopedRoute>
+  );
+}
+
+function ConfigDiffRoute() {
+  const { themePreset } = usePortalOutlet();
+  return (
+    <AppScopedRoute>
+      <ConfigDiffPage themePreset={themePreset} />
+    </AppScopedRoute>
+  );
+}
+
+function ConfigSyncRoute() {
+  return (
+    <AppScopedRoute>
+      <ConfigSyncPage />
+    </AppScopedRoute>
+  );
+}
+
+function AppManageRoute() {
+  const { currentUser } = usePortalOutlet();
+  return (
+    <AppScopedRoute>
+      <AppManagePage currentUser={currentUser} />
+    </AppScopedRoute>
+  );
+}
+
+function AccessKeysRoute() {
+  const { currentUser } = usePortalOutlet();
+  return (
+    <AppScopedRoute>
+      <AccessKeysPage currentUser={currentUser} />
+    </AppScopedRoute>
+  );
+}
+
+function GlobalSearchRoute() {
+  const { currentUser } = usePortalOutlet();
+  return <GlobalSearchPage currentUser={currentUser} />;
+}
+
+function ExportImportRoute() {
+  const { currentUser } = usePortalOutlet();
+  return <ExportImportPage currentUser={currentUser} />;
+}
+
+function UserTokensRoute({ adminMode }: { adminMode?: boolean }) {
+  const { currentUser } = usePortalOutlet();
+  return <UserTokensPage currentUser={currentUser} adminMode={adminMode} />;
+}
+
+function AdminCenterRoute() {
+  const { currentUser } = usePortalOutlet();
+  return <AdminCenterPage currentUser={currentUser} />;
+}
+
+function OpenApiConsumersRoute() {
+  const { currentUser } = usePortalOutlet();
+  return <OpenApiConsumersPage currentUser={currentUser} />;
+}
+
+function AuditLogsRoute() {
+  const { currentUser } = usePortalOutlet();
+  return <AuditLogsPage currentUser={currentUser} />;
+}
+
+function SystemAdminRoute() {
+  const { currentUser } = usePortalOutlet();
+  return <SystemAdminPage currentUser={currentUser} />;
+}
+
 function AuthenticatedPortal({
   themePreset,
   onThemeChange,
@@ -84,6 +233,7 @@ function AuthenticatedPortal({
 }: PortalProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const [prefixReady, setPrefixReady] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -101,21 +251,38 @@ function AuthenticatedPortal({
     error: userErrorObj,
     refetch: refetchUser,
   } = useQuery({
-    queryKey: ['current-user'],
+    queryKey: queryKeys.currentUser(),
     queryFn: fetchCurrentUser,
     enabled: prefixReady,
     retry: false,
   });
 
   const { data: rootPerm } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });
   const isSuperAdmin = Boolean(rootPerm?.hasPermission);
 
+  const { data: createAppPerm } = useQuery({
+    queryKey: queryKeys.permCreateApp(currentUser?.userId),
+    queryFn: () => checkCreateApplicationPermission(currentUser!.userId),
+    enabled: Boolean(currentUser?.userId),
+  });
+  const canCreateApp = isSuperAdmin || Boolean(createAppPerm?.hasCreateApplicationPermission);
+
+  // Restore any deep #hash saved before login/401 redirect once authenticated
+  useEffect(() => {
+    if (!prefixReady || !currentUser) return;
+    const savedTarget = consumePostLoginHash();
+    if (!savedTarget) return;
+    if (location.pathname === '/' || location.pathname === '/apps') {
+      navigate(savedTarget, { replace: true });
+    }
+  }, [prefixReady, currentUser, location.pathname, navigate]);
+
   const { data: pageSettings } = useQuery({
-    queryKey: ['page-settings'],
+    queryKey: queryKeys.pageSettings(),
     queryFn: fetchPageSettings,
     enabled: Boolean(currentUser),
     staleTime: 5 * 60_000,
@@ -123,7 +290,7 @@ function AuthenticatedPortal({
   });
 
   const { data: auditProps } = useQuery({
-    queryKey: ['audit-properties'],
+    queryKey: queryKeys.auditProperties(),
     queryFn: fetchAuditProperties,
     enabled: isSuperAdmin,
     staleTime: 60_000,
@@ -131,19 +298,31 @@ function AuthenticatedPortal({
   });
   const auditEnabled = auditProps?.enabled !== false;
 
-  const { data: allApps = [] } = useQuery({
-    queryKey: ['apps', 'all'],
+  const { data: allApps = EMPTY_APPS } = useQuery({
+    queryKey: queryKeys.appsAll(),
     queryFn: fetchAllApps,
     enabled: Boolean(currentUser),
   });
 
-  const { data: favorites = [] } = useQuery({
-    queryKey: ['favorites', currentUser?.userId],
+  const { data: favorites = EMPTY_FAVORITES } = useQuery({
+    queryKey: queryKeys.favorites(currentUser?.userId),
     queryFn: () => fetchFavorites(currentUser!.userId, 0, 200),
     enabled: Boolean(currentUser?.userId),
   });
 
   const favoriteAppIds = useMemo(() => new Set(favorites.map((f) => f.appId)), [favorites]);
+
+  const outletContext = useMemo<PortalOutletContext | null>(() => {
+    if (!currentUser) return null;
+    return {
+      currentUser,
+      canCreateApp,
+      onOpenCreateApp: () => {
+        if (canCreateApp) setCreateAppOpen(true);
+      },
+      themePreset,
+    };
+  }, [currentUser, canCreateApp, themePreset]);
 
   if (userError && !currentUser) {
     return (
@@ -164,7 +343,7 @@ function AuthenticatedPortal({
     );
   }
 
-  if (!prefixReady || userLoading || !currentUser) {
+  if (!prefixReady || userLoading || !currentUser || !outletContext) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <Spin size="large" />
@@ -188,40 +367,7 @@ function AuthenticatedPortal({
       onOpenShortcuts={() => setShortcutsOpen(true)}
       onCloseShortcuts={() => setShortcutsOpen(false)}
     >
-      <Routes>
-        <Route
-          path="/apps"
-          element={
-            <AppsPage currentUser={currentUser} onOpenCreateApp={() => setCreateAppOpen(true)} />
-          }
-        />
-        <Route
-          path="/apps/:appId"
-          element={<WorkbenchPage currentUser={currentUser} themePreset={themePreset} />}
-        />
-        <Route path="/apps/:appId/diff" element={<ConfigDiffPage themePreset={themePreset} />} />
-        <Route path="/apps/:appId/sync" element={<ConfigSyncPage />} />
-        <Route path="/apps/:appId/manage" element={<AppManagePage currentUser={currentUser} />} />
-        <Route
-          path="/apps/:appId/access-keys"
-          element={<AccessKeysPage currentUser={currentUser} />}
-        />
-        <Route path="/search" element={<GlobalSearchPage currentUser={currentUser} />} />
-        <Route
-          path="/tools/export-import"
-          element={<ExportImportPage currentUser={currentUser} />}
-        />
-        <Route path="/tokens" element={<UserTokensPage currentUser={currentUser} />} />
-        <Route path="/admin" element={<AdminCenterPage currentUser={currentUser} />} />
-        <Route
-          path="/admin/tokens"
-          element={<UserTokensPage currentUser={currentUser} adminMode />}
-        />
-        <Route path="/admin/open" element={<OpenApiConsumersPage currentUser={currentUser} />} />
-        <Route path="/admin/audit" element={<AuditLogsPage currentUser={currentUser} />} />
-        <Route path="/admin/system" element={<SystemAdminPage currentUser={currentUser} />} />
-        <Route path="*" element={<Navigate to="/apps" replace />} />
-      </Routes>
+      <Outlet context={outletContext} />
 
       <CommandPalette
         open={paletteOpen}
@@ -229,9 +375,12 @@ function AuthenticatedPortal({
         apps={allApps}
         favoriteAppIds={favoriteAppIds}
         isSuperAdmin={isSuperAdmin}
+        canCreateApp={canCreateApp}
         auditEnabled={auditEnabled}
         wikiAddress={pageSettings?.wikiAddress}
-        onCreateApp={() => setCreateAppOpen(true)}
+        onCreateApp={() => {
+          if (canCreateApp) setCreateAppOpen(true);
+        }}
         onOpenShortcuts={() => setShortcutsOpen(true)}
       />
 
@@ -240,7 +389,7 @@ function AuthenticatedPortal({
         onClose={() => setCreateAppOpen(false)}
         currentUser={currentUser}
         onCreated={(appId) => {
-          void queryClient.invalidateQueries({ queryKey: ['apps'] });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.appsRoot() });
           navigate(`/apps/${encodeURIComponent(appId)}`);
         }}
       />
@@ -248,16 +397,56 @@ function AuthenticatedPortal({
   );
 }
 
-function PortalRouter(props: PortalProps) {
+function RootRoute() {
   const location = useLocation();
+  const portalTheme = usePortalTheme();
   const isHashLogin = location.pathname === '/signin' || location.pathname === '/login';
+  const onSignIn = isOnSignInPage() || isHashLogin;
 
-  if (isOnSignInPage() || isHashLogin) {
-    return <LoginPage {...props} />;
+  useEffect(() => {
+    if (!onSignIn) {
+      resetSignInRedirectLatch();
+    }
+  }, [onSignIn]);
+
+  if (onSignIn) {
+    return <LoginPage {...portalTheme} />;
   }
 
-  return <AuthenticatedPortal {...props} />;
+  return (
+    <>
+      <UnsavedNavigationBlocker />
+      <AuthenticatedPortal {...portalTheme} />
+    </>
+  );
 }
+
+const router = createHashRouter([
+  {
+    path: '/',
+    element: <RootRoute />,
+    children: [
+      { index: true, element: <Navigate to="/apps" replace /> },
+      { path: 'signin', element: null },
+      { path: 'login', element: null },
+      { path: 'apps', element: <AppsRoute /> },
+      { path: 'apps/:appId', element: <WorkbenchRoute /> },
+      { path: 'apps/:appId/diff', element: <ConfigDiffRoute /> },
+      { path: 'apps/:appId/sync', element: <ConfigSyncRoute /> },
+      { path: 'apps/:appId/manage', element: <AppManageRoute /> },
+      { path: 'apps/:appId/access-keys', element: <AccessKeysRoute /> },
+      { path: 'search', element: <GlobalSearchRoute /> },
+      { path: 'tools/export-import', element: <ExportImportRoute /> },
+      { path: 'tokens', element: <UserTokensRoute /> },
+      { path: 'admin', element: <AdminCenterRoute /> },
+      { path: 'admin/tokens', element: <UserTokensRoute adminMode /> },
+      { path: 'admin/open', element: <OpenApiConsumersRoute /> },
+      { path: 'admin/audit', element: <AuditLogsRoute /> },
+      { path: 'admin/system', element: <SystemAdminRoute /> },
+      { path: '*', element: <Navigate to="/apps" replace /> },
+    ],
+  },
+]);
 
 export function App() {
   const { i18n } = useTranslation();
@@ -265,20 +454,27 @@ export function App() {
   const antdTheme = useMemo(() => getAntdThemeConfig(preset, primaryColor), [preset, primaryColor]);
   const antdLocale = i18n.language === 'zh-CN' ? zhCNLocale : enUS;
 
+  const portalThemeValue = useMemo<PortalProps>(
+    () => ({
+      themePreset: preset,
+      onThemeChange: setPreset,
+      primaryColor,
+      onPrimaryColorChange: setPrimaryColor,
+      onResetPrimaryColor: resetPrimaryColor,
+    }),
+    [preset, setPreset, primaryColor, setPrimaryColor, resetPrimaryColor],
+  );
+
   return (
     <StyleProvider layer>
       <ConfigProvider theme={antdTheme} locale={antdLocale}>
         <ThemeTokenBridge />
         <AntdApp>
-          <HashRouter>
-            <PortalRouter
-              themePreset={preset}
-              onThemeChange={setPreset}
-              primaryColor={primaryColor}
-              onPrimaryColorChange={setPrimaryColor}
-              onResetPrimaryColor={resetPrimaryColor}
-            />
-          </HashRouter>
+          <UnsavedChangesProvider>
+            <PortalThemeContext.Provider value={portalThemeValue}>
+              <RouterProvider router={router} />
+            </PortalThemeContext.Provider>
+          </UnsavedChangesProvider>
         </AntdApp>
       </ConfigProvider>
     </StyleProvider>

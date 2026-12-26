@@ -14,3 +14,5 @@
  * limitations under the License.
  */
 /// <reference types="vite/client" />
+
+declare const __APOLLO_DEV_PORTAL_URL__: string;

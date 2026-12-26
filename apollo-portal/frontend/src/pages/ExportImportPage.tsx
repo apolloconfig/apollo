@@ -19,7 +19,7 @@ import {
   InboxOutlined,
   LockOutlined,
 } from '@ant-design/icons';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   App as AntdApp,
@@ -44,6 +44,7 @@ import {
   importAppClusterConfigsZip,
   importEnvConfigsZip,
 } from '@/api/phase2';
+import { invalidateAfterImport, queryKeys } from '@/api/queryKeys';
 import type { ConflictAction, OpenUserInfoDTO } from '@/api/types';
 
 interface ExportImportPageProps {
@@ -53,6 +54,7 @@ interface ExportImportPageProps {
 export function ExportImportPage({ currentUser }: ExportImportPageProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
+  const queryClient = useQueryClient();
 
   // Independent state per tab so conflict strategy never leaks across tabs (EXP-02.07)
   const [selectedAppId, setSelectedAppId] = useState('');
@@ -68,19 +70,31 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
   const [envImportError, setEnvImportError] = useState<string | null>(null);
 
   const { data: rootPerm } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });
   const isSuperAdmin = Boolean(rootPerm?.hasPermission);
 
-  const { data: apps = [], isLoading: appsLoading } = useQuery({
-    queryKey: ['apps', 'all'],
+  const {
+    data: apps = [],
+    isLoading: appsLoading,
+    isError: appsError,
+    error: appsErrObj,
+    refetch: refetchApps,
+  } = useQuery({
+    queryKey: queryKeys.appsAll(),
     queryFn: fetchAllApps,
   });
 
-  const { data: allEnvs = [], isLoading: envsLoading } = useQuery({
-    queryKey: ['envs'],
+  const {
+    data: allEnvs = [],
+    isLoading: envsLoading,
+    isError: envsError,
+    error: envsErrObj,
+    refetch: refetchEnvs,
+  } = useQuery({
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
   });
 
@@ -96,15 +110,30 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
     }
   }, [allEnvs, selectedEnvs.length]);
 
-  const { data: envClusters = [], isLoading: clustersLoading } = useQuery({
-    queryKey: ['env-cluster-info', selectedAppId],
+  const {
+    data: envClusters = [],
+    isLoading: clustersLoading,
+    isError: clustersError,
+    error: clustersErrObj,
+    refetch: refetchClusters,
+  } = useQuery({
+    queryKey: queryKeys.envClusterInfo(selectedAppId),
     queryFn: () => fetchEnvClusterInfo(selectedAppId),
     enabled: Boolean(selectedAppId),
   });
 
   const healthyAppEnvs = useMemo(() => envClusters.filter((ec) => ec.code === 200), [envClusters]);
+  const unhealthyAppEnvs = useMemo(
+    () => envClusters.filter((ec) => ec.code !== 200),
+    [envClusters],
+  );
+  const selectedAppEnvOutage = useMemo(
+    () => unhealthyAppEnvs.find((ec) => ec.env === appEnv),
+    [unhealthyAppEnvs, appEnv],
+  );
 
   useEffect(() => {
+    if (selectedAppEnvOutage) return;
     if (healthyAppEnvs.length === 0) return;
     const matchedEnv = healthyAppEnvs.find((e) => e.env === appEnv) ?? healthyAppEnvs[0];
     if (matchedEnv.env !== appEnv) {
@@ -115,7 +144,7 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
       const def = clusters.find((c) => c.name === 'default') ?? clusters[0];
       setAppCluster(def?.name ?? '');
     }
-  }, [healthyAppEnvs, appEnv, appCluster]);
+  }, [healthyAppEnvs, selectedAppEnvOutage, appEnv, appCluster]);
 
   const clustersInAppEnv = useMemo(
     () => healthyAppEnvs.find((e) => e.env === appEnv)?.clusters ?? [],
@@ -139,17 +168,13 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
   });
 
   const importAppMutation = useMutation({
-    mutationFn: () => {
-      const file = appFileList[0]?.originFileObj;
-      if (!file) throw new Error(t('exportImport.selectFileFirst'));
-      return importAppClusterConfigsZip({
-        appId: selectedAppId,
-        env: appEnv,
-        clusterName: appCluster,
-        conflictAction: appConflictAction,
-        file,
-      });
-    },
+    mutationFn: (vars: {
+      appId: string;
+      env: string;
+      clusterName: string;
+      conflictAction: ConflictAction;
+      file: File;
+    }) => importAppClusterConfigsZip(vars),
     onSuccess: () => {
       setAppImportError(null);
       setAppFileList([]);
@@ -158,6 +183,13 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
     onError: (err: Error) => {
       setAppImportError(err.message || t('errors.requestFailed'));
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: (_data, _error, vars) => {
+      void invalidateAfterImport(queryClient, {
+        appId: vars.appId,
+        env: vars.env,
+        clusterName: vars.clusterName,
+      });
     },
   });
 
@@ -172,15 +204,8 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
   });
 
   const importEnvMutation = useMutation({
-    mutationFn: () => {
-      const file = envFileList[0]?.originFileObj;
-      if (!file) throw new Error(t('exportImport.selectFileFirst'));
-      return importEnvConfigsZip({
-        envs: selectedEnvs,
-        conflictAction: envConflictAction,
-        file,
-      });
-    },
+    mutationFn: (vars: { envs: string[]; conflictAction: ConflictAction; file: File }) =>
+      importEnvConfigsZip(vars),
     onSuccess: () => {
       setEnvImportError(null);
       setEnvFileList([]);
@@ -189,6 +214,9 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
     onError: (err: Error) => {
       setEnvImportError(err.message || t('errors.requestFailed'));
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: () => {
+      void invalidateAfterImport(queryClient);
     },
   });
 
@@ -211,6 +239,56 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
               label: <span data-testid="export-tab-app">{t('exportImport.tabAppCluster')}</span>,
               children: (
                 <div className="flex flex-col gap-4 pt-2">
+                  {(appsError || clustersError) && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      title={t('errors.loadDataFailed')}
+                      description={
+                        [
+                          appsError && appsErrObj instanceof Error ? appsErrObj.message : null,
+                          clustersError && clustersErrObj instanceof Error
+                            ? clustersErrObj.message
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join('; ') || t('errors.requestFailed')
+                      }
+                      action={
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            if (appsError) void refetchApps();
+                            if (clustersError) void refetchClusters();
+                          }}
+                          data-testid="export-app-retry-btn"
+                        >
+                          {t('errors.retryBtn')}
+                        </Button>
+                      }
+                      data-testid="export-app-error-alert"
+                    />
+                  )}
+                  {unhealthyAppEnvs.length > 0 && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      title={t('errors.loadDataFailed')}
+                      description={unhealthyAppEnvs
+                        .map((ec) => `${ec.env}: ${ec.message || `HTTP ${ec.code}`}`)
+                        .join('; ')}
+                      action={
+                        <Button
+                          size="small"
+                          onClick={() => void refetchClusters()}
+                          data-testid="export-app-env-outage-retry-btn"
+                        >
+                          {t('errors.retryBtn')}
+                        </Button>
+                      }
+                      data-testid="export-app-env-outage-alert"
+                    />
+                  )}
                   {/* Target App / Env / Cluster Selectors */}
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     <div>
@@ -239,7 +317,12 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
                         loading={clustersLoading}
                         value={appEnv || undefined}
                         onChange={setAppEnv}
-                        options={healthyAppEnvs.map((e) => ({ value: e.env, label: e.env }))}
+                        options={[
+                          ...healthyAppEnvs.map((e) => ({ value: e.env, label: e.env })),
+                          ...(selectedAppEnvOutage
+                            ? [{ value: selectedAppEnvOutage.env, label: selectedAppEnvOutage.env }]
+                            : []),
+                        ]}
                         data-testid="export-app-env-select"
                       />
                     </div>
@@ -271,7 +354,9 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
                       <Button
                         type="primary"
                         icon={<CloudDownloadOutlined />}
-                        disabled={!selectedAppId || !appEnv || !appCluster}
+                        disabled={
+                          !selectedAppId || !appEnv || !appCluster || Boolean(selectedAppEnvOutage)
+                        }
                         loading={exportAppMutation.isPending}
                         onClick={() => exportAppMutation.mutate()}
                         data-testid="export-app-download-btn"
@@ -342,10 +427,27 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
                           type="primary"
                           icon={<CloudUploadOutlined />}
                           disabled={
-                            !selectedAppId || !appEnv || !appCluster || appFileList.length === 0
+                            !selectedAppId ||
+                            !appEnv ||
+                            !appCluster ||
+                            Boolean(selectedAppEnvOutage) ||
+                            appFileList.length === 0
                           }
                           loading={importAppMutation.isPending}
-                          onClick={() => importAppMutation.mutate()}
+                          onClick={() => {
+                            const file = appFileList[0]?.originFileObj;
+                            if (!file) {
+                              message.error(t('exportImport.selectFileFirst'));
+                              return;
+                            }
+                            importAppMutation.mutate({
+                              appId: selectedAppId,
+                              env: appEnv,
+                              clusterName: appCluster,
+                              conflictAction: appConflictAction,
+                              file,
+                            });
+                          }}
                           data-testid="import-app-submit-btn"
                         >
                           {t('exportImport.importBtn')}
@@ -363,6 +465,26 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
                 <Result icon={<LockOutlined />} subTitle={t('exportImport.adminOnlyEnv')} />
               ) : (
                 <div className="flex flex-col gap-4 pt-2">
+                  {envsError && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      title={t('errors.loadDataFailed')}
+                      description={
+                        envsErrObj instanceof Error ? envsErrObj.message : t('errors.requestFailed')
+                      }
+                      action={
+                        <Button
+                          size="small"
+                          onClick={() => void refetchEnvs()}
+                          data-testid="export-envs-retry-btn"
+                        >
+                          {t('errors.retryBtn')}
+                        </Button>
+                      }
+                      data-testid="export-envs-error-alert"
+                    />
+                  )}
                   <div>
                     <div className="text-[11px] font-semibold uppercase tracking-wider opacity-60 mb-1">
                       {t('exportImport.selectEnvs')}
@@ -463,7 +585,18 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
                           icon={<CloudUploadOutlined />}
                           disabled={selectedEnvs.length === 0 || envFileList.length === 0}
                           loading={importEnvMutation.isPending}
-                          onClick={() => importEnvMutation.mutate()}
+                          onClick={() => {
+                            const file = envFileList[0]?.originFileObj;
+                            if (!file) {
+                              message.error(t('exportImport.selectFileFirst'));
+                              return;
+                            }
+                            importEnvMutation.mutate({
+                              envs: [...selectedEnvs],
+                              conflictAction: envConflictAction,
+                              file,
+                            });
+                          }}
                           data-testid="import-env-submit-btn"
                         >
                           {t('exportImport.importBtn')}

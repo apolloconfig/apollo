@@ -38,6 +38,7 @@ import {
   fetchAppNamespaceUsage,
   fetchNamespaceClusterUsage,
 } from '@/api/phase2';
+import { invalidateAppTopology, queryKeys } from '@/api/queryKeys';
 import type { OpenNamespaceDTO, OpenNamespaceUsageDTO } from '@/api/types';
 
 interface DeleteNamespaceModalProps {
@@ -94,7 +95,14 @@ export function DeleteNamespaceModal({
   const needsOwnedPublicLinksQuery = isOwnedPublic && effectiveScope === 'cluster';
 
   const primaryUsageQuery = useQuery({
-    queryKey: ['namespace-usage', openSeq, effectiveScope, appId, env, clusterName, namespaceName],
+    queryKey: queryKeys.namespaceUsage(
+      openSeq,
+      effectiveScope,
+      appId,
+      env,
+      clusterName,
+      namespaceName,
+    ),
     queryFn: () =>
       effectiveScope === 'app'
         ? fetchAppNamespaceUsage({ appId, namespaceName })
@@ -108,7 +116,7 @@ export function DeleteNamespaceModal({
   // Single-cluster deletion of an app-owned public namespace must ALSO inspect app-wide
   // linked consumers so active linked apps are surfaced and gated by force-confirmation.
   const ownedPublicLinksQuery = useQuery({
-    queryKey: ['namespace-usage-links', openSeq, appId, namespaceName],
+    queryKey: queryKeys.namespaceUsageLinks(openSeq, appId, namespaceName),
     queryFn: () => fetchAppNamespaceUsage({ appId, namespaceName }),
     enabled: open && needsOwnedPublicLinksQuery && Boolean(appId && namespaceName),
     staleTime: 0,
@@ -221,9 +229,11 @@ export function DeleteNamespaceModal({
           ? t('workbench.unlinkNamespaceSuccess', { env, cluster: clusterName })
           : t('workbench.deleteNamespaceSuccess'),
       );
-      if (scope === 'app') {
-        void queryClient.invalidateQueries({ queryKey: ['public-appnamespaces'] });
-      }
+      void invalidateAppTopology(queryClient, {
+        appId,
+        env: scope === 'cluster' ? env : undefined,
+        clusterName: scope === 'cluster' ? clusterName : undefined,
+      });
       onDeleted(scope);
       onClose();
     },

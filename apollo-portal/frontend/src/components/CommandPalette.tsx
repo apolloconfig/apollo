@@ -50,6 +50,7 @@ interface CommandPaletteProps {
   apps: OpenAppDTO[];
   favoriteAppIds: Set<string>;
   isSuperAdmin: boolean;
+  canCreateApp?: boolean;
   auditEnabled: boolean;
   wikiAddress?: string;
   onCreateApp: () => void;
@@ -76,6 +77,7 @@ export function CommandPalette({
   apps,
   favoriteAppIds,
   isSuperAdmin,
+  canCreateApp = true,
   auditEnabled,
   wikiAddress,
   onCreateApp,
@@ -110,16 +112,20 @@ export function CommandPalette({
         icon: <AppstoreOutlined />,
         action: go('/apps'),
       },
-      {
-        id: 'cmd-create-app',
-        label: t('apps.createApp'),
-        keywords: 'create new app 创建应用 新建应用',
-        icon: <PlusOutlined />,
-        action: () => {
-          onClose();
-          onCreateApp();
-        },
-      },
+      ...(canCreateApp
+        ? [
+            {
+              id: 'cmd-create-app',
+              label: t('apps.createApp'),
+              keywords: 'create new app 创建应用 新建应用',
+              icon: <PlusOutlined />,
+              action: () => {
+                onClose();
+                onCreateApp();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-export-import',
         label: t('nav.exportImport'),
@@ -316,6 +322,7 @@ export function CommandPalette({
     t,
     currentAppId,
     isSuperAdmin,
+    canCreateApp,
     auditEnabled,
     resolvedWikiUrl,
     navigate,
@@ -573,18 +580,21 @@ export function CommandPalette({
           <Typography.Text type="secondary" className="text-xs">
             {t('commandPalette.hintNavigate')}
           </Typography.Text>
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onCreateApp();
-            }}
-            className="flex items-center gap-1 bg-transparent border-0 cursor-pointer text-xs font-medium hover:underline"
-            style={{ color: 'var(--apollo-primary)' }}
-          >
-            <PlusOutlined />
-            {t('commandPalette.createNewApp')}
-          </button>
+          {canCreateApp && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onCreateApp();
+              }}
+              data-testid="palette-create-app-footer-btn"
+              className="flex items-center gap-1 bg-transparent border-0 cursor-pointer text-xs font-medium hover:underline"
+              style={{ color: 'var(--apollo-primary)' }}
+            >
+              <PlusOutlined />
+              {t('commandPalette.createNewApp')}
+            </button>
+          )}
         </div>
       </div>
     </Modal>
