@@ -158,8 +158,14 @@ public class UserTokenPermissionValidator implements PermissionValidator {
   @Override
   public boolean shouldHideConfigToCurrentUser(String appId, String env, String clusterName,
       String namespaceName) {
-    return !scope().allowsOperation(UserTokenOperation.CONFIG_READ)
-        || !scope().allowsNamespace(appId, env, clusterName, namespaceName)
+    return shouldHideConfigToCurrentUser(appId, env, clusterName, namespaceName, clusterName);
+  }
+
+  boolean shouldHideConfigToCurrentUser(String appId, String env, String clusterName,
+      String namespaceName, String scopeClusterName) {
+    UserTokenScope tokenScope = scope();
+    return !tokenScope.allowsOperation(UserTokenOperation.CONFIG_READ)
+        || !tokenScope.allowsNamespace(appId, env, scopeClusterName, namespaceName)
         || userPermissionValidator.shouldHideConfigToCurrentUser(appId, env, clusterName,
             namespaceName);
   }

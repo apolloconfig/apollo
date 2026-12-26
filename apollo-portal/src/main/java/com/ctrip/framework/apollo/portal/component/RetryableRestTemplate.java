@@ -43,9 +43,11 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.util.CollectionUtils;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.DefaultUriBuilderFactory;
@@ -99,7 +101,12 @@ public class RetryableRestTemplate {
   public <T> ResponseEntity<T> get(Env env, String path, ParameterizedTypeReference<T> reference,
       Object... uriVariables) throws RestClientException {
 
-    return exchangeGet(env, path, reference, uriVariables);
+    return exchangeGet(env, path, reference, null, uriVariables);
+  }
+
+  public <T> ResponseEntity<T> getWithRequiredHeader(Env env, String path,
+      ParameterizedTypeReference<T> reference, String requiredHeader, Object... uriVariables) {
+    return exchangeGet(env, path, reference, requiredHeader, uriVariables);
   }
 
   public <T> T post(Env env, String path, Object request, Class<T> responseType,
@@ -162,7 +169,7 @@ public class RetryableRestTemplate {
   }
 
   private <T> ResponseEntity<T> exchangeGet(Env env, String path,
-      ParameterizedTypeReference<T> reference, Object... uriVariables) {
+      ParameterizedTypeReference<T> reference, String requiredHeader, Object... uriVariables) {
     if (path.startsWith("/")) {
       path = path.substring(1);
     }
@@ -171,7 +178,8 @@ public class RetryableRestTemplate {
     Transaction ct = Tracer.newTransaction("AdminAPI", uri);
     ct.addData("Env", env);
 
-    List<ServiceDTO> services = getAdminServices(env, ct);
+    List<ServiceDTO> services = requiredHeader == null ? getAdminServices(env, ct)
+        : adminServiceAddressLocator.getServiceList(env);
     HttpEntity<Void> entity = new HttpEntity<>(assembleExtraHeaders(env));
 
     for (ServiceDTO serviceDTO : services) {
@@ -180,13 +188,18 @@ public class RetryableRestTemplate {
         ResponseEntity<T> result = restTemplate.exchange(parseHost(serviceDTO) + path,
             HttpMethod.GET, entity, reference, uriVariables);
 
+        if (requiredHeader != null && !result.getHeaders().containsHeader(requiredHeader)) {
+          continue;
+        }
+
         ct.setStatus(Transaction.SUCCESS);
         ct.complete();
         return result;
       } catch (Throwable t) {
         logger.error("Http request failed, uri: {}, method: {}", uri, HttpMethod.GET, t);
         Tracer.logError(t);
-        if (canRetry(t, HttpMethod.GET)) {
+        if (canRetry(t, HttpMethod.GET)
+            || (requiredHeader != null && t instanceof HttpServerErrorException)) {
           Tracer.logEvent(TracerEventType.API_RETRY, uri);
         } else {// biz exception rethrow
           ct.setStatus(t);
@@ -195,6 +208,14 @@ public class RetryableRestTemplate {
         }
 
       }
+    }
+
+    if (requiredHeader != null) {
+      HttpServerErrorException e = new HttpServerErrorException(HttpStatus.SERVICE_UNAVAILABLE,
+          "No responsive AdminService replica returned " + requiredHeader);
+      ct.setStatus(e);
+      ct.complete();
+      throw e;
     }
 
     // all admin server down

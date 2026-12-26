@@ -202,6 +202,13 @@ public class UnifiedPermissionValidator implements PermissionValidator {
     return getDelegate().shouldHideConfigToCurrentUser(appId, env, clusterName, namespaceName);
   }
 
+  public boolean shouldHideBranchConfigFromUserToken(String appId, String env, String clusterName,
+      String namespaceName, String branchName) {
+    return UserIdentityConstants.USER_TOKEN.equals(UserIdentityContextHolder.getAuthType())
+        && userTokenPermissionValidator.shouldHideConfigToCurrentUser(appId, env, clusterName,
+            namespaceName, branchName);
+  }
+
   @Override
   public boolean hasCreateApplicationPermission() {
     return getDelegate().hasCreateApplicationPermission();

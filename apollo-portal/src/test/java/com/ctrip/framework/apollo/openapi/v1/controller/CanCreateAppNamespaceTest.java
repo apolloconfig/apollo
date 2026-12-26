@@ -211,7 +211,7 @@ class CanCreateAppNamespaceTest {
 
   private NamespaceController newController(UnifiedPermissionValidator unifiedPermissionValidator) {
     return new NamespaceController(userService, userInfoHolder, unifiedPermissionValidator,
-        namespaceOpenApiService, appService);
+        namespaceOpenApiService, appService, mock(PortalConfig.class));
   }
 
   private NamespaceController newControllerWithRealValidators(
