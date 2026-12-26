@@ -28,6 +28,7 @@ import com.ctrip.framework.apollo.common.exception.NotFoundException;
 import com.ctrip.framework.apollo.common.utils.BeanUtils;
 import com.ctrip.framework.apollo.core.utils.StringUtils;
 import java.util.List;
+import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
@@ -90,8 +91,10 @@ public class ItemSetService {
     }
 
     if (!CollectionUtils.isEmpty(changeSet.getUpdateItems())) {
+      boolean propertiesRevert = changeSet.getRevertToReleaseId() != null
+          && namespaceService.isPropertiesNamespace(namespace);
       this.doUpdateItems(changeSet.getUpdateItems(), namespace, operator,
-          configChangeContentBuilder);
+          configChangeContentBuilder, propertiesRevert);
       auditService.audit("ItemSet", null, Audit.OP.UPDATE, operator);
     }
 
@@ -123,7 +126,7 @@ public class ItemSetService {
   }
 
   private void doUpdateItems(List<ItemDTO> toUpdateItems, Namespace namespace, String operator,
-      ConfigChangeContentBuilder configChangeContentBuilder) {
+      ConfigChangeContentBuilder configChangeContentBuilder, boolean propertiesRevert) {
 
     for (ItemDTO item : toUpdateItems) {
       Item entity = BeanUtils.transform(Item.class, item);
@@ -136,6 +139,15 @@ public class ItemSetService {
         throw BadRequestException.namespaceNotMatch();
       }
       Item beforeUpdateItem = BeanUtils.transform(Item.class, managedItem);
+
+      if (propertiesRevert && managedItem.getLineNum() != entity.getLineNum()
+          && managedItem.getType() == entity.getType()
+          && Objects.equals(managedItem.getValue(), entity.getValue())
+          && Objects.equals(managedItem.getComment(), entity.getComment())) {
+        Item moved = itemService.move(managedItem, entity.getLineNum(), operator);
+        configChangeContentBuilder.updateItem(beforeUpdateItem, moved);
+        continue;
+      }
 
       // protect. only value,type,comment,lastModifiedBy can be modified
       managedItem.setType(entity.getType());

@@ -17,12 +17,14 @@
 package com.ctrip.framework.apollo.biz.repository;
 
 import com.ctrip.framework.apollo.biz.entity.ReleaseHistory;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -43,6 +45,10 @@ public interface ReleaseHistoryRepository extends JpaRepository<ReleaseHistory, 
   Page<ReleaseHistory> findByReleaseIdAndOperationInOrderByIdDesc(long releaseId,
       Set<Integer> operations, Pageable pageable);
 
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  ReleaseHistory findFirstLockedByReleaseIdAndOperationInOrderByIdDesc(long releaseId,
+      Set<Integer> operations);
+
   @Modifying
   @Query("update ReleaseHistory set isDeleted = true, "
       + "deletedAt = :#{T(java.lang.System).currentTimeMillis()}, "
@@ -53,6 +59,11 @@ public interface ReleaseHistoryRepository extends JpaRepository<ReleaseHistory, 
   Page<ReleaseHistory> findByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(
       String appId, String clusterName, String namespaceName, String branchName, Pageable pageable);
 
+  @Query("select h from ReleaseHistory h where h.releaseId in :ids "
+      + "or h.previousReleaseId in :ids order by h.id")
+  List<ReleaseHistory> findReferencingReleases(@Param("ids") Collection<Long> ids, Pageable page);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
   List<ReleaseHistory> findFirst100ByAppIdAndClusterNameAndNamespaceNameAndBranchNameAndIdLessThanEqualOrderByIdAsc(
       String appId, String clusterName, String namespaceName, String branchName, long maxId);
 

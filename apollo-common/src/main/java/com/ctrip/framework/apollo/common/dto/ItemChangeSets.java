@@ -28,6 +28,17 @@ public class ItemChangeSets extends BaseDTO {
   private List<ItemDTO> updateItems = new LinkedList<>();
   private List<ItemDTO> deleteItems = new LinkedList<>();
 
+  // Set only by an explicit editor revert, including reverts with no key/value changes.
+  private Long revertToReleaseId;
+
+  public Long getRevertToReleaseId() {
+    return revertToReleaseId;
+  }
+
+  public void setRevertToReleaseId(Long revertToReleaseId) {
+    this.revertToReleaseId = revertToReleaseId;
+  }
+
   public void addCreateItem(ItemDTO item) {
     createItems.add(item);
   }

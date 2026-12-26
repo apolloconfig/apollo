@@ -33,7 +33,6 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Random;
 
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +42,8 @@ public class NamespacePublishInfoTest extends AbstractUnitTest {
   private ClusterService clusterService;
   @Mock
   private ReleaseService releaseService;
+  @Mock
+  private ReleaseHistoryService releaseHistoryService;
   @Mock
   private ItemService itemService;
   @Mock
@@ -83,8 +84,7 @@ public class NamespacePublishInfoTest extends AbstractUnitTest {
     when(namespaceRepository.findByAppIdAndClusterNameOrderByIdAsc(testApp,
         ConfigConsts.CLUSTER_NAME_DEFAULT)).thenReturn(Collections.singletonList(namespace));
     when(releaseService.findLatestActiveRelease(namespace)).thenReturn(release);
-    when(itemService.findItemsModifiedAfterDate(anyLong(), any()))
-        .thenReturn(Collections.singletonList(item));
+    when(itemService.findItemsWithOrdered(anyLong())).thenReturn(Collections.singletonList(item));
 
     Map<String, Boolean> result = namespaceService.namespacePublishInfo(testApp);
 
@@ -105,8 +105,7 @@ public class NamespacePublishInfoTest extends AbstractUnitTest {
     when(namespaceRepository.findByAppIdAndClusterNameOrderByIdAsc(testApp,
         ConfigConsts.CLUSTER_NAME_DEFAULT)).thenReturn(Collections.singletonList(namespace));
     when(releaseService.findLatestActiveRelease(namespace)).thenReturn(release);
-    when(itemService.findItemsModifiedAfterDate(anyLong(), any()))
-        .thenReturn(Collections.singletonList(item));
+    when(itemService.findItemsWithOrdered(anyLong())).thenReturn(Collections.singletonList(item));
 
     Map<String, Boolean> result = namespaceService.namespacePublishInfo(testApp);
 

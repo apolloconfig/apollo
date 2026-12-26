@@ -17,6 +17,10 @@
 package com.ctrip.framework.apollo.biz.service;
 
 import static com.ctrip.framework.apollo.biz.config.BizConfig.DEFAULT_RELEASE_HISTORY_RETENTION_SIZE;
+import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.COMMENT_LINES;
+import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.PREVIOUS_COMMENT_LINES;
+import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.PREVIOUS_REPEATED_KEY_LINES;
+import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.REPEATED_KEY_LINES;
 
 import com.ctrip.framework.apollo.biz.config.BizConfig;
 import com.ctrip.framework.apollo.biz.entity.Audit;
@@ -27,30 +31,31 @@ import com.ctrip.framework.apollo.core.utils.ApolloThreadFactory;
 import com.ctrip.framework.apollo.tracer.Tracer;
 import com.google.common.collect.Queues;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.reflect.TypeToken;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.Date;
-import java.util.Map;
-import java.util.Set;
-import org.springframework.transaction.support.TransactionCallbackWithoutResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -126,6 +131,59 @@ public class ReleaseHistoryService {
         operations, page);
   }
 
+  ReleaseHistory findLatestLockedBranchHistory(long releaseId, Set<Integer> operations) {
+    return releaseHistoryRepository.findFirstLockedByReleaseIdAndOperationInOrderByIdDesc(releaseId,
+        operations);
+  }
+
+  ReleaseItemLayout findItemLayout(long releaseId) {
+    // The oldest remaining reference holds the original snapshot, even after history cleanup.
+    List<ReleaseHistory> references =
+        releaseHistoryRepository.findReferencingReleases(Set.of(releaseId), PageRequest.of(0, 1));
+    if (references.isEmpty()) {
+      return null;
+    }
+    ReleaseHistory history = references.get(0);
+    StoredLayout layout =
+        StoredLayout.read(contextOf(history), history.getReleaseId() != releaseId);
+    return layout == null ? null : layout.decode();
+  }
+
+  // Move both parts together during cleanup without changing the original comment map format.
+  private record StoredLayout(JsonElement comments, JsonElement repeatedKeys) {
+    static StoredLayout read(JsonObject context, boolean previous) {
+      JsonElement comments = context.get(previous ? PREVIOUS_COMMENT_LINES : COMMENT_LINES);
+      // No snapshot is different from a snapshot with no comments.
+      if (comments == null || comments.isJsonNull()) {
+        return null;
+      }
+      return new StoredLayout(comments,
+          context.get(previous ? PREVIOUS_REPEATED_KEY_LINES : REPEATED_KEY_LINES));
+    }
+
+    void write(JsonObject context, boolean previous) {
+      context.add(previous ? PREVIOUS_COMMENT_LINES : COMMENT_LINES, comments);
+      String field = previous ? PREVIOUS_REPEATED_KEY_LINES : REPEATED_KEY_LINES;
+      if (repeatedKeys == null) {
+        context.remove(field);
+      } else {
+        context.add(field, repeatedKeys);
+      }
+    }
+
+    ReleaseItemLayout decode() {
+      var type = new TypeToken<Map<Integer, String>>() {}.getType();
+      Map<Integer, String> repeats = repeatedKeys == null || repeatedKeys.isJsonNull()
+          ? Map.of() : GSON.fromJson(repeatedKeys, type);
+      return new ReleaseItemLayout(GSON.fromJson(comments, type), repeats);
+    }
+  }
+
+  private static JsonObject contextOf(ReleaseHistory history) {
+    JsonObject context = GSON.fromJson(history.getOperationContext(), JsonObject.class);
+    return context == null ? new JsonObject() : context;
+  }
+
   @Transactional
   public ReleaseHistory createReleaseHistory(String appId, String clusterName, String namespaceName,
       String branchName, long releaseId, long previousReleaseId, int operation,
@@ -199,34 +257,72 @@ public class ReleaseHistoryService {
 
     boolean hasMore = true;
     while (hasMore && !Thread.currentThread().isInterrupted()) {
-      List<ReleaseHistory> cleanReleaseHistoryList = releaseHistoryRepository
-          .findFirst100ByAppIdAndClusterNameAndNamespaceNameAndBranchNameAndIdLessThanEqualOrderByIdAsc(
-              appId, clusterName, namespaceName, branchName, maxId.get());
-      if (cleanReleaseHistoryList.isEmpty()) {
-        break;
-      }
-      List<Long> releaseHistoryIds =
-          cleanReleaseHistoryList.stream().map(ReleaseHistory::getId).collect(Collectors.toList());
-      Set<Long> releaseIds = new HashSet<>();
-      for (ReleaseHistory releaseHistory : cleanReleaseHistoryList) {
-        if (releaseHistory.getReleaseId() > 0) {
-          releaseIds.add(releaseHistory.getReleaseId());
+      hasMore = Boolean.TRUE.equals(transactionManager.execute(status -> {
+        // Read the batch under lock so concurrent cleaners see any transferred snapshots.
+        List<ReleaseHistory> batch = releaseHistoryRepository
+            .findFirst100ByAppIdAndClusterNameAndNamespaceNameAndBranchNameAndIdLessThanEqualOrderByIdAsc(
+                appId, clusterName, namespaceName, branchName, maxId.get());
+        if (batch.isEmpty()) {
+          return false;
         }
-        if (releaseHistory.getPreviousReleaseId() > 0) {
-          releaseIds.add(releaseHistory.getPreviousReleaseId());
-        }
-      }
+        deleteHistoryBatch(batch);
+        return batch.size() == 100;
+      }));
+    }
+  }
 
-      transactionManager.execute(new TransactionCallbackWithoutResult() {
-        @Override
-        protected void doInTransactionWithoutResult(TransactionStatus status) {
-          releaseHistoryRepository.deletePhysicallyByIdIn(releaseHistoryIds);
-          if (!releaseIds.isEmpty()) {
-            releaseRepository.deletePhysicallyIfUnreferencedByIdIn(releaseIds);
-          }
-        }
-      });
-      hasMore = cleanReleaseHistoryList.size() == 100;
+  private void deleteHistoryBatch(List<ReleaseHistory> batch) {
+    Set<Long> releaseIds = new HashSet<>();
+    Map<Long, StoredLayout> layouts = new HashMap<>();
+    for (ReleaseHistory history : batch) {
+      long current = history.getReleaseId();
+      long previous = history.getPreviousReleaseId();
+      if (current > 0) {
+        releaseIds.add(current);
+      }
+      if (previous > 0) {
+        releaseIds.add(previous);
+      }
+      JsonObject context = contextOf(history);
+      StoredLayout currentLayout = StoredLayout.read(context, false);
+      StoredLayout previousLayout = StoredLayout.read(context, true);
+      if (current > 0 && currentLayout != null) {
+        layouts.put(current, currentLayout);
+      }
+      if (previous > 0 && previousLayout != null) {
+        layouts.put(previous, previousLayout);
+      }
+    }
+
+    releaseHistoryRepository.deletePhysicallyByIdIn(
+        batch.stream().map(ReleaseHistory::getId).collect(Collectors.toList()));
+    if (!layouts.isEmpty()) {
+      retainReferencedLayouts(layouts);
+    }
+    if (!releaseIds.isEmpty()) {
+      releaseRepository.deletePhysicallyIfUnreferencedByIdIn(releaseIds);
+    }
+  }
+
+  // A release may outlive its publication as either side of a later publish or rollback.
+  // Move its snapshot once, to the oldest surviving reference, in the deletion transaction.
+  private void retainReferencedLayouts(Map<Long, StoredLayout> layouts) {
+    List<ReleaseHistory> references =
+        releaseHistoryRepository.findReferencingReleases(layouts.keySet(), Pageable.unpaged());
+    for (ReleaseHistory history : references) {
+      StoredLayout current = layouts.remove(history.getReleaseId());
+      StoredLayout previous = layouts.remove(history.getPreviousReleaseId());
+      if (current == null && previous == null) {
+        continue;
+      }
+      JsonObject context = contextOf(history);
+      if (current != null) {
+        current.write(context, false);
+      }
+      if (previous != null) {
+        previous.write(context, true);
+      }
+      history.setOperationContext(GSON.toJson(context));
     }
   }
 

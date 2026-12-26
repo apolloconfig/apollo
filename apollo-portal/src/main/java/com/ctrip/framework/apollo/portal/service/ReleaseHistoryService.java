@@ -17,6 +17,7 @@
 package com.ctrip.framework.apollo.portal.service;
 
 import com.ctrip.framework.apollo.common.constants.GsonType;
+import com.ctrip.framework.apollo.common.constants.ReleaseOperationContext;
 import com.ctrip.framework.apollo.common.dto.PageDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseHistoryDTO;
@@ -138,10 +139,15 @@ public class ReleaseHistoryService {
     bo.setOperator(dto.getDataChangeCreatedBy());
     bo.setOperatorDisplayName(dto.getDataChangeCreatedByDisplayName());
     bo.setOperation(dto.getOperation());
-    Date releaseTime = dto.getDataChangeLastModifiedTime();
+    // Retention may update the stored layout long after the publish or rollback.
+    Date releaseTime = dto.getDataChangeCreatedTime();
+    if (releaseTime == null) {
+      releaseTime = dto.getDataChangeLastModifiedTime();
+    }
     bo.setReleaseTime(releaseTime);
     bo.setReleaseTimeFormatted(RelativeDateFormat.format(releaseTime));
-    bo.setOperationContext(dto.getOperationContext());
+    // During a rolling upgrade an older AdminService may return the entire stored context.
+    bo.setOperationContext(ReleaseOperationContext.publicFields(dto.getOperationContext()));
     // set release info
     setReleaseInfoToReleaseHistoryBO(bo, release);
 

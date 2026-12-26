@@ -120,10 +120,8 @@ public class ReleaseController {
       @RequestParam(name = "comment", required = false) String releaseComment,
       @RequestParam("operator") String operator, @RequestParam(name = "isEmergencyPublish",
           defaultValue = "false") boolean isEmergencyPublish) {
-    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
-    if (namespace == null) {
-      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
+    // Let the service lock the namespace before the transaction's first consistent read.
+    Namespace namespace = new Namespace(appId, clusterName, namespaceName);
     Release release = releaseService.publish(namespace, releaseName, releaseComment, operator,
         isEmergencyPublish);
 
@@ -158,11 +156,7 @@ public class ReleaseController {
       @RequestParam(name = "releaseComment", required = false) String releaseComment,
       @RequestParam(name = "isEmergencyPublish", defaultValue = "false") boolean isEmergencyPublish,
       @RequestBody ItemChangeSets changeSets) {
-    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
-    if (namespace == null) {
-      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
-
+    Namespace namespace = new Namespace(appId, clusterName, namespaceName);
     Release release = releaseService.mergeBranchChangeSetsAndRelease(namespace, branchName,
         releaseName, releaseComment, isEmergencyPublish, changeSets);
 
@@ -179,26 +173,18 @@ public class ReleaseController {
 
   }
 
-  @Transactional
   @PutMapping("/releases/{releaseId}/rollback")
   public void rollback(@PathVariable("releaseId") long releaseId,
       @RequestParam(name = "toReleaseId", defaultValue = "-1") long toReleaseId,
       @RequestParam("operator") String operator) {
 
-    Release release;
-    if (toReleaseId > -1) {
-      release = releaseService.rollbackTo(releaseId, toReleaseId, operator);
-    } else {
-      release = releaseService.rollback(releaseId, operator);
-    }
-
-    String appId = release.getAppId();
-    String clusterName = release.getClusterName();
-    String namespaceName = release.getNamespaceName();
-    // send release message
-    messageSender.sendMessage(
-        ReleaseMessageKeyGenerator.generate(appId, clusterName, namespaceName),
-        Topics.APOLLO_RELEASE_TOPIC);
+    releaseService
+        .rollbackAndNotify(releaseId, toReleaseId, operator,
+            release -> messageSender
+                .sendMessage(
+                    ReleaseMessageKeyGenerator.generate(release.getAppId(),
+                        release.getClusterName(), release.getNamespaceName()),
+                    Topics.APOLLO_RELEASE_TOPIC));
   }
 
   @Transactional
@@ -210,11 +196,7 @@ public class ReleaseController {
       @RequestParam(name = "comment", required = false) String releaseComment,
       @RequestParam(name = "isEmergencyPublish", defaultValue = "false") boolean isEmergencyPublish,
       @RequestParam(name = "grayDelKeys") Set<String> grayDelKeys) {
-    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
-    if (namespace == null) {
-      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
-
+    Namespace namespace = new Namespace(appId, clusterName, namespaceName);
     Release release = releaseService.grayDeletionPublish(namespace, releaseName, releaseComment,
         operator, isEmergencyPublish, grayDelKeys);
 

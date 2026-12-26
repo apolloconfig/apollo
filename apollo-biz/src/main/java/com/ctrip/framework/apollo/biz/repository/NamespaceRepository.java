@@ -18,10 +18,14 @@ package com.ctrip.framework.apollo.biz.repository;
 
 import com.ctrip.framework.apollo.biz.entity.Namespace;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Set;
@@ -32,6 +36,41 @@ public interface NamespaceRepository extends JpaRepository<Namespace, Long> {
 
   Namespace findByAppIdAndClusterNameAndNamespaceName(String appId, String clusterName,
       String namespaceName);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  Namespace findLockedByAppIdAndClusterNameAndNamespaceName(String appId, String clusterName,
+      String namespaceName);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select n from Namespace n where exists (select r.id from Release r where r.id = ?1 "
+      + "and r.appId = n.appId and r.clusterName = n.clusterName "
+      + "and r.namespaceName = n.namespaceName)")
+  Namespace findLockedByReleaseId(long releaseId);
+
+  // Read only the routing key. Reading Release in the writer transaction would establish
+  // a repeatable-read snapshot before it has locked both namespaces.
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  @Query("select new com.ctrip.framework.apollo.biz.entity.Namespace("
+      + "r.appId, r.clusterName, r.namespaceName) from Release r where r.id = ?1")
+  Namespace findReleaseNamespace(long releaseId);
+
+  String PROPERTIES_CHILDREN =
+      " from Namespace n join Cluster c on c.appId = n.appId and c.name = n.clusterName "
+          + "join Cluster p on p.id = c.parentClusterId and p.appId = c.appId "
+          + "join AppNamespace d on d.name = n.namespaceName "
+          + "where n.appId = ?1 and p.name = ?2 and n.namespaceName = ?3 "
+          + "and (d.appId = n.appId or d.isPublic = true) and lower(d.format) = 'properties'";
+
+  // Hibernate locks only n in the join. Read the routing hints outside the writer so the
+  // other tables cannot establish an InnoDB read view before the child lock is granted.
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  @Query("select distinct n.clusterName" + PROPERTIES_CHILDREN + " order by n.clusterName")
+  List<String> findPropertiesChildClusterNames(String appId, String parentCluster,
+      String namespaceName);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select n" + PROPERTIES_CHILDREN)
+  Namespace findLockedPropertiesChild(String appId, String parentCluster, String namespaceName);
 
   @Modifying
   @Query("update Namespace set isDeleted = true, "

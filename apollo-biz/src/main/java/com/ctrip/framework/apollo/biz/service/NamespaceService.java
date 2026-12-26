@@ -30,9 +30,13 @@ import com.ctrip.framework.apollo.common.constants.GsonType;
 import com.ctrip.framework.apollo.common.constants.NamespaceBranchStatus;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import com.ctrip.framework.apollo.common.exception.NotFoundException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
 import com.ctrip.framework.apollo.common.utils.BeanUtils;
 import com.ctrip.framework.apollo.core.ConfigConsts;
+import com.ctrip.framework.apollo.core.enums.ConfigFileFormat;
+import com.ctrip.framework.apollo.core.utils.StringUtils;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.gson.Gson;
 import org.springframework.context.annotation.Lazy;
@@ -41,10 +45,13 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.CollectionUtils;
 
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +63,8 @@ import java.util.stream.Collectors;
 public class NamespaceService {
 
   private static final Gson GSON = new Gson();
+  private static final TransactionSynchronization NAMESPACE_LOCK_HELD =
+      new TransactionSynchronization() {};
 
   private final NamespaceRepository namespaceRepository;
   private final AuditService auditService;
@@ -94,6 +103,84 @@ public class NamespaceService {
     this.bizConfig = bizConfig;
   }
 
+
+  Namespace findOneForUpdate(String appId, String clusterName, String namespaceName) {
+    Namespace namespace = namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(appId,
+        clusterName, namespaceName);
+    if (namespace == null) {
+      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
+    }
+    return rememberLock(namespace);
+  }
+
+  private Namespace rememberLock(Namespace namespace) {
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(NAMESPACE_LOCK_HELD);
+    }
+    return namespace;
+  }
+
+  record ReleaseRoute(Namespace namespace, List<String> childClusters) {}
+
+  private boolean holdsNamespaceLock() {
+    return TransactionSynchronizationManager.isSynchronizationActive()
+        && TransactionSynchronizationManager.getSynchronizations().contains(NAMESPACE_LOCK_HELD);
+  }
+
+  ReleaseRoute rollbackRoute(long releaseId) {
+    // A nested operation must not suspend a lock holder to borrow a second connection.
+    if (holdsNamespaceLock()) {
+      return null;
+    }
+    Namespace key = namespaceRepository.findReleaseNamespace(releaseId);
+    return key == null ? null : releaseRoute(key);
+  }
+
+  ReleaseRoute releaseRoute(Namespace key) {
+    if (holdsNamespaceLock()) {
+      return null;
+    }
+    return new ReleaseRoute(key, namespaceRepository.findPropertiesChildClusterNames(key.getAppId(),
+        key.getClusterName(), key.getNamespaceName()));
+  }
+
+  Namespace lockForRollback(long releaseId, ReleaseRoute route) {
+    Namespace key = route == null ? null : route.namespace();
+    // Releases created in the current transaction are only visible on its own connection.
+    Namespace parent = key == null ? namespaceRepository.findLockedByReleaseId(releaseId)
+        : namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(key.getAppId(),
+            key.getClusterName(), key.getNamespaceName());
+    if (parent == null) {
+      throw NotFoundException.releaseNotFound(releaseId);
+    }
+    return rememberLock(parent);
+  }
+
+  Namespace findChildForRelease(Namespace parent, ReleaseRoute route) {
+    if (route == null) {
+      // The enclosing transaction may own locks or a release not visible to another connection.
+      Namespace child = namespaceRepository.findLockedPropertiesChild(parent.getAppId(),
+          parent.getClusterName(), parent.getNamespaceName());
+      return child != null || isPropertiesNamespace(parent) ? child : findChildNamespace(parent);
+    }
+
+    // The parent is locked. Use only single-table locking reads until all candidates are locked.
+    Set<Long> lockedIds = new HashSet<>();
+    for (String cluster : route.childClusters()) {
+      Namespace locked = namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(
+          parent.getAppId(), cluster, parent.getNamespaceName());
+      if (locked != null) {
+        lockedIds.add(locked.getId());
+      }
+    }
+
+    // Routing hints can go stale, e.g. a branch was created or removed since the lookup.
+    Namespace child = findChildNamespace(parent);
+    if (child != null && !lockedIds.contains(child.getId()) && isPropertiesNamespace(parent)) {
+      return findOneForUpdate(child.getAppId(), child.getClusterName(), child.getNamespaceName());
+    }
+    return child;
+  }
 
   public Namespace findOne(Long namespaceId) {
     return namespaceRepository.findById(namespaceId).orElse(null);
@@ -277,6 +364,16 @@ public class NamespaceService {
     return null;
   }
 
+  boolean isPropertiesNamespace(Namespace namespace) {
+    String name = namespace.getNamespaceName();
+    AppNamespace definition = appNamespaceService.findOne(namespace.getAppId(), name);
+    if (definition == null) {
+      definition = appNamespaceService.findPublicNamespaceByName(name);
+    }
+    return definition != null
+        && ConfigFileFormat.Properties.getValue().equalsIgnoreCase(definition.getFormat());
+  }
+
   public boolean isChildNamespace(String appId, String clusterName, String namespaceName) {
     return isChildNamespace(new Namespace(appId, clusterName, namespaceName));
   }
@@ -307,10 +404,20 @@ public class NamespaceService {
 
   @Transactional
   public Namespace deleteNamespace(Namespace namespace, String operator) {
+    // An earlier parent in the same bulk deletion may already have deleted this managed child.
+    if (namespace.isDeleted()) {
+      return namespace;
+    }
     String appId = namespace.getAppId();
     String clusterName = namespace.getClusterName();
     String namespaceName = namespace.getNamespaceName();
 
+    // Reverts lock the namespace before touching items. Use the same order for deletion.
+    Namespace locked = findOneForUpdate(appId, clusterName, namespaceName);
+    if (locked.getId() != namespace.getId()) {
+      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
+    }
+    namespace = locked;
     itemService.batchDelete(namespace.getId(), operator);
     commitService.batchDelete(appId, clusterName, namespace.getNamespaceName(), operator);
 
@@ -447,23 +554,27 @@ public class NamespaceService {
       return lastItem != null;
     }
 
-    Date lastPublishTime = latestRelease.getDataChangeLastModifiedTime();
-    List<Item> itemsModifiedAfterLastPublish =
-        itemService.findItemsModifiedAfterDate(namespaceId, lastPublishTime);
-
-    if (CollectionUtils.isEmpty(itemsModifiedAfterLastPublish)) {
-      return false;
-    }
-
+    // A query for recently modified rows cannot see deleted keys or comments.
+    List<Item> items = itemService.findItemsWithOrdered(namespaceId);
     Map<String, String> publishedConfiguration =
         GSON.fromJson(latestRelease.getConfigurations(), GsonType.CONFIG);
-    for (Item item : itemsModifiedAfterLastPublish) {
-      if (!Objects.equals(item.getValue(), publishedConfiguration.get(item.getKey()))) {
-        return true;
-      }
+    // Both maps iterate in display order. Map.equals would miss a line-number-only edit.
+    if (!Iterables.elementsEqual(ReleaseItemLayout.configurations(items).entrySet(),
+        publishedConfiguration.entrySet())) {
+      return true;
     }
 
-    return false;
+    ReleaseItemLayout layout = releaseHistoryService.findItemLayout(latestRelease.getId());
+    if (layout != null) {
+      return !layout.matches(items, publishedConfiguration.keySet());
+    }
+
+    // Older releases have no layout. Keep the timestamp check for surviving comments.
+    Date lastPublishTime = latestRelease.getDataChangeLastModifiedTime();
+    return lastPublishTime != null && items.stream()
+        .anyMatch(item -> StringUtils.isEmpty(item.getKey())
+            && item.getDataChangeLastModifiedTime() != null
+            && item.getDataChangeLastModifiedTime().after(lastPublishTime));
   }
 
 
