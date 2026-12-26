@@ -88,44 +88,135 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.AccessDeniedHandlerImpl;
 import org.springframework.security.web.authentication.AuthenticationConverter;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
+import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.authentication.logout.LogoutSuccessHandler;
+import org.springframework.security.web.authentication.logout.SimpleUrlLogoutSuccessHandler;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.savedrequest.HttpSessionRequestCache;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.AnyRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration
 public class AuthConfiguration {
 
-  private static final String[] BY_PASS_URLS =
-      {"/prometheus/**", "/metrics/**", "/openapi/**", "/vendor/**", "/styles/**", "/scripts/**",
-          "/views/**", "/img/**", "/i18n/**", "/prefix-path", "/health", "/signin", "/login.html"};
+  private static final String[] BY_PASS_URLS = {"/prometheus/**", "/metrics/**", "/openapi/**",
+      "/vendor/**", "/styles/**", "/scripts/**", "/views/**", "/img/**", "/i18n/**", "/prefix-path",
+      "/health", "/signin", "/login.html", "/v2/available", "/v2/signin", "/v2/login", "/v2/csrf",
+      "/v2/assets/**", "/v2/favicon.svg"};
 
   private static final RequestMatcher SIGN_IN_CSRF_MATCHER =
       PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/signin");
+
+  private static final RequestMatcher MODERN_UI_ENTRY_POINT_MATCHER =
+      new OrRequestMatcher(PathPatternRequestMatcher.withDefaults().matcher("/v2"),
+          PathPatternRequestMatcher.withDefaults().matcher("/v2/**"));
+
+  private static final RequestMatcher MODERN_UI_SAVED_REQUEST_MATCHER =
+      new OrRequestMatcher(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/v2"),
+          PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/v2/"),
+          PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/v2/index.html"));
 
   private static final RequestMatcher LOGOUT_REQUEST_MATCHER = new OrRequestMatcher(
       PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/user/logout"),
       PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/user/logout"),
       PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.PUT, "/user/logout"),
-      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.DELETE, "/user/logout"));
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.DELETE, "/user/logout"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/v2/logout"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/v2/logout"));
 
   private static void configureFormLoginSecurity(HttpSecurity http) throws Exception {
+    HttpSessionRequestCache requestCache = new HttpSessionRequestCache();
+    requestCache.setRequestMatcher(MODERN_UI_SAVED_REQUEST_MATCHER);
+    requestCache.setMatchingRequestParameterName(null);
+    http.requestCache(cache -> cache.requestCache(requestCache));
     http.csrf(csrf -> csrf.csrfTokenRepository(new FormLoginCsrfTokenRepository())
         .requireCsrfProtectionMatcher(SIGN_IN_CSRF_MATCHER));
-    http.formLogin(formLogin -> formLogin.loginPage("/signin").defaultSuccessUrl("/", true)
-        .permitAll().failureUrl("/signin?#/error"));
+    http.formLogin(formLogin -> formLogin.loginPage("/signin")
+        .successHandler(createFormLoginSuccessHandler(requestCache))
+        .failureHandler(createFormLoginFailureHandler()).permitAll());
     http.httpBasic(Customizer.withDefaults());
     http.logout(
         logout -> logout.logoutRequestMatcher(LOGOUT_REQUEST_MATCHER).invalidateHttpSession(true)
-            .clearAuthentication(true).logoutSuccessUrl("/signin?#/logout"));
+            .clearAuthentication(true).logoutSuccessHandler(createFormLogoutSuccessHandler()));
     http.exceptionHandling(exceptionHandling -> exceptionHandling
-        .authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/signin"))
+        .defaultAuthenticationEntryPointFor(new LoginUrlAuthenticationEntryPoint("/v2/signin"),
+            MODERN_UI_ENTRY_POINT_MATCHER)
+        .defaultAuthenticationEntryPointFor(new LoginUrlAuthenticationEntryPoint("/signin"),
+            AnyRequestMatcher.INSTANCE)
         .accessDeniedHandler(createFormLoginAccessDeniedHandler()));
+  }
+
+  private static boolean isModernUiAuthRequest(HttpServletRequest request) {
+    if ("v2".equals(request.getParameter("ui")) || "v2".equals(request.getParameter("from"))) {
+      return true;
+    }
+    String uri = request.getRequestURI();
+    if (uri != null && uri.endsWith("/v2/logout")) {
+      return true;
+    }
+    String referer = request.getHeader("Referer");
+    return referer != null && (referer.contains("/v2/signin") || referer.contains("/v2/login"));
+  }
+
+  private static AuthenticationSuccessHandler createFormLoginSuccessHandler(
+      HttpSessionRequestCache requestCache) {
+    SavedRequestAwareAuthenticationSuccessHandler modernSavedRequestHandler =
+        new SavedRequestAwareAuthenticationSuccessHandler();
+    modernSavedRequestHandler.setRequestCache(requestCache);
+    modernSavedRequestHandler.setDefaultTargetUrl("/v2/");
+    modernSavedRequestHandler.setAlwaysUseDefaultTargetUrl(false);
+
+    SimpleUrlAuthenticationSuccessHandler legacyHandler =
+        new SimpleUrlAuthenticationSuccessHandler("/");
+    legacyHandler.setAlwaysUseDefaultTargetUrl(true);
+
+    return (request, response, authentication) -> {
+      if (isModernUiAuthRequest(request)) {
+        modernSavedRequestHandler.onAuthenticationSuccess(request, response, authentication);
+        return;
+      }
+      requestCache.removeRequest(request, response);
+      legacyHandler.onAuthenticationSuccess(request, response, authentication);
+    };
+  }
+
+  private static AuthenticationFailureHandler createFormLoginFailureHandler() {
+    SimpleUrlAuthenticationFailureHandler legacyFailureHandler =
+        new SimpleUrlAuthenticationFailureHandler("/signin?#/error");
+    SimpleUrlAuthenticationFailureHandler modernUiFailureHandler =
+        new SimpleUrlAuthenticationFailureHandler("/v2/signin?error");
+    return (request, response, exception) -> {
+      if (isModernUiAuthRequest(request)) {
+        modernUiFailureHandler.onAuthenticationFailure(request, response, exception);
+        return;
+      }
+      legacyFailureHandler.onAuthenticationFailure(request, response, exception);
+    };
+  }
+
+  private static LogoutSuccessHandler createFormLogoutSuccessHandler() {
+    SimpleUrlLogoutSuccessHandler legacyLogoutHandler = new SimpleUrlLogoutSuccessHandler();
+    legacyLogoutHandler.setDefaultTargetUrl("/signin?#/logout");
+    SimpleUrlLogoutSuccessHandler modernUiLogoutHandler = new SimpleUrlLogoutSuccessHandler();
+    modernUiLogoutHandler.setDefaultTargetUrl("/v2/signin?logout");
+    return (request, response, authentication) -> {
+      if (isModernUiAuthRequest(request)) {
+        modernUiLogoutHandler.onLogoutSuccess(request, response, authentication);
+        return;
+      }
+      legacyLogoutHandler.onLogoutSuccess(request, response, authentication);
+    };
   }
 
   private static AccessDeniedHandler createFormLoginAccessDeniedHandler() {
@@ -530,11 +621,13 @@ public class AuthConfiguration {
               this.clientRegistrationRepository)));
       http.oauth2Client(Customizer.withDefaults());
       http.logout(configure -> {
-        configure.logoutUrl("/user/logout");
-        OidcClientInitiatedLogoutSuccessHandler logoutSuccessHandler =
+        configure.logoutRequestMatcher(LOGOUT_REQUEST_MATCHER);
+        OidcClientInitiatedLogoutSuccessHandler oidcLogoutSuccessHandler =
             new OidcClientInitiatedLogoutSuccessHandler(this.clientRegistrationRepository);
-        logoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}");
-        configure.logoutSuccessHandler(logoutSuccessHandler);
+        // Reuse the existing registered OIDC post_logout_redirect_uri ({baseUrl}) for both
+        // legacy /user/logout and /v2/logout so strict IdP allowlists never reject /v2/logout.
+        oidcLogoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}");
+        configure.logoutSuccessHandler(oidcLogoutSuccessHandler);
       });
       // make jwt optional
       String jwtIssuerUri = this.oauth2ResourceServerProperties.getJwt().getIssuerUri();

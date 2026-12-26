@@ -15,6 +15,7 @@
   "Common.Nav.UserToken": "访问 Token",
   "Common.Nav.UserTokenAdmin": "用户 Token 管理",
   "Common.Nav.Logout": "退出",
+  "Common.SwitchToModernUI": "新版界面",
   "Common.Department": "部门",
   "Common.Cluster": "集群",
   "Common.Environment": "环境",
