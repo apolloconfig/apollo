@@ -141,6 +141,17 @@ record ReleaseItemLayout(Map<Integer, String> comments, Map<Integer, String> rep
     Set<Long> deleted = new HashSet<>();
     changes.getDeleteItems().forEach(row -> deleted.add(row.getId()));
 
+    Map<String, String> published = GSON.fromJson(configurations, GsonType.CONFIG);
+    // Older Portals send one ID per key. Resolve those IDs against the locked rows so we
+    // only expand deletions for draft-only keys the editor actually requested to remove.
+    Set<String> removedKeys = new HashSet<>();
+    for (Item row : current) {
+      if (deleted.contains(row.getId()) && !StringUtils.isEmpty(row.getKey())
+          && !published.containsKey(row.getKey())) {
+        removedKeys.add(row.getKey());
+      }
+    }
+
     Map<String, Deque<ItemDTO>> keys = new LinkedHashMap<>();
     Deque<ItemDTO> existing = new ArrayDeque<>();
     for (ItemDTO row : BeanUtils.batchTransform(ItemDTO.class, current)) {
@@ -149,6 +160,8 @@ record ReleaseItemLayout(Map<Integer, String> comments, Map<Integer, String> rep
       }
       if (StringUtils.isEmpty(row.getKey())) {
         existing.add(row);
+      } else if (removedKeys.contains(row.getKey())) {
+        changes.addDeleteItem(row);
       } else {
         keys.computeIfAbsent(row.getKey(), key -> new ArrayDeque<>())
             .add(updates.getOrDefault(row.getId(), row));
@@ -174,7 +187,6 @@ record ReleaseItemLayout(Map<Integer, String> comments, Map<Integer, String> rep
       return;
     }
 
-    Map<String, String> published = GSON.fromJson(configurations, GsonType.CONFIG);
     if (!keys.keySet().equals(published.keySet())) {
       throw new BadRequestException("The namespace has changed. Refresh before reverting.");
     }

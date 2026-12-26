@@ -462,7 +462,8 @@ public class ReleaseService {
     if (namespaceService.isPropertiesNamespace(namespace)
         && !namespaceService.isChildNamespace(namespace)) {
       ReleaseItemLayout layout = releaseHistoryService.findItemLayout(active.getId());
-      if (layout != null || !changes.getCreateItems().isEmpty()) {
+      if (layout != null || !changes.getCreateItems().isEmpty()
+          || !changes.getDeleteItems().isEmpty()) {
         ReleaseItemLayout.restore(namespace.getId(),
             itemService.findItemsWithOrdered(namespace.getId()), active.getConfigurations(), layout,
             changes);

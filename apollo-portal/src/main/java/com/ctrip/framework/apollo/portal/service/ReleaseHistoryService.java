@@ -17,6 +17,7 @@
 package com.ctrip.framework.apollo.portal.service;
 
 import com.ctrip.framework.apollo.common.constants.GsonType;
+import com.ctrip.framework.apollo.common.constants.ReleaseOperationContext;
 import com.ctrip.framework.apollo.common.dto.PageDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseHistoryDTO;
@@ -145,7 +146,8 @@ public class ReleaseHistoryService {
     }
     bo.setReleaseTime(releaseTime);
     bo.setReleaseTimeFormatted(RelativeDateFormat.format(releaseTime));
-    bo.setOperationContext(dto.getOperationContext());
+    // During a rolling upgrade an older AdminService may return the entire stored context.
+    bo.setOperationContext(ReleaseOperationContext.publicFields(dto.getOperationContext()));
     // set release info
     setReleaseInfoToReleaseHistoryBO(bo, release);
 

@@ -17,6 +17,7 @@
 package com.ctrip.framework.apollo.adminservice.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -480,6 +481,111 @@ public class PropertiesRevertTest extends AbstractControllerTest {
     save(revertTo(target));
     assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "", "# tail");
     assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void legacyPortalDeletionCoversEveryDraftOnlyOccurrence() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    save(original);
+    ReleaseDTO release = publish("one key");
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addCreateItem(row("b", "2", "", 2));
+    edit.addCreateItem(row("b", "3", "", 3));
+    save(edit);
+    List<ItemDTO> draft = rows();
+    ItemChangeSets revert = revertTo(release);
+    // An older Portal sends only the last ID for each key.
+    revert.addDeleteItem(draft.get(2));
+
+    assertThatCode(() -> save(revert)).doesNotThrowAnyException();
+    assertThat(rows()).extracting(ItemDTO::getId).containsExactly(draft.get(0).getId());
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void fullDeleteListDoesNotDeletePublishedDuplicatesOrComments() {
+    ReleaseDTO release = publishDuplicateKey();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addCreateItem(row("b", "2", "", 4));
+    edit.addCreateItem(row("b", "3", "", 5));
+    save(edit);
+    List<ItemDTO> draft = rows();
+    ItemChangeSets revert = revertTo(release);
+    revert.addDeleteItem(draft.get(3));
+    revert.addDeleteItem(draft.get(4));
+    save(revert);
+
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("1", "2", "");
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "", "# tail");
+  }
+
+  @Test
+  public void legacyReleaseWithoutLayoutStillRevertsDraftOnlyDuplicates() {
+    ReleaseDTO release = publishAndRemoveTrailingComment();
+    jdbc.update("UPDATE \"ReleaseHistory\" SET OperationContext = '{}' WHERE ReleaseId = ?",
+        release.getId());
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addCreateItem(row("b", "2", "", 2));
+    edit.addCreateItem(row("b", "3", "", 3));
+    edit.addCreateItem(row("", "", "# current", 4));
+    save(edit);
+    ItemChangeSets revert = revertTo(release);
+    revert.addDeleteItem(rows().get(2));
+    save(revert);
+
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a", "");
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# current");
+  }
+
+  @Test
+  public void staleRevertCannotRemoveUnrelatedNewKeys() {
+    ReleaseDTO release = publishDuplicateKey();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addCreateItem(row("b", "2", "", 4));
+    edit.addCreateItem(row("b", "3", "", 5));
+    save(edit);
+    ItemChangeSets revert = revertTo(release);
+    revert.addDeleteItem(rows().get(4));
+    ItemChangeSets later = new ItemChangeSets();
+    later.addCreateItem(row("c", "late", "", 6));
+    save(later);
+
+    assertThrows(BadRequestException.class, () -> save(revert));
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a", "a", "", "b", "b", "c");
+  }
+
+  @Test
+  public void historyFiltersBothLayoutsAndPreservesMergeMetadataAfterCleanup() {
+    ReleaseDTO first = publishDuplicateKey();
+    PageRequest page = PageRequest.of(0, 1);
+    assertThat(history.findReleaseHistoryByReleaseIdAndOperation(first.getId(),
+        ReleaseOperation.NORMAL_RELEASE, page).getContent().get(0).getOperationContext())
+        .containsOnlyKeys("isEmergencyPublish").containsEntry("isEmergencyPublish", false);
+    ItemChangeSets change = new ItemChangeSets();
+    change.setDataChangeLastModifiedBy("publisher");
+    ReleaseDTO merged =
+        releases.updateAndPublish(APP, CLUSTER, NAME, "merge", "preview", false, "", false, change);
+    retainOneHistory();
+
+    // Confirm this exercises all four private fields, including the transferred snapshot.
+    String stored = historyService.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, page)
+        .getContent().get(0).getOperationContext();
+    assertThat(stored).contains("commentLines", "repeatedKeyLines", "previousCommentLines",
+        "previousRepeatedKeyLines", "# tail");
+    int operation = ReleaseOperation.GRAY_RELEASE_MERGE_TO_MASTER;
+    var byRelease =
+        history.findReleaseHistoryByReleaseIdAndOperation(merged.getId(), operation, page)
+            .getContent().get(0);
+    var byPrevious =
+        history.findReleaseHistoryByPreviousReleaseIdAndOperation(first.getId(), operation, page)
+            .getContent().get(0);
+    var byNamespace =
+        history.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, page).getContent().get(0);
+    assertThat(List.of(byRelease, byPrevious, byNamespace))
+        .allSatisfy(event -> assertThat(event.getOperationContext())
+            .containsOnlyKeys("sourceBranch", "baseReleaseId", "isEmergencyPublish")
+            .containsEntry("sourceBranch", "preview").containsEntry("isEmergencyPublish", false));
   }
 
   private ReleaseDTO publishDuplicateKey() {

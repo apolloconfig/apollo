@@ -105,14 +105,7 @@ public class ReleaseHistoryController {
     BeanUtils.copyProperties(releaseHistory, dto, "operationContext");
     Map<String, Object> context =
         GSON.fromJson(releaseHistory.getOperationContext(), configurationTypeReference);
-    if (context != null) {
-      // Editor comments are private to the revert operation.
-      context.remove(ReleaseOperationContext.COMMENT_LINES);
-      context.remove(ReleaseOperationContext.PREVIOUS_COMMENT_LINES);
-      context.remove(ReleaseOperationContext.REPEATED_KEY_LINES);
-      context.remove(ReleaseOperationContext.PREVIOUS_REPEATED_KEY_LINES);
-    }
-    dto.setOperationContext(context);
+    dto.setOperationContext(ReleaseOperationContext.publicFields(context));
 
     return dto;
   }

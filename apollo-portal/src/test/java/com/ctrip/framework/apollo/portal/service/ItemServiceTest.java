@@ -67,6 +67,34 @@ class ItemServiceTest {
   }
 
   @Test
+  void revokeSendsAllDraftOnlyPropertyRowsToOlderAdminServices() {
+    NamespaceDTO namespace = new NamespaceDTO();
+    namespace.setId(42);
+    ReleaseDTO release = new ReleaseDTO();
+    release.setId(17);
+    release.setConfigurations("{\"a\":\"1\"}");
+    ItemDTO first = new ItemDTO("b", "2", "", 2);
+    first.setId(12);
+    ItemDTO last = new ItemDTO("b", "3", "", 4);
+    last.setId(14);
+    when(namespaceAPI.loadNamespace("app", Env.DEV, "default", "application"))
+        .thenReturn(namespace);
+    when(releaseAPI.loadLatestRelease("app", Env.DEV, "default", "application"))
+        .thenReturn(release);
+    when(itemAPI.findItems("app", Env.DEV, "default", "application")).thenReturn(
+        List.of(new ItemDTO("a", "1", "", 1), first, new ItemDTO("", "", "# note", 3), last));
+
+    itemService.revokeItem("app", Env.DEV, "default", "application", "editor");
+
+    ArgumentCaptor<ItemChangeSets> changes = ArgumentCaptor.forClass(ItemChangeSets.class);
+    verify(itemAPI).updateItemsByChangeSet(eq("app"), eq(Env.DEV), eq("default"), eq("application"),
+        changes.capture());
+    assertThat(changes.getValue().getDeleteItems()).extracting(ItemDTO::getId).containsExactly(12L,
+        14L);
+    assertThat(changes.getValue().getRevertToReleaseId()).isEqualTo(17L);
+  }
+
+  @Test
   void revokeTargetsTheActiveReleaseEvenForCommentOnlyChanges() {
     NamespaceDTO namespace = new NamespaceDTO();
     namespace.setId(42);

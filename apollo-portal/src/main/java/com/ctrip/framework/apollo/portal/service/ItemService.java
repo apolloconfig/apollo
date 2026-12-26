@@ -248,7 +248,13 @@ public class ItemService {
       oldKeyMapItem.remove(key);
       lineNum.set(lineNum.get() + 1);
     });
-    oldKeyMapItem.forEach((key, value) -> changeSets.addDeleteItem(value));
+    // The map identifies draft-only keys, but a Properties key can span several rows.
+    // Send each ID so older AdminService nodes can also apply the full revert.
+    for (ItemDTO row : baseItems) {
+      if (oldKeyMapItem.containsKey(row.getKey())) {
+        changeSets.addDeleteItem(row);
+      }
+    }
     if (latestRelease != null && latestRelease.getId() > 0) {
       changeSets.setRevertToReleaseId(latestRelease.getId());
     }
