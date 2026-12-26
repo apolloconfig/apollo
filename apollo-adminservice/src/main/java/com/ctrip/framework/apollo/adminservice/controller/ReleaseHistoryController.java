@@ -108,6 +108,7 @@ public class ReleaseHistoryController {
     if (context != null) {
       // Editor comments are private to the revert operation.
       context.remove(ReleaseOperationContext.COMMENT_LINES);
+      context.remove(ReleaseOperationContext.PREVIOUS_COMMENT_LINES);
     }
     dto.setOperationContext(context);
 

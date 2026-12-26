@@ -97,6 +97,11 @@ public class NamespaceService {
   }
 
 
+  Namespace findOneForUpdate(String appId, String clusterName, String namespaceName) {
+    return namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(appId, clusterName,
+        namespaceName);
+  }
+
   public Namespace findOne(Long namespaceId) {
     return namespaceRepository.findById(namespaceId).orElse(null);
   }
@@ -459,32 +464,26 @@ public class NamespaceService {
       return lastItem != null;
     }
 
-    Date lastPublishTime = latestRelease.getDataChangeLastModifiedTime();
-    List<Item> itemsModifiedAfterLastPublish =
-        itemService.findItemsModifiedAfterDate(namespaceId, lastPublishTime);
-
-    if (CollectionUtils.isEmpty(itemsModifiedAfterLastPublish)) {
-      return false;
-    }
-
+    // A query for recently modified rows cannot see deleted keys or comments.
+    List<Item> items = itemService.findItemsWithOrdered(namespaceId);
     Map<String, String> publishedConfiguration =
         GSON.fromJson(latestRelease.getConfigurations(), GsonType.CONFIG);
-    boolean commentsModified = false;
-    for (Item item : itemsModifiedAfterLastPublish) {
-      if (StringUtils.isEmpty(item.getKey())) {
-        commentsModified = true;
-      } else if (!Objects.equals(item.getValue(), publishedConfiguration.get(item.getKey()))) {
-        return true;
-      }
+    if (!ReleaseItemLayout.configurations(items).equals(publishedConfiguration)) {
+      return true;
     }
 
-    if (commentsModified) {
-      Map<Integer, String> publishedComments =
-          releaseService.findCommentLines(latestRelease.getId());
-      return publishedComments == null || !publishedComments
-          .equals(ReleaseItemLayout.capture(itemService.findItemsWithOrdered(namespaceId)));
+    Map<Integer, String> publishedComments =
+        releaseHistoryService.findCommentLines(latestRelease.getId());
+    if (publishedComments != null) {
+      return !publishedComments.equals(ReleaseItemLayout.capture(items));
     }
-    return false;
+
+    // Older releases have no layout. Keep the timestamp check for surviving comments.
+    Date lastPublishTime = latestRelease.getDataChangeLastModifiedTime();
+    return lastPublishTime != null && items.stream()
+        .anyMatch(item -> StringUtils.isEmpty(item.getKey())
+            && item.getDataChangeLastModifiedTime() != null
+            && item.getDataChangeLastModifiedTime().after(lastPublishTime));
   }
 
 

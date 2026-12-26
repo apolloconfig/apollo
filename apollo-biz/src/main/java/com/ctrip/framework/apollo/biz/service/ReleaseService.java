@@ -32,13 +32,11 @@ import com.ctrip.framework.apollo.common.dto.ItemChangeSets;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.exception.NotFoundException;
 import com.ctrip.framework.apollo.common.utils.GrayReleaseRuleItemTransformer;
-import com.ctrip.framework.apollo.core.utils.StringUtils;
 import com.google.common.base.Strings;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import com.google.gson.Gson;
-import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import java.lang.reflect.Type;
 import java.util.Collection;
@@ -418,15 +416,7 @@ public class ReleaseService {
     if (operationContext != null && namespaceService.isPropertiesNamespace(namespace)) {
       operationContext.put(ReleaseOperationContext.COMMENT_LINES, ReleaseItemLayout.capture(items));
     }
-    Map<String, String> configurations = new LinkedHashMap<>();
-    for (Item item : items) {
-      if (StringUtils.isEmpty(item.getKey())) {
-        continue;
-      }
-      configurations.put(item.getKey(), item.getValue());
-    }
-
-    return configurations;
+    return ReleaseItemLayout.configurations(items);
   }
 
   private Release createRelease(Namespace namespace, String name, String comment,
@@ -454,7 +444,8 @@ public class ReleaseService {
   @Transactional
   public void revertItems(String appId, String clusterName, String namespaceName,
       ItemChangeSets changes) {
-    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
+    // The editor lock permits concurrent requests from the same user.
+    Namespace namespace = namespaceService.findOneForUpdate(appId, clusterName, namespaceName);
     if (namespace == null) {
       throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
     }
@@ -465,7 +456,7 @@ public class ReleaseService {
 
     if (namespaceService.isPropertiesNamespace(namespace)
         && !namespaceService.isChildNamespace(namespace)) {
-      Map<Integer, String> comments = findCommentLines(active.getId());
+      Map<Integer, String> comments = releaseHistoryService.findCommentLines(active.getId());
       if (comments != null || !changes.getCreateItems().isEmpty()) {
         ReleaseItemLayout.restore(namespace.getId(),
             itemService.findItemsWithOrdered(namespace.getId()), active.getConfigurations(),
@@ -473,23 +464,6 @@ public class ReleaseService {
       }
     }
     itemSetService.updateSet(namespace, changes);
-  }
-
-  // Only the original publication has a layout. A rollback can reference the same release.
-  Map<Integer, String> findCommentLines(long releaseId) {
-    Page<ReleaseHistory> publication =
-        releaseHistoryService.findByReleaseIdAndOperationInOrderByIdDesc(releaseId,
-            Set.of(ReleaseOperation.NORMAL_RELEASE, ReleaseOperation.GRAY_RELEASE_MERGE_TO_MASTER),
-            FIRST_ITEM);
-    if (publication.isEmpty()) {
-      return null;
-    }
-    JsonObject context =
-        GSON.fromJson(publication.getContent().get(0).getOperationContext(), JsonObject.class);
-    // A missing snapshot means unknown, whereas an empty snapshot means no comments.
-    return context == null ? null
-        : GSON.fromJson(context.get(ReleaseOperationContext.COMMENT_LINES),
-            new TypeToken<Map<Integer, String>>() {}.getType());
   }
 
   @Transactional

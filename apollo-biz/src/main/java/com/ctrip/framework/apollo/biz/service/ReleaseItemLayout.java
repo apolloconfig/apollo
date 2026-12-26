@@ -41,6 +41,18 @@ final class ReleaseItemLayout {
 
   private ReleaseItemLayout() {}
 
+  static Map<String, String> configurations(List<Item> items) {
+    Map<String, String> configurations = new LinkedHashMap<>();
+    for (Item item : items) {
+      if (StringUtils.isEmpty(item.getKey())) {
+        continue;
+      }
+      configurations.put(item.getKey(), item.getValue());
+    }
+
+    return configurations;
+  }
+
   static Map<Integer, String> capture(List<Item> items) {
     // Use display order, since stored line numbers can be sparse or duplicated.
     Map<Integer, String> comments = new LinkedHashMap<>();
@@ -75,7 +87,7 @@ final class ReleaseItemLayout {
     changes.getDeleteItems().forEach(row -> keys.remove(row.getKey()));
     changes.getCreateItems().forEach(row -> keys.put(row.getKey(), row));
 
-    if (comments == null || (comments.isEmpty() && existing.isEmpty())) {
+    if (comments == null) {
       // Without a snapshot, never infer deleted comments from other releases or commits.
       if (!changes.getCreateItems().isEmpty()) {
         List<ItemDTO> rows = new ArrayList<>(existing);

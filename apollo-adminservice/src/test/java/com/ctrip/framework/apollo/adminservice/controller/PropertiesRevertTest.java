@@ -18,21 +18,35 @@ package com.ctrip.framework.apollo.adminservice.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 
+import com.ctrip.framework.apollo.biz.config.BizConfig;
+import com.ctrip.framework.apollo.biz.entity.ReleaseHistory;
 import com.ctrip.framework.apollo.biz.message.MessageSender;
+import com.ctrip.framework.apollo.biz.service.ReleaseHistoryService;
 import com.ctrip.framework.apollo.common.constants.ReleaseOperation;
 import com.ctrip.framework.apollo.common.dto.ItemChangeSets;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 
 /** Exercises publication, rollback and the subsequent explicit editor revert. */
 @Sql("/controller/test-itemset.sql")
@@ -58,6 +72,12 @@ public class PropertiesRevertTest extends AbstractControllerTest {
   private ReleaseController releases;
   @Autowired
   private ReleaseHistoryController history;
+  @Autowired
+  private ReleaseHistoryService historyService;
+  @Autowired
+  private PlatformTransactionManager transactions;
+  @MockitoSpyBean
+  private BizConfig bizConfig;
   @MockitoBean
   private MessageSender messageSender;
 
@@ -211,6 +231,140 @@ public class PropertiesRevertTest extends AbstractControllerTest {
         APP, CLUSTER, NAME);
     assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("# same", "", "# same", "");
     assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void restoredCommentDoesNotHideDeletedKey() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("", "", "# c", 2));
+    original.addCreateItem(row("b", "2", "", 3));
+    save(original);
+    publish("initial");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+
+    List<ItemDTO> before = rows();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(before.get(2));
+    ItemDTO comment = before.get(1);
+    comment.setComment("# changed");
+    edit.addUpdateItem(comment);
+    save(edit);
+    comment.setComment("# c");
+    ItemChangeSets restoreComment = new ItemChangeSets();
+    restoreComment.addUpdateItem(comment);
+    save(restoreComment);
+
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a", "");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, true);
+  }
+
+  @Test
+  public void emptyLayoutRestoresPublishedKeyOrder() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("b", "2", "", 2));
+    save(original);
+    ReleaseDTO release = publish("initial");
+    List<ItemDTO> before = rows();
+    before.get(0).setLineNum(2);
+    before.get(1).setLineNum(1);
+    ItemChangeSets reorder = new ItemChangeSets();
+    reorder.setUpdateItems(before);
+    save(reorder);
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("b", "a");
+
+    save(revertTo(release));
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a", "b");
+  }
+
+  @Test
+  public void retainedReleaseKeepsLayoutAcrossPublicationAndRollbackCleanup() {
+    ReleaseDTO first = publishAndRemoveTrailingComment();
+    ReleaseDTO second = publish("second");
+    retainOneHistory();
+    assertThat(releases.get(first.getId()).getConfigurations()).isEqualTo("{\"a\":\"1\"}");
+    assertThat(
+        history
+            .findReleaseHistoryByReleaseIdAndOperation(second.getId(),
+                ReleaseOperation.NORMAL_RELEASE, PageRequest.of(0, 1))
+            .getContent().get(0).getOperationContext())
+        .containsOnlyKeys("isEmergencyPublish");
+
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+    releases.rollback(second.getId(), first.getId(), "publisher");
+    // Only the previous-release reference on the second publication has the first snapshot.
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, true);
+    save(revertTo(first));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail");
+
+    removeTrailingComment();
+    retainOneHistory();
+    save(revertTo(first));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail");
+    assertThat(history.findReleaseHistoryByReleaseIdAndOperation(first.getId(),
+        ReleaseOperation.ROLLBACK, PageRequest.of(0, 1)).getContent().get(0).getOperationContext())
+        .isEmpty();
+  }
+
+  private void retainOneHistory() {
+    ReleaseHistory latest =
+        historyService.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 1))
+            .getContent().get(0);
+    // Run the real cleanup synchronously, without scheduling background work during publication.
+    doReturn(1).when(bizConfig).releaseHistoryRetentionSize();
+    try {
+      ReflectionTestUtils.invokeMethod(historyService, "cleanReleaseHistory", latest);
+    } finally {
+      doCallRealMethod().when(bizConfig).releaseHistoryRetentionSize();
+    }
+    assertThat(
+        historyService.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 10))
+            .getTotalElements())
+        .isEqualTo(1);
+  }
+
+  @Test
+  public void concurrentRevertsBySameEditorRestoreOnlyOneComment() throws Exception {
+    ReleaseDTO release = publishAndRemoveTrailingComment();
+    CountDownLatch started = new CountDownLatch(1);
+    TransactionStatus first = transactions.getTransaction(new DefaultTransactionDefinition());
+    CompletableFuture<Void> second;
+    try {
+      save(revertTo(release));
+      // The first insert is still uncommitted. A second transaction must re-read after it commits.
+      second = CompletableFuture.runAsync(() -> {
+        started.countDown();
+        save(revertTo(release));
+      });
+      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+      try {
+        second.get(500, TimeUnit.MILLISECONDS);
+      } catch (TimeoutException waitingForCommit) {
+        // A serialized revert waits for the first transaction to release the namespace.
+      }
+    } finally {
+      transactions.commit(first);
+    }
+    second.get(5, TimeUnit.SECONDS);
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail");
+  }
+
+  private ReleaseDTO publishAndRemoveTrailingComment() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("", "", "# tail", 2));
+    save(original);
+    ReleaseDTO target = publish("first");
+    removeTrailingComment();
+    return target;
+  }
+
+  private void removeTrailingComment() {
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(rows().get(1));
+    save(edit);
+    assertThat(rows()).hasSize(1);
   }
 
   private ItemChangeSets revertTo(ReleaseDTO target) {
