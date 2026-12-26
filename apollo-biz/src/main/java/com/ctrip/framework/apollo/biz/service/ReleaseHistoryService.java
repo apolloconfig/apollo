@@ -19,6 +19,8 @@ package com.ctrip.framework.apollo.biz.service;
 import static com.ctrip.framework.apollo.biz.config.BizConfig.DEFAULT_RELEASE_HISTORY_RETENTION_SIZE;
 import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.COMMENT_LINES;
 import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.PREVIOUS_COMMENT_LINES;
+import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.PREVIOUS_REPEATED_KEY_LINES;
+import static com.ctrip.framework.apollo.common.constants.ReleaseOperationContext.REPEATED_KEY_LINES;
 
 import com.ctrip.framework.apollo.biz.config.BizConfig;
 import com.ctrip.framework.apollo.biz.entity.Audit;
@@ -129,7 +131,7 @@ public class ReleaseHistoryService {
         operations, page);
   }
 
-  Map<Integer, String> findCommentLines(long releaseId) {
+  ReleaseItemLayout findItemLayout(long releaseId) {
     // The oldest remaining reference holds the original snapshot, even after history cleanup.
     List<ReleaseHistory> references =
         releaseHistoryRepository.findReferencingReleases(Set.of(releaseId), PageRequest.of(0, 1));
@@ -137,10 +139,39 @@ public class ReleaseHistoryService {
       return null;
     }
     ReleaseHistory history = references.get(0);
-    String field = history.getReleaseId() == releaseId ? COMMENT_LINES : PREVIOUS_COMMENT_LINES;
-    // Missing is unknown for legacy releases. An empty map explicitly records no comments.
-    return GSON.fromJson(contextOf(history).get(field),
-        new TypeToken<Map<Integer, String>>() {}.getType());
+    StoredLayout layout =
+        StoredLayout.read(contextOf(history), history.getReleaseId() != releaseId);
+    return layout == null ? null : layout.decode();
+  }
+
+  // Move both parts together during cleanup without changing the original comment map format.
+  private record StoredLayout(JsonElement comments, JsonElement repeatedKeys) {
+    static StoredLayout read(JsonObject context, boolean previous) {
+      JsonElement comments = context.get(previous ? PREVIOUS_COMMENT_LINES : COMMENT_LINES);
+      // No snapshot is different from a snapshot with no comments.
+      if (comments == null || comments.isJsonNull()) {
+        return null;
+      }
+      return new StoredLayout(comments,
+          context.get(previous ? PREVIOUS_REPEATED_KEY_LINES : REPEATED_KEY_LINES));
+    }
+
+    void write(JsonObject context, boolean previous) {
+      context.add(previous ? PREVIOUS_COMMENT_LINES : COMMENT_LINES, comments);
+      String field = previous ? PREVIOUS_REPEATED_KEY_LINES : REPEATED_KEY_LINES;
+      if (repeatedKeys == null) {
+        context.remove(field);
+      } else {
+        context.add(field, repeatedKeys);
+      }
+    }
+
+    ReleaseItemLayout decode() {
+      var type = new TypeToken<Map<Integer, String>>() {}.getType();
+      Map<Integer, String> repeats = repeatedKeys == null || repeatedKeys.isJsonNull()
+          ? Map.of() : GSON.fromJson(repeatedKeys, type);
+      return new ReleaseItemLayout(GSON.fromJson(comments, type), repeats);
+    }
   }
 
   private static JsonObject contextOf(ReleaseHistory history) {
@@ -237,7 +268,7 @@ public class ReleaseHistoryService {
 
   private void deleteHistoryBatch(List<ReleaseHistory> batch) {
     Set<Long> releaseIds = new HashSet<>();
-    Map<Long, JsonElement> layouts = new HashMap<>();
+    Map<Long, StoredLayout> layouts = new HashMap<>();
     for (ReleaseHistory history : batch) {
       long current = history.getReleaseId();
       long previous = history.getPreviousReleaseId();
@@ -248,11 +279,13 @@ public class ReleaseHistoryService {
         releaseIds.add(previous);
       }
       JsonObject context = contextOf(history);
-      if (current > 0 && context.has(COMMENT_LINES)) {
-        layouts.put(current, context.get(COMMENT_LINES));
+      StoredLayout currentLayout = StoredLayout.read(context, false);
+      StoredLayout previousLayout = StoredLayout.read(context, true);
+      if (current > 0 && currentLayout != null) {
+        layouts.put(current, currentLayout);
       }
-      if (previous > 0 && context.has(PREVIOUS_COMMENT_LINES)) {
-        layouts.put(previous, context.get(PREVIOUS_COMMENT_LINES));
+      if (previous > 0 && previousLayout != null) {
+        layouts.put(previous, previousLayout);
       }
     }
 
@@ -268,21 +301,21 @@ public class ReleaseHistoryService {
 
   // A release may outlive its publication as either side of a later publish or rollback.
   // Move its snapshot once, to the oldest surviving reference, in the deletion transaction.
-  private void retainReferencedLayouts(Map<Long, JsonElement> layouts) {
+  private void retainReferencedLayouts(Map<Long, StoredLayout> layouts) {
     List<ReleaseHistory> references =
         releaseHistoryRepository.findReferencingReleases(layouts.keySet(), Pageable.unpaged());
     for (ReleaseHistory history : references) {
-      JsonElement current = layouts.remove(history.getReleaseId());
-      JsonElement previous = layouts.remove(history.getPreviousReleaseId());
+      StoredLayout current = layouts.remove(history.getReleaseId());
+      StoredLayout previous = layouts.remove(history.getPreviousReleaseId());
       if (current == null && previous == null) {
         continue;
       }
       JsonObject context = contextOf(history);
       if (current != null) {
-        context.add(COMMENT_LINES, current);
+        current.write(context, false);
       }
       if (previous != null) {
-        context.add(PREVIOUS_COMMENT_LINES, previous);
+        previous.write(context, true);
       }
       history.setOperationContext(GSON.toJson(context));
     }

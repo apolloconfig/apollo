@@ -39,6 +39,12 @@ public interface NamespaceRepository extends JpaRepository<Namespace, Long> {
   Namespace findLockedByAppIdAndClusterNameAndNamespaceName(String appId, String clusterName,
       String namespaceName);
 
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select n from Namespace n where exists (select r.id from Release r where r.id = ?1 "
+      + "and r.appId = n.appId and r.clusterName = n.clusterName "
+      + "and r.namespaceName = n.namespaceName)")
+  Namespace findLockedByReleaseId(long releaseId);
+
   @Modifying
   @Query("update Namespace set isDeleted = true, "
       + "deletedAt = :#{T(java.lang.System).currentTimeMillis()}, "

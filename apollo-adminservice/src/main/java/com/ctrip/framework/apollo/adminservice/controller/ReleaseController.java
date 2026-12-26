@@ -120,10 +120,8 @@ public class ReleaseController {
       @RequestParam(name = "comment", required = false) String releaseComment,
       @RequestParam("operator") String operator, @RequestParam(name = "isEmergencyPublish",
           defaultValue = "false") boolean isEmergencyPublish) {
-    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
-    if (namespace == null) {
-      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
+    // Let the service lock the namespace before the transaction's first consistent read.
+    Namespace namespace = new Namespace(appId, clusterName, namespaceName);
     Release release = releaseService.publish(namespace, releaseName, releaseComment, operator,
         isEmergencyPublish);
 
@@ -158,11 +156,7 @@ public class ReleaseController {
       @RequestParam(name = "releaseComment", required = false) String releaseComment,
       @RequestParam(name = "isEmergencyPublish", defaultValue = "false") boolean isEmergencyPublish,
       @RequestBody ItemChangeSets changeSets) {
-    Namespace namespace = namespaceService.findOne(appId, clusterName, namespaceName);
-    if (namespace == null) {
-      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
-
+    Namespace namespace = new Namespace(appId, clusterName, namespaceName);
     Release release = releaseService.mergeBranchChangeSetsAndRelease(namespace, branchName,
         releaseName, releaseComment, isEmergencyPublish, changeSets);
 

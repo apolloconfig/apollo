@@ -22,6 +22,8 @@ package com.ctrip.framework.apollo.common.constants;
 public interface ReleaseOperationContext {
   String COMMENT_LINES = "commentLines";
   String PREVIOUS_COMMENT_LINES = "previousCommentLines";
+  String REPEATED_KEY_LINES = "repeatedKeyLines";
+  String PREVIOUS_REPEATED_KEY_LINES = "previousRepeatedKeyLines";
   String SOURCE_BRANCH = "sourceBranch";
   String RULES = "rules";
   String OLD_RULES = "oldRules";

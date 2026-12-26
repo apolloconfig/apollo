@@ -30,11 +30,13 @@ import com.ctrip.framework.apollo.common.constants.GsonType;
 import com.ctrip.framework.apollo.common.constants.NamespaceBranchStatus;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import com.ctrip.framework.apollo.common.exception.NotFoundException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
 import com.ctrip.framework.apollo.common.utils.BeanUtils;
 import com.ctrip.framework.apollo.core.ConfigConsts;
 import com.ctrip.framework.apollo.core.enums.ConfigFileFormat;
 import com.ctrip.framework.apollo.core.utils.StringUtils;
+import com.google.common.collect.Iterables;
 import com.google.common.collect.Maps;
 import com.google.gson.Gson;
 import org.springframework.context.annotation.Lazy;
@@ -98,8 +100,19 @@ public class NamespaceService {
 
 
   Namespace findOneForUpdate(String appId, String clusterName, String namespaceName) {
-    return namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(appId, clusterName,
-        namespaceName);
+    Namespace namespace = namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(appId,
+        clusterName, namespaceName);
+    if (namespace == null) {
+      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
+    }
+    return namespace;
+  }
+
+  void lockForRollback(long releaseId) {
+    // Resolve the namespace in the locking query, before loading any mutable release state.
+    if (namespaceRepository.findLockedByReleaseId(releaseId) == null) {
+      throw NotFoundException.releaseNotFound(releaseId);
+    }
   }
 
   public Namespace findOne(Long namespaceId) {
@@ -468,14 +481,15 @@ public class NamespaceService {
     List<Item> items = itemService.findItemsWithOrdered(namespaceId);
     Map<String, String> publishedConfiguration =
         GSON.fromJson(latestRelease.getConfigurations(), GsonType.CONFIG);
-    if (!ReleaseItemLayout.configurations(items).equals(publishedConfiguration)) {
+    // Both maps iterate in display order. Map.equals would miss a line-number-only edit.
+    if (!Iterables.elementsEqual(ReleaseItemLayout.configurations(items).entrySet(),
+        publishedConfiguration.entrySet())) {
       return true;
     }
 
-    Map<Integer, String> publishedComments =
-        releaseHistoryService.findCommentLines(latestRelease.getId());
-    if (publishedComments != null) {
-      return !publishedComments.equals(ReleaseItemLayout.capture(items));
+    ReleaseItemLayout layout = releaseHistoryService.findItemLayout(latestRelease.getId());
+    if (layout != null) {
+      return !layout.matches(items, publishedConfiguration.keySet());
     }
 
     // Older releases have no layout. Keep the timestamp check for surviving comments.

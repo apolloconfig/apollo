@@ -138,7 +138,11 @@ public class ReleaseHistoryService {
     bo.setOperator(dto.getDataChangeCreatedBy());
     bo.setOperatorDisplayName(dto.getDataChangeCreatedByDisplayName());
     bo.setOperation(dto.getOperation());
-    Date releaseTime = dto.getDataChangeLastModifiedTime();
+    // Retention may update the stored layout long after the publish or rollback.
+    Date releaseTime = dto.getDataChangeCreatedTime();
+    if (releaseTime == null) {
+      releaseTime = dto.getDataChangeLastModifiedTime();
+    }
     bo.setReleaseTime(releaseTime);
     bo.setReleaseTimeFormatted(RelativeDateFormat.format(releaseTime));
     bo.setOperationContext(dto.getOperationContext());

@@ -169,6 +169,8 @@ public class ReleaseService {
       String releaseName, String releaseComment, boolean isEmergencyPublish,
       ItemChangeSets changeSets) {
 
+    namespace = namespaceService.findOneForUpdate(namespace.getAppId(), namespace.getClusterName(),
+        namespace.getNamespaceName());
     checkLock(namespace, isEmergencyPublish, changeSets.getDataChangeLastModifiedBy());
 
     itemSetService.updateSet(namespace, changeSets);
@@ -193,6 +195,8 @@ public class ReleaseService {
   public Release publish(Namespace namespace, String releaseName, String releaseComment,
       String operator, boolean isEmergencyPublish) {
 
+    namespace = namespaceService.findOneForUpdate(namespace.getAppId(), namespace.getClusterName(),
+        namespace.getNamespaceName());
     checkLock(namespace, isEmergencyPublish, operator);
 
     Namespace parentNamespace = namespaceService.findParentNamespace(namespace);
@@ -414,7 +418,11 @@ public class ReleaseService {
       Map<String, Object> operationContext) {
     List<Item> items = itemService.findItemsWithOrdered(namespace.getId());
     if (operationContext != null && namespaceService.isPropertiesNamespace(namespace)) {
-      operationContext.put(ReleaseOperationContext.COMMENT_LINES, ReleaseItemLayout.capture(items));
+      ReleaseItemLayout layout = ReleaseItemLayout.capture(items);
+      operationContext.put(ReleaseOperationContext.COMMENT_LINES, layout.comments());
+      if (!layout.repeatedKeys().isEmpty()) {
+        operationContext.put(ReleaseOperationContext.REPEATED_KEY_LINES, layout.repeatedKeys());
+      }
     }
     return ReleaseItemLayout.configurations(items);
   }
@@ -446,9 +454,6 @@ public class ReleaseService {
       ItemChangeSets changes) {
     // The editor lock permits concurrent requests from the same user.
     Namespace namespace = namespaceService.findOneForUpdate(appId, clusterName, namespaceName);
-    if (namespace == null) {
-      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
     Release active = findLatestActiveRelease(namespace);
     if (active == null || !Objects.equals(changes.getRevertToReleaseId(), active.getId())) {
       throw new BadRequestException("The active release has changed. Refresh before reverting.");
@@ -456,11 +461,11 @@ public class ReleaseService {
 
     if (namespaceService.isPropertiesNamespace(namespace)
         && !namespaceService.isChildNamespace(namespace)) {
-      Map<Integer, String> comments = releaseHistoryService.findCommentLines(active.getId());
-      if (comments != null || !changes.getCreateItems().isEmpty()) {
+      ReleaseItemLayout layout = releaseHistoryService.findItemLayout(active.getId());
+      if (layout != null || !changes.getCreateItems().isEmpty()) {
         ReleaseItemLayout.restore(namespace.getId(),
-            itemService.findItemsWithOrdered(namespace.getId()), active.getConfigurations(),
-            comments, changes);
+            itemService.findItemsWithOrdered(namespace.getId()), active.getConfigurations(), layout,
+            changes);
       }
     }
     itemSetService.updateSet(namespace, changes);
@@ -468,6 +473,7 @@ public class ReleaseService {
 
   @Transactional
   public Release rollback(long releaseId, String operator) {
+    namespaceService.lockForRollback(releaseId);
     Release release = findOne(releaseId);
     if (release == null) {
       throw NotFoundException.releaseNotFound(releaseId);
@@ -510,6 +516,7 @@ public class ReleaseService {
       throw new BadRequestException("current release equal to target release");
     }
 
+    namespaceService.lockForRollback(releaseId);
     Release release = findOne(releaseId);
     Release toRelease = findOne(toReleaseId);
 

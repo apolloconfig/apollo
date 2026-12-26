@@ -28,6 +28,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,10 +37,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /** Keeps standalone comments and blank rows separate from the published key/value map. */
-final class ReleaseItemLayout {
+record ReleaseItemLayout(Map<Integer, String> comments, Map<Integer, String> repeatedKeys) {
   private static final Gson GSON = new Gson();
-
-  private ReleaseItemLayout() {}
 
   static Map<String, String> configurations(List<Item> items) {
     Map<String, String> configurations = new LinkedHashMap<>();
@@ -53,51 +52,123 @@ final class ReleaseItemLayout {
     return configurations;
   }
 
-  static Map<Integer, String> capture(List<Item> items) {
-    // Use display order, since stored line numbers can be sparse or duplicated.
+  static ReleaseItemLayout capture(List<Item> items) {
+    Set<String> keys = new HashSet<>();
     Map<Integer, String> comments = new LinkedHashMap<>();
+    Map<Integer, String> repeatedKeys = new LinkedHashMap<>();
     int line = 0;
     for (Item item : items) {
       line++;
       if (StringUtils.isEmpty(item.getKey())) {
-        comments.put(line, Objects.toString(item.getComment(), ""));
+        // Retain the existing offsets relative to the deduplicated release map.
+        comments.put(line - repeatedKeys.size(), Objects.toString(item.getComment(), ""));
+      } else if (!keys.add(item.getKey())) {
+        // Only repeated keys need a separate physical position. Never snapshot their values.
+        repeatedKeys.put(line, item.getKey());
       }
     }
-    return comments;
+    return new ReleaseItemLayout(comments, repeatedKeys);
+  }
+
+  private record Row(String key, String comment) {}
+
+  boolean matches(List<Item> items, Set<String> publishedKeys) {
+    ReleaseItemLayout current = capture(items);
+    if (!comments.equals(current.comments)) {
+      return false;
+    }
+    if (repeatedKeys.equals(current.repeatedKeys)) {
+      return true;
+    }
+
+    // Some occurrences may have disappeared or been added since publication.
+    Map<String, Integer> counts = new HashMap<>();
+    for (Item item : items) {
+      if (!StringUtils.isEmpty(item.getKey())) {
+        counts.merge(item.getKey(), 1, Integer::sum);
+      }
+    }
+    List<Row> expected = rowsFor(publishedKeys, counts);
+    if (expected.size() != items.size()) {
+      return false;
+    }
+    for (int i = 0; i < items.size(); i++) {
+      if (!Objects.equals(expected.get(i).key(), items.get(i).getKey())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private List<Row> rowsFor(Set<String> publishedKeys, Map<String, Integer> remaining) {
+    Map<String, Integer> lastOccurrence = new HashMap<>();
+    repeatedKeys.forEach((line, key) -> lastOccurrence.merge(key, line, Math::max));
+    List<Row> result = new ArrayList<>();
+    var orderedKeys = publishedKeys.iterator();
+    int logicalLine = 0;
+    int total = publishedKeys.size() + comments.size() + repeatedKeys.size();
+    for (int line = 1; line <= total; line++) {
+      String key = repeatedKeys.get(line);
+      if (key == null) {
+        String text = comments.get(++logicalLine);
+        if (text != null) {
+          result.add(new Row("", text));
+          continue;
+        }
+        if (!orderedKeys.hasNext()) {
+          throw new BadRequestException("Invalid comment positions in release history");
+        }
+        key = orderedKeys.next();
+      }
+
+      // Skip missing occurrences. Keep extra draft rows at the final slot for that key.
+      int available = remaining.getOrDefault(key, 0);
+      int count =
+          line < lastOccurrence.getOrDefault(key, line) ? Math.min(available, 1) : available;
+      for (int i = 0; i < count; i++) {
+        result.add(new Row(key, null));
+      }
+      remaining.put(key, available - count);
+    }
+    return result;
   }
 
   static void restore(long namespaceId, List<Item> current, String configurations,
-      Map<Integer, String> comments, ItemChangeSets changes) {
-    Map<String, ItemDTO> keys = new LinkedHashMap<>();
+      ReleaseItemLayout layout, ItemChangeSets changes) {
+    // Match edits by row ID so a repeated key never overwrites another editor row.
+    Map<Long, ItemDTO> updates = new HashMap<>();
+    changes.getUpdateItems().forEach(row -> updates.put(row.getId(), row));
+    Set<Long> deleted = new HashSet<>();
+    changes.getDeleteItems().forEach(row -> deleted.add(row.getId()));
+
+    Map<String, Deque<ItemDTO>> keys = new LinkedHashMap<>();
     Deque<ItemDTO> existing = new ArrayDeque<>();
     for (ItemDTO row : BeanUtils.batchTransform(ItemDTO.class, current)) {
+      if (deleted.contains(row.getId())) {
+        continue;
+      }
       if (StringUtils.isEmpty(row.getKey())) {
         existing.add(row);
       } else {
-        keys.put(row.getKey(), row);
+        keys.computeIfAbsent(row.getKey(), key -> new ArrayDeque<>())
+            .add(updates.getOrDefault(row.getId(), row));
       }
     }
-
-    // Apply line changes to the very same DTOs as the Portal's value changes.
-    Set<Long> updating = new HashSet<>();
-    for (ItemDTO row : changes.getUpdateItems()) {
-      keys.put(row.getKey(), row);
-      updating.add(row.getId());
+    for (ItemDTO row : changes.getCreateItems()) {
+      keys.computeIfAbsent(row.getKey(), key -> new ArrayDeque<>()).add(row);
     }
-    changes.getDeleteItems().forEach(row -> keys.remove(row.getKey()));
-    changes.getCreateItems().forEach(row -> keys.put(row.getKey(), row));
 
-    if (comments == null) {
+    if (layout == null) {
       // Without a snapshot, never infer deleted comments from other releases or commits.
       if (!changes.getCreateItems().isEmpty()) {
         List<ItemDTO> rows = new ArrayList<>(existing);
-        rows.addAll(keys.values());
+        keys.values().forEach(rows::addAll);
         // Recreated keys have id zero and take precedence over rows shifted into their slot.
         rows.sort(Comparator.comparingInt(ItemDTO::getLineNum).thenComparingLong(ItemDTO::getId));
         int lastLine = 0;
         for (ItemDTO row : rows) {
           lastLine = Math.max(lastLine + 1, row.getLineNum());
-          move(row, lastLine, changes, updating);
+          move(row, lastLine, changes, updates.keySet());
         }
       }
       return;
@@ -107,17 +178,15 @@ final class ReleaseItemLayout {
     if (!keys.keySet().equals(published.keySet())) {
       throw new BadRequestException("The namespace has changed. Refresh before reverting.");
     }
-    var orderedKeys = published.keySet().iterator();
-    int total = published.size() + comments.size();
-    for (int line = 1; line <= total; line++) {
-      String text = comments.get(line);
-      if (text != null) {
-        restoreComment(namespaceId, line, text, existing, changes);
+    Map<String, Integer> counts = new HashMap<>();
+    keys.forEach((key, rows) -> counts.put(key, rows.size()));
+    int line = 0;
+    for (Row row : layout.rowsFor(published.keySet(), counts)) {
+      line++;
+      if (row.comment() != null) {
+        restoreComment(namespaceId, line, row.comment(), existing, changes);
       } else {
-        if (!orderedKeys.hasNext()) {
-          throw new BadRequestException("Invalid comment positions in release history");
-        }
-        move(keys.get(orderedKeys.next()), line, changes, updating);
+        move(keys.get(row.key()).removeFirst(), line, changes, updates.keySet());
       }
     }
     existing.forEach(changes::addDeleteItem);

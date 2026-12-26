@@ -17,6 +17,7 @@
 package com.ctrip.framework.apollo.adminservice.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
@@ -30,11 +31,10 @@ import com.ctrip.framework.apollo.common.dto.ItemChangeSets;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import java.sql.Timestamp;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -264,18 +264,233 @@ public class PropertiesRevertTest extends AbstractControllerTest {
     ItemChangeSets original = new ItemChangeSets();
     original.addCreateItem(row("a", "1", "", 1));
     original.addCreateItem(row("b", "2", "", 2));
+    original.addCreateItem(row("c", "3", "", 3));
     save(original);
     ReleaseDTO release = publish("initial");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
     List<ItemDTO> before = rows();
     before.get(0).setLineNum(2);
-    before.get(1).setLineNum(1);
+    before.get(1).setLineNum(3);
+    before.get(2).setLineNum(1);
     ItemChangeSets reorder = new ItemChangeSets();
     reorder.setUpdateItems(before);
     save(reorder);
-    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("b", "a");
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("c", "a", "b");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, true);
 
     save(revertTo(release));
-    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a", "b");
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a", "b", "c");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void commentOffsetsFollowPublishedKeysWhenDuplicateRowsAreRemoved() {
+    ReleaseDTO release = publishDuplicateKey();
+    List<ItemDTO> before = rows();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(before.get(0));
+    edit.addDeleteItem(before.get(2));
+    save(edit);
+
+    save(revertTo(release));
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("2", "");
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail");
+    assertThat(rows()).extracting(ItemDTO::getLineNum).containsExactly(1, 2);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void revertPreservesDuplicateEditorRowsWithoutLineCollisions() {
+    ReleaseDTO release = publishDuplicateKey();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(rows().get(2));
+    save(edit);
+
+    save(revertTo(release));
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("1", "2", "");
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "", "# tail");
+    assertThat(rows()).extracting(ItemDTO::getLineNum).containsExactly(1, 2, 3);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void rollbackRestoresCommentBetweenDuplicateKeys() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("", "", "# 说明", 2));
+    original.addCreateItem(row("a", "2", "", 3));
+    save(original);
+    ReleaseDTO target = publish("between");
+    assertThat(target.getConfigurations()).isEqualTo("{\"a\":\"2\"}");
+
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(rows().get(1));
+    save(edit);
+    releases.rollback(publish("without comment").getId(), target.getId(), "publisher");
+
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# 说明", "");
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("1", "", "2");
+    assertThat(rows()).extracting(ItemDTO::getLineNum).containsExactly(1, 2, 3);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void movingCommentAcrossOnlyADuplicateKeyIsUnpublished() {
+    ReleaseDTO target = publishDuplicateKey();
+    List<ItemDTO> before = rows();
+    before.get(1).setLineNum(3);
+    before.get(2).setLineNum(2);
+    ItemChangeSets move = new ItemChangeSets();
+    move.addUpdateItem(before.get(1));
+    move.addUpdateItem(before.get(2));
+    save(move);
+
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail", "");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, true);
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "", "# tail");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void retentionKeepsInterleavedKeysBlankLinesAndRepeatedComments() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("", "", "# start", 1));
+    original.addCreateItem(row("a", "1", "", 2));
+    original.addCreateItem(row("", "", "# same", 3));
+    original.addCreateItem(row("b", "x", "", 4));
+    original.addCreateItem(row("", "", "", 5));
+    original.addCreateItem(row("a", "2", "", 6));
+    original.addCreateItem(row("", "", "# same", 7));
+    original.addCreateItem(row("b", "y", "", 8));
+    original.addCreateItem(row("a", "3", "", 9));
+    original.addCreateItem(row("", "", "! end", 10));
+    save(original);
+    ReleaseDTO target = publish("interleaved");
+    assertThat(target.getConfigurations()).isEqualTo("{\"a\":\"3\",\"b\":\"y\"}");
+    List<ItemDTO> before = rows();
+    ItemChangeSets edit = new ItemChangeSets();
+    before.stream().filter(item -> item.getKey().isEmpty()).forEach(edit::addDeleteItem);
+    save(edit);
+    ReleaseDTO next = publish("keys only");
+    retainOneHistory();
+    assertThat(history.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 1))
+        .getContent().get(0).getOperationContext()).containsOnlyKeys("isEmergencyPublish");
+    releases.rollback(next.getId(), target.getId(), "publisher");
+    retainOneHistory();
+    assertThat(history.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 1))
+        .getContent().get(0).getOperationContext()).isEmpty();
+
+    save(revertTo(target));
+    List<ItemDTO> restored = rows();
+    assertThat(restored)
+        .usingRecursiveFieldByFieldElementComparatorOnFields("key", "value", "comment", "lineNum")
+        .containsExactlyElementsOf(before);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getId)
+        .containsExactlyElementsOf(restored.stream().map(ItemDTO::getId).toList());
+  }
+
+  @Test
+  public void extraDraftDuplicateDoesNotDisplaceAPublishedMiddleComment() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("", "", "# middle", 2));
+    original.addCreateItem(row("a", "2", "", 3));
+    original.addCreateItem(row("", "", "# tail", 4));
+    save(original);
+    ReleaseDTO target = publish("two occurrences");
+    List<ItemDTO> before = rows();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(before.get(1));
+    edit.addDeleteItem(before.get(3));
+    edit.addCreateItem(row("a", "2", "", 5));
+    save(edit);
+
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# middle", "", "",
+        "# tail");
+    assertThat(rows()).extracting(ItemDTO::getLineNum).containsExactly(1, 2, 3, 4, 5);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void reducedDuplicatesKeepBothCommentsAndRecreatedKeyInOrder() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("", "", "# middle", 2));
+    original.addCreateItem(row("a", "2", "", 3));
+    original.addCreateItem(row("", "", "# tail", 4));
+    original.addCreateItem(row("b", "3", "", 5));
+    save(original);
+    ReleaseDTO target = publish("two occurrences");
+    List<ItemDTO> before = rows();
+    ItemChangeSets edit = new ItemChangeSets();
+    before.subList(1, 5).forEach(edit::addDeleteItem);
+    save(edit);
+    releases.rollback(publish("one remaining").getId(), target.getId(), "publisher");
+
+    ItemChangeSets revert = revertTo(target);
+    ItemDTO a = rows().get(0);
+    a.setValue("2");
+    revert.addUpdateItem(a);
+    revert.addCreateItem(row("b", "3", "", 5));
+    save(revert);
+
+    List<ItemDTO> restored = rows();
+    assertThat(restored).extracting(ItemDTO::getValue).containsExactly("2", "", "", "3");
+    assertThat(restored).extracting(ItemDTO::getComment).containsExactly("", "# middle", "# tail",
+        "");
+    assertThat(restored).extracting(ItemDTO::getLineNum).containsExactly(1, 2, 3, 4);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void movingOnlyARepeatedKeyIsUnpublishedEvenWithoutComments() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("b", "2", "", 2));
+    original.addCreateItem(row("a", "3", "", 3));
+    save(original);
+    ReleaseDTO target = publish("interleaved keys");
+    List<ItemDTO> before = rows();
+    before.get(1).setLineNum(3);
+    before.get(2).setLineNum(2);
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.setUpdateItems(before);
+    save(edit);
+
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, true);
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("1", "2", "3");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void oldCommentOnlySnapshotStillUsesPublishedKeyOffsets() {
+    ReleaseDTO target = publishDuplicateKey();
+    jdbc.update("UPDATE \"ReleaseHistory\" SET OperationContext = ? WHERE ReleaseId = ?",
+        "{\"commentLines\":{\"2\":\"# tail\"}}", target.getId());
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(rows().get(2));
+    save(edit);
+
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "", "# tail");
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  private ReleaseDTO publishDuplicateKey() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("a", "2", "", 2));
+    original.addCreateItem(row("", "", "# tail", 3));
+    save(original);
+    ReleaseDTO release = publish("duplicate");
+    assertThat(release.getConfigurations()).isEqualTo("{\"a\":\"2\"}");
+    return release;
   }
 
   @Test
@@ -311,6 +526,10 @@ public class PropertiesRevertTest extends AbstractControllerTest {
     ReleaseHistory latest =
         historyService.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 1))
             .getContent().get(0);
+    // Give the event a fixed time distinct from the cleanup update, without sleeping.
+    Timestamp eventTime = Timestamp.valueOf("2024-01-02 03:04:05");
+    jdbc.update("UPDATE \"ReleaseHistory\" SET \"DataChange_CreatedTime\" = ?, "
+        + "\"DataChange_LastTime\" = ? WHERE \"Id\" = ?", eventTime, eventTime, latest.getId());
     // Run the real cleanup synchronously, without scheduling background work during publication.
     doReturn(1).when(bizConfig).releaseHistoryRetentionSize();
     try {
@@ -318,36 +537,100 @@ public class PropertiesRevertTest extends AbstractControllerTest {
     } finally {
       doCallRealMethod().when(bizConfig).releaseHistoryRetentionSize();
     }
-    assertThat(
-        historyService.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 10))
-            .getTotalElements())
-        .isEqualTo(1);
+    var retained =
+        history.findReleaseHistoriesByNamespace(APP, CLUSTER, NAME, PageRequest.of(0, 10));
+    assertThat(retained.getTotal()).isEqualTo(1);
+    var event = retained.getContent().get(0);
+    assertThat(event.getDataChangeCreatedTime()).isEqualTo(eventTime);
+    assertThat(event.getDataChangeLastModifiedTime()).isAfter(eventTime);
   }
 
   @Test
   public void concurrentRevertsBySameEditorRestoreOnlyOneComment() throws Exception {
     ReleaseDTO release = publishAndRemoveTrailingComment();
-    CountDownLatch started = new CountDownLatch(1);
+    assertWaitsForRevert(release, () -> save(revertTo(release)));
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail");
+  }
+
+  @Test
+  public void publishWaitsForRevertAndSeesRestoredComment() throws Exception {
+    ReleaseDTO release = publishAndRemoveTrailingComment();
+    assertWaitsForRevert(release, () -> publish("second"));
+    assertThat(releases.getLatest(APP, CLUSTER, NAME).getId()).isNotEqualTo(release.getId());
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void branchMergeWaitsForRevert() throws Exception {
+    ReleaseDTO release = publishAndRemoveTrailingComment();
+    ItemChangeSets merge = new ItemChangeSets();
+    merge.setDataChangeLastModifiedBy("publisher");
+    assertWaitsForRevert(release, () -> releases.updateAndPublish(APP, CLUSTER, NAME, "merge",
+        "branch", false, "", false, merge));
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void rollbackWaitsForRevert() throws Exception {
+    ReleaseDTO first = publishAndRemoveTrailingComment();
+    ReleaseDTO second = publish("second");
+    assertWaitsForRevert(second, () -> releases.rollback(second.getId(), -1, "publisher"));
+    assertThat(releases.getLatest(APP, CLUSTER, NAME).getId()).isEqualTo(first.getId());
+  }
+
+  @Test
+  public void targetedRollbackWaitsForRevert() throws Exception {
+    ReleaseDTO first = publishAndRemoveTrailingComment();
+    ReleaseDTO second = publish("second");
+    assertWaitsForRevert(second,
+        () -> releases.rollback(second.getId(), first.getId(), "publisher"));
+    assertThat(releases.getLatest(APP, CLUSTER, NAME).getId()).isEqualTo(first.getId());
+  }
+
+  @Test
+  public void revertRechecksTargetAfterWaitingForPublication() throws Exception {
+    ReleaseDTO first = publishAndRemoveTrailingComment();
+    assertWaitsForCommit(() -> publish("second"), () -> assertStaleRevertRejected(first));
+    assertThat(rows()).extracting(ItemDTO::getKey).containsExactly("a");
+  }
+
+  @Test
+  public void revertRechecksTargetAfterWaitingForRollback() throws Exception {
+    ReleaseDTO first = publishAndRemoveTrailingComment();
+    ReleaseDTO second = publish("second");
+    assertWaitsForCommit(() -> releases.rollback(second.getId(), first.getId(), "publisher"),
+        () -> assertStaleRevertRejected(second));
+    assertThat(releases.getLatest(APP, CLUSTER, NAME).getId()).isEqualTo(first.getId());
+  }
+
+  private void assertStaleRevertRejected(ReleaseDTO target) {
+    BadRequestException error =
+        assertThrows(BadRequestException.class, () -> save(revertTo(target)));
+    assertThat(error).hasMessageContaining("active release has changed");
+  }
+
+  private void assertWaitsForRevert(ReleaseDTO release, Runnable writer) throws Exception {
+    assertWaitsForCommit(() -> save(revertTo(release)), writer);
+  }
+
+  private void assertWaitsForCommit(Runnable firstWriter, Runnable secondWriter) throws Exception {
     TransactionStatus first = transactions.getTransaction(new DefaultTransactionDefinition());
     CompletableFuture<Void> second;
     try {
-      save(revertTo(release));
-      // The first insert is still uncommitted. A second transaction must re-read after it commits.
-      second = CompletableFuture.runAsync(() -> {
-        started.countDown();
-        save(revertTo(release));
-      });
-      assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
-      try {
-        second.get(500, TimeUnit.MILLISECONDS);
-      } catch (TimeoutException waitingForCommit) {
-        // A serialized revert waits for the first transaction to release the namespace.
-      }
+      firstWriter.run();
+      second = CompletableFuture.runAsync(secondWriter);
+      // Observe the actual H2 lock wait on this transaction's connection. A delayed worker
+      // cannot satisfy this condition just by starting or by exceeding a fixed timeout.
+      await().pollInSameThread().pollInterval(10, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS)
+          .until(() -> second.isDone() || jdbc.queryForObject(
+              "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = SESSION_ID() "
+                  + "AND UPPER(EXECUTING_STATEMENT) LIKE '%NAMESPACE%FOR UPDATE%'",
+              Integer.class) > 0);
+      assertThat(second).as("writer must wait for the namespace lock until commit").isNotDone();
     } finally {
       transactions.commit(first);
     }
     second.get(5, TimeUnit.SECONDS);
-    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# tail");
   }
 
   private ReleaseDTO publishAndRemoveTrailingComment() {
