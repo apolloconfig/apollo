@@ -22,6 +22,8 @@ public class PageSetting {
 
   private boolean canAppAdminCreatePrivateNamespace;
 
+  private boolean localUserManagementSupported;
+
   public String getWikiAddress() {
     return wikiAddress;
   }
@@ -36,5 +38,13 @@ public class PageSetting {
 
   public void setCanAppAdminCreatePrivateNamespace(boolean canAppAdminCreatePrivateNamespace) {
     this.canAppAdminCreatePrivateNamespace = canAppAdminCreatePrivateNamespace;
+  }
+
+  public boolean isLocalUserManagementSupported() {
+    return localUserManagementSupported;
+  }
+
+  public void setLocalUserManagementSupported(boolean localUserManagementSupported) {
+    this.localUserManagementSupported = localUserManagementSupported;
   }
 }
