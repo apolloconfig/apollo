@@ -96,6 +96,17 @@ class AppServiceTest {
   }
 
   @Test
+  void createAppAndAddRolePermissionButCaseVariantAppAlreadyExists() {
+    App app = new App();
+    app.setAppId("billing");
+    Mockito.when(appRepository.findByAppId("billing")).thenReturn(null);
+    Mockito.when(appRepository.findFirstByAppIdIgnoreCase("billing")).thenReturn(new App());
+
+    assertThrows(BadRequestException.class, () -> appService.createAppAndAddRolePermission(app,
+        Collections.emptySet(), OPERATOR_USER_ID));
+  }
+
+  @Test
   void createAppAndAddRolePermissionButOwnerNotExists() {
     Mockito.when(userService.findByUserId(Mockito.any())).thenReturn(null);
     assertThrows(BadRequestException.class, () -> appService

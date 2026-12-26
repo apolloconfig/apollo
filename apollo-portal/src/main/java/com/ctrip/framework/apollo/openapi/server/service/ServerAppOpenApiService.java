@@ -208,7 +208,7 @@ public class ServerAppOpenApiService implements AppOpenApiService {
     appService.createAppInRemote(envEnum, appEntity, operator);
 
     roleInitializationService.initNamespaceSpecificEnvRoles(appEntity.getAppId(),
-        ConfigConsts.NAMESPACE_APPLICATION, env, operator);
+        ConfigConsts.NAMESPACE_APPLICATION, envEnum.getName(), operator);
   }
 
   /**

@@ -31,5 +31,7 @@ public interface ClusterRepository extends JpaRepository<Cluster, Long> {
 
   Cluster findByAppIdAndName(String appId, String name);
 
+  Cluster findFirstByAppIdIgnoreCaseAndNameIgnoreCase(String appId, String name);
+
   List<Cluster> findByParentClusterId(Long parentClusterId);
 }

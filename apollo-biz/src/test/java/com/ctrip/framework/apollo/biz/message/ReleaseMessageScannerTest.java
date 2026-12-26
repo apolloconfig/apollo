@@ -16,9 +16,11 @@
  */
 package com.ctrip.framework.apollo.biz.message;
 
+import java.util.List;
+import java.util.stream.LongStream;
+import org.mockito.Mockito;
 import com.ctrip.framework.apollo.biz.config.BizConfig;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Sets;
 import com.google.common.util.concurrent.SettableFuture;
 
 import com.ctrip.framework.apollo.biz.AbstractUnitTest;
@@ -54,7 +56,7 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
     releaseMessageScanner = new ReleaseMessageScanner(bizConfig, releaseMessageRepository);
     databaseScanInterval = 100; // 100 ms
     when(bizConfig.releaseMessageScanIntervalInMilli()).thenReturn(databaseScanInterval);
-    releaseMessageScanner.afterPropertiesSet();
+
 
     Awaitility.reset();
     Awaitility.setDefaultTimeout(databaseScanInterval * 5, TimeUnit.MILLISECONDS);
@@ -66,6 +68,7 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
     SettableFuture<ReleaseMessage> someListenerFuture = SettableFuture.create();
     ReleaseMessageListener someListener = (message, channel) -> someListenerFuture.set(message);
     releaseMessageScanner.addMessageListener(someListener);
+    releaseMessageScanner.afterPropertiesSet();
 
     String someMessage = "someMessage";
     long someId = 100;
@@ -124,10 +127,11 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
     ReleaseMessage yetAnotherReleaseMessage =
         assembleReleaseMessage(yetAnotherId, yetAnotherMessage);
 
-    ArrayList<ReleaseMessage> receivedMessage = Lists.newArrayList();
+    List<ReleaseMessage> receivedMessage = Lists.newCopyOnWriteArrayList();
     SettableFuture<ReleaseMessage> someListenerFuture = SettableFuture.create();
     ReleaseMessageListener someListener = (message, channel) -> receivedMessage.add(message);
     releaseMessageScanner.addMessageListener(someListener);
+    releaseMessageScanner.afterPropertiesSet();
 
     when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(0L))
         .thenReturn(Lists.newArrayList(someReleaseMessage));
@@ -146,7 +150,7 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
       assertSame(anotherReleaseMessage, receivedMessage.get(1));
     });
 
-    when(releaseMessageRepository.findAllById(Sets.newHashSet(someMissingId)))
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(someMissingId, someMissingId))
         .thenReturn(Lists.newArrayList(someMissingReleaseMessage));
 
     await().untilAsserted(() -> {
@@ -167,8 +171,8 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
       assertSame(yetAnotherReleaseMessage, receivedMessage.get(3));
     });
 
-    when(releaseMessageRepository.findAllById(Sets.newHashSet(anotherMissingId, someRolledBackId)))
-        .thenReturn(Lists.newArrayList(anotherMissingReleaseMessage));
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(anotherMissingId,
+        someRolledBackId)).thenReturn(Lists.newArrayList(anotherMissingReleaseMessage));
 
     await().untilAsserted(() -> {
       assertEquals(5, receivedMessage.size());
@@ -178,6 +182,65 @@ public class ReleaseMessageScannerTest extends AbstractUnitTest {
       assertSame(yetAnotherReleaseMessage, receivedMessage.get(3));
       assertSame(anotherMissingReleaseMessage, receivedMessage.get(4));
     });
+  }
+
+  @Test
+  public void testDelayedCommitAcrossLargeGapAndFullPage() {
+    ReleaseMessageScanner scanner = new ReleaseMessageScanner(bizConfig, releaseMessageRepository);
+    ArrayList<Long> ids = new ArrayList<>();
+    scanner.addMessageListener((message, channel) -> ids.add(message.getId()));
+    when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(0L))
+        .thenReturn(List.of(assembleReleaseMessage(10000000L, "high")));
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(1L, 9999999L))
+        .thenReturn(List.of()).thenReturn(LongStream.rangeClosed(2, 501)
+            .mapToObj(id -> assembleReleaseMessage(id, "late")).toList());
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(502L, 9999999L))
+        .thenReturn(List.of(assembleReleaseMessage(9999999L, "tail")));
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(1L, 1L))
+        .thenReturn(List.of(assembleReleaseMessage(1L, "first")));
+    for (int i = 0; i < 6; i++) {
+      scanner.scanOnce();
+    }
+    assertEquals(503, ids.size());
+    assertEquals(Long.valueOf(9999999L), ids.get(501));
+    assertEquals(Long.valueOf(1L), ids.get(502));
+  }
+
+  @Test
+  public void testCumulativeGapsRetainOldestIdUntilExpiry() {
+    ReleaseMessageScanner scanner = new ReleaseMessageScanner(bizConfig, releaseMessageRepository);
+    ArrayList<Long> ids = new ArrayList<>();
+    scanner.addMessageListener((message, channel) -> ids.add(message.getId()));
+    when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(0L))
+        .thenReturn(List.of(assembleReleaseMessage(300L, "first")));
+    when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(300L))
+        .thenReturn(List.of(assembleReleaseMessage(650L, "second")));
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(1L, 299L))
+        .thenReturn(List.of()).thenReturn(List.of(assembleReleaseMessage(1L, "late")));
+    for (int i = 0; i < 15; i++) {
+      scanner.scanOnce();
+    }
+    assertEquals(List.of(300L, 650L, 1L), ids);
+    Mockito.verify(releaseMessageRepository, Mockito.times(11))
+        .findFirst500ByIdBetweenOrderByIdAsc(301L, 649L);
+  }
+
+  @Test
+  public void retryKeepsOnlyUndeliveredPagesAfterFailure() {
+    List<Long> ids = new ArrayList<>();
+    releaseMessageScanner.addMessageListener((message, channel) -> ids.add(message.getId()));
+    when(releaseMessageRepository.findFirst500ByIdGreaterThanOrderByIdAsc(0L))
+        .thenReturn(List.of(assembleReleaseMessage(502L, "high")));
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(1L, 501L)).thenReturn(
+        LongStream.rangeClosed(1, 500).mapToObj(id -> assembleReleaseMessage(id, "late")).toList());
+    when(releaseMessageRepository.findFirst500ByIdBetweenOrderByIdAsc(501L, 501L))
+        .thenThrow(new IllegalStateException())
+        .thenReturn(List.of(assembleReleaseMessage(501L, "tail")));
+    releaseMessageScanner.scanOnce();
+    org.junit.Assert.assertThrows(IllegalStateException.class, releaseMessageScanner::scanOnce);
+    releaseMessageScanner.scanOnce();
+    assertEquals(502, ids.size());
+    assertEquals(Long.valueOf(501L), ids.get(501));
   }
 
   private ReleaseMessage assembleReleaseMessage(long id, String message) {

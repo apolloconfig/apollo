@@ -67,6 +67,8 @@ public class AppNamespaceServiceTest extends AbstractIntegrationTest {
   public void testFindPublicAppNamespaceByAppAndName() {
 
     Assert.assertNotNull(appNamespaceService.findByAppIdAndName("100003173", "datasourcexml"));
+    Assert.assertNotNull(
+        appNamespaceService.findByAppIdAndNameIgnoreCase("100003173", "DATASOURCEXML"));
 
     Assert.assertNull(appNamespaceService.findByAppIdAndName("100003173", "TFF.song0711-02"));
   }
@@ -295,6 +297,67 @@ public class AppNamespaceServiceTest extends AbstractIntegrationTest {
         appNamespaceService.findByAppIdAndName("song0711-02", "application");
     Assert.assertNotNull(victimAppNamespace);
     Assert.assertEquals(142L, victimAppNamespace.getId());
+  }
+
+  @Test
+  @Sql(scripts = "/sql/appnamespaceservice/init-appnamespace.sql",
+      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+  @Sql(scripts = "/sql/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+  public void testSecondAppCannotRegisterCaseVariantPublicAppNamespace() {
+    AppNamespace first = assembleBaseAppNamespace();
+    first.setAppId("1000");
+    first.setName("TEST.Common");
+    first.setPublic(true);
+    first.setFormat(ConfigFileFormat.Properties.getValue());
+    appNamespaceService.createAppNamespaceInLocal(first, false, "apollo");
+
+    AppNamespace second = assembleBaseAppNamespace();
+    second.setAppId("song0711-01");
+    second.setName("TEST.common");
+    second.setPublic(true);
+    second.setFormat(ConfigFileFormat.Properties.getValue());
+    Assert.assertThrows(BadRequestException.class,
+        () -> appNamespaceService.createAppNamespaceInLocal(second, false, "apollo"));
+
+    AppNamespace prefixedVariant = assembleBaseAppNamespace();
+    prefixedVariant.setAppId("1000");
+    prefixedVariant.setName("OLD");
+    prefixedVariant.setPublic(true);
+    prefixedVariant.setFormat(ConfigFileFormat.Properties.getValue());
+    Assert.assertThrows(BadRequestException.class,
+        () -> appNamespaceService.createAppNamespaceInLocal(prefixedVariant, "apollo"));
+  }
+
+  @Test
+  @Sql(scripts = "/sql/appnamespaceservice/init-appnamespace.sql",
+      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+  @Sql(scripts = "/sql/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+  public void testCreateAppNamespaceRejectsCaseVariantConflicts() {
+    Assert.assertFalse(appNamespaceService.isAppNamespaceNameUnique("100003173", "DATASOURCE"));
+
+    AppNamespace privateSameApp = assembleBaseAppNamespace();
+    privateSameApp.setAppId("100003173");
+    privateSameApp.setName("DATASOURCE");
+    privateSameApp.setPublic(false);
+    privateSameApp.setFormat(ConfigFileFormat.Properties.getValue());
+    Assert.assertThrows(BadRequestException.class,
+        () -> appNamespaceService.createAppNamespaceInLocal(privateSameApp, "apollo"));
+
+    AppNamespace privateMatchingPublic = assembleBaseAppNamespace();
+    privateMatchingPublic.setAppId("1000");
+    privateMatchingPublic.setName("scc.song0711-03");
+    privateMatchingPublic.setPublic(false);
+    privateMatchingPublic.setFormat(ConfigFileFormat.Properties.getValue());
+    Assert.assertThrows(BadRequestException.class,
+        () -> appNamespaceService.createAppNamespaceInLocal(privateMatchingPublic, "apollo"));
+
+    AppNamespace publicMatchingPrivate = assembleBaseAppNamespace();
+    publicMatchingPrivate.setAppId("song0711-01");
+    publicMatchingPrivate.setName("fx.private-01");
+    publicMatchingPrivate.setPublic(true);
+    publicMatchingPrivate.setFormat(ConfigFileFormat.Properties.getValue());
+    Assert.assertThrows(BadRequestException.class, () -> appNamespaceService
+        .createAppNamespaceInLocal(publicMatchingPrivate, false, "apollo"));
   }
 
   private AppNamespace assembleBaseAppNamespace() {

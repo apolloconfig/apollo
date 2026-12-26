@@ -147,6 +147,9 @@ public class AppService {
     validateOperator(operator);
     String appId = app.getAppId();
     App managedApp = appRepository.findByAppId(appId);
+    if (managedApp == null) {
+      managedApp = appRepository.findFirstByAppIdIgnoreCase(appId);
+    }
 
     if (managedApp != null) {
       throw BadRequestException.appAlreadyExists(appId);
@@ -195,6 +198,9 @@ public class AppService {
   public App importAppInLocal(App app) {
     String appId = app.getAppId();
     App managedApp = appRepository.findByAppId(appId);
+    if (managedApp == null) {
+      managedApp = appRepository.findFirstByAppIdIgnoreCase(appId);
+    }
 
     if (managedApp != null) {
       return app;

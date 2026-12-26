@@ -31,9 +31,11 @@ import com.ctrip.framework.apollo.core.enums.ConfigFileFormat;
 import com.ctrip.framework.apollo.core.utils.StringUtils;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -130,8 +132,19 @@ public class AppNamespaceService {
     appNamespace.setId(0);// protection
     appNamespace.setDataChangeCreatedBy(createBy);
     appNamespace.setDataChangeLastModifiedBy(createBy);
+    appNamespace.setComment(Strings.nullToEmpty(appNamespace.getComment()));
 
-    appNamespace = appNamespaceRepository.save(appNamespace);
+    try {
+      appNamespace = appNamespaceRepository.save(appNamespace);
+    } catch (DataIntegrityViolationException ex) {
+      if (ex.getCause() instanceof ConstraintViolationException violation
+          && ("AppNamespace_UK_AppId_Name_Lower".equals(violation.getConstraintName())
+              || "AppNamespace_UK_Public_Name_Lower".equals(violation.getConstraintName()))) {
+        throw BadRequestException.appNamespaceAlreadyExists(appNamespace.getAppId(),
+            appNamespace.getName());
+      }
+      throw ex;
+    }
 
     createNamespaceForAppNamespaceInAllCluster(appNamespace.getAppId(), appNamespace.getName(),
         createBy);

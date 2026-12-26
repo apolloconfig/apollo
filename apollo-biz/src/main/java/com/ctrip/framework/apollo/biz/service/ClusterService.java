@@ -50,7 +50,8 @@ public class ClusterService {
   public boolean isClusterNameUnique(String appId, String clusterName) {
     Objects.requireNonNull(appId, "AppId must not be null");
     Objects.requireNonNull(clusterName, "ClusterName must not be null");
-    return Objects.isNull(clusterRepository.findByAppIdAndName(appId, clusterName));
+    return Objects.isNull(clusterRepository.findByAppIdAndName(appId, clusterName)) && Objects
+        .isNull(clusterRepository.findFirstByAppIdIgnoreCaseAndNameIgnoreCase(appId, clusterName));
   }
 
   public Cluster findOne(String appId, String name) {

@@ -44,7 +44,12 @@ public class AppService {
 
   public boolean isAppIdUnique(String appId) {
     Objects.requireNonNull(appId, "AppId must not be null");
-    return Objects.isNull(appRepository.findByAppId(appId));
+    return Objects.isNull(appRepository.findByAppId(appId))
+        && Objects.isNull(appRepository.findFirstByAppIdIgnoreCase(appId));
+  }
+
+  public App findOneForUpdate(long id) {
+    return appRepository.findByIdForUpdate(id);
   }
 
   @Transactional

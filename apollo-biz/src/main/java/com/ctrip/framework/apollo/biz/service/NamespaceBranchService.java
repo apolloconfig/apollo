@@ -99,17 +99,14 @@ public class NamespaceBranchService {
         ReleaseOperation.APPLY_GRAY_RULES);
   }
 
-  private void doUpdateBranchGrayRules(String appId, String clusterName, String namespaceName,
+  private long doUpdateBranchGrayRules(String appId, String clusterName, String namespaceName,
       String branchName, GrayReleaseRule newRules, boolean recordReleaseHistory,
       int releaseOperation) {
     GrayReleaseRule oldRules = grayReleaseRuleRepository
         .findTopByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(appId, clusterName,
             namespaceName, branchName);
 
-    Release latestBranchRelease =
-        releaseService.findLatestActiveRelease(appId, branchName, namespaceName);
-
-    long latestBranchReleaseId = latestBranchRelease != null ? latestBranchRelease.getId() : 0;
+    long latestBranchReleaseId = resolveAndLockBranchReleaseId(appId, branchName, namespaceName);
 
     newRules.setReleaseId(latestBranchReleaseId);
 
@@ -132,6 +129,23 @@ public class NamespaceBranchService {
           latestBranchReleaseId, latestBranchReleaseId, releaseOperation, releaseOperationContext,
           newRules.getDataChangeLastModifiedBy());
     }
+    return latestBranchReleaseId;
+  }
+
+  private long resolveAndLockBranchReleaseId(String appId, String branchName,
+      String namespaceName) {
+    for (int attempt = 0; attempt < 3; attempt++) {
+      Release latestBranchRelease =
+          releaseService.findLatestActiveRelease(appId, branchName, namespaceName);
+      if (latestBranchRelease == null) {
+        return 0;
+      }
+      long releaseId = latestBranchRelease.getId();
+      if (!releaseService.isBranchReleaseUnavailable(releaseId)) {
+        return releaseId;
+      }
+    }
+    throw new BadRequestException("Branch release is no longer available");
   }
 
   @Transactional
@@ -179,11 +193,6 @@ public class NamespaceBranchService {
       throw BadRequestException.clusterNotExists(branchName);
     }
 
-    Release latestBranchRelease =
-        releaseService.findLatestActiveRelease(appId, branchName, namespaceName);
-
-    long latestBranchReleaseId = latestBranchRelease != null ? latestBranchRelease.getId() : 0;
-
     // update branch rules
     GrayReleaseRule deleteRule = new GrayReleaseRule();
     deleteRule.setRules("[]");
@@ -195,7 +204,8 @@ public class NamespaceBranchService {
     deleteRule.setDataChangeLastModifiedBy(operator);
     deleteRule.setDataChangeCreatedBy(operator);
 
-    doUpdateBranchGrayRules(appId, clusterName, namespaceName, branchName, deleteRule, false, -1);
+    long latestBranchReleaseId = doUpdateBranchGrayRules(appId, clusterName, namespaceName,
+        branchName, deleteRule, false, -1);
 
     // delete branch cluster
     clusterService.delete(toDeleteCluster.getId(), operator);

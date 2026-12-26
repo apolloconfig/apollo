@@ -31,6 +31,8 @@ import java.util.List;
 public interface ReleaseMessageRepository extends JpaRepository<ReleaseMessage, Long> {
   List<ReleaseMessage> findFirst500ByIdGreaterThanOrderByIdAsc(Long id);
 
+  List<ReleaseMessage> findFirst500ByIdBetweenOrderByIdAsc(Long first, Long last);
+
   ReleaseMessage findTopByOrderByIdDesc();
 
   ReleaseMessage findTopByMessageInOrderByIdDesc(Collection<String> messages);
