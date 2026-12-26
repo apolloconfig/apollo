@@ -137,9 +137,13 @@ public class NamespaceBranchService {
   @Transactional
   public GrayReleaseRule updateRulesReleaseId(String appId, String clusterName,
       String namespaceName, String branchName, long latestReleaseId, String operator) {
-    GrayReleaseRule oldRules = grayReleaseRuleRepository
-        .findTopByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(appId, clusterName,
-            namespaceName, branchName);
+    // The branch publisher may have replaced the rule while the master waited for its lock.
+    GrayReleaseRule oldRules =
+        namespaceService.isPropertiesNamespace(new Namespace(appId, branchName, namespaceName))
+            ? grayReleaseRuleRepository
+                .findTopLockedByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(appId,
+                    clusterName, namespaceName, branchName)
+            : findBranchGrayRules(appId, clusterName, namespaceName, branchName);
 
     if (oldRules == null) {
       return null;

@@ -131,6 +131,11 @@ public class ReleaseHistoryService {
         operations, page);
   }
 
+  ReleaseHistory findLatestLockedBranchHistory(long releaseId, Set<Integer> operations) {
+    return releaseHistoryRepository.findFirstLockedByReleaseIdAndOperationInOrderByIdDesc(releaseId,
+        operations);
+  }
+
   ReleaseItemLayout findItemLayout(long releaseId) {
     // The oldest remaining reference holds the original snapshot, even after history cleanup.
     List<ReleaseHistory> references =

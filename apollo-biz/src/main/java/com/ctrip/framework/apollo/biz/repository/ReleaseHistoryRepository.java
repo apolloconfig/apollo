@@ -45,6 +45,10 @@ public interface ReleaseHistoryRepository extends JpaRepository<ReleaseHistory, 
   Page<ReleaseHistory> findByReleaseIdAndOperationInOrderByIdDesc(long releaseId,
       Set<Integer> operations, Pageable pageable);
 
+  @Lock(LockModeType.PESSIMISTIC_READ)
+  ReleaseHistory findFirstLockedByReleaseIdAndOperationInOrderByIdDesc(long releaseId,
+      Set<Integer> operations);
+
   @Modifying
   @Query("update ReleaseHistory set isDeleted = true, "
       + "deletedAt = :#{T(java.lang.System).currentTimeMillis()}, "

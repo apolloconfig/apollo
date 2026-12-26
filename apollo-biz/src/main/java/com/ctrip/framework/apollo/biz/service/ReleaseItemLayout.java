@@ -23,6 +23,7 @@ import com.ctrip.framework.apollo.common.dto.ItemDTO;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.utils.BeanUtils;
 import com.ctrip.framework.apollo.core.utils.StringUtils;
+import com.google.common.collect.Iterables;
 import com.google.gson.Gson;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -31,6 +32,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -171,24 +173,12 @@ record ReleaseItemLayout(Map<Integer, String> comments, Map<Integer, String> rep
       keys.computeIfAbsent(row.getKey(), key -> new ArrayDeque<>()).add(row);
     }
 
-    if (layout == null) {
-      // Without a snapshot, never infer deleted comments from other releases or commits.
-      if (!changes.getCreateItems().isEmpty()) {
-        List<ItemDTO> rows = new ArrayList<>(existing);
-        keys.values().forEach(rows::addAll);
-        // Recreated keys have id zero and take precedence over rows shifted into their slot.
-        rows.sort(Comparator.comparingInt(ItemDTO::getLineNum).thenComparingLong(ItemDTO::getId));
-        int lastLine = 0;
-        for (ItemDTO row : rows) {
-          lastLine = Math.max(lastLine + 1, row.getLineNum());
-          move(row, lastLine, changes, updates.keySet());
-        }
-      }
-      return;
-    }
-
     if (!keys.keySet().equals(published.keySet())) {
       throw new BadRequestException("The namespace has changed. Refresh before reverting.");
+    }
+    if (layout == null) {
+      restoreLegacyOrder(published.keySet(), keys, existing, changes, updates.keySet());
+      return;
     }
     Map<String, Integer> counts = new HashMap<>();
     keys.forEach((key, rows) -> counts.put(key, rows.size()));
@@ -202,6 +192,36 @@ record ReleaseItemLayout(Map<Integer, String> comments, Map<Integer, String> rep
       }
     }
     existing.forEach(changes::addDeleteItem);
+  }
+
+  private static void restoreLegacyOrder(Set<String> published, Map<String, Deque<ItemDTO>> keys,
+      Deque<ItemDTO> comments, ItemChangeSets changes, Set<Long> updating) {
+    // Legacy releases have key order but no comment history. Keep the current comment slots.
+    List<ItemDTO> rows = new ArrayList<>(comments);
+    keys.values().forEach(rows::addAll);
+    rows.sort(Comparator.comparingInt(ItemDTO::getLineNum).thenComparingLong(ItemDTO::getId));
+    List<Integer> slots = new ArrayList<>();
+    List<ItemDTO> ordered = new ArrayList<>();
+    Set<String> current = new LinkedHashSet<>();
+    int line = 0;
+    for (ItemDTO row : rows) {
+      // Recreated keys have id zero and take precedence on collisions.
+      line = Math.max(line + 1, row.getLineNum());
+      if (StringUtils.isEmpty(row.getKey())) {
+        move(row, line, changes, updating);
+      } else {
+        slots.add(line);
+        ordered.add(row);
+        current.add(row.getKey());
+      }
+    }
+    if (!Iterables.elementsEqual(current, published)) {
+      ordered.clear();
+      published.forEach(key -> ordered.addAll(keys.get(key)));
+    }
+    for (int i = 0; i < slots.size(); i++) {
+      move(ordered.get(i), slots.get(i), changes, updating);
+    }
   }
 
   private static void restoreComment(long namespaceId, int line, String text,

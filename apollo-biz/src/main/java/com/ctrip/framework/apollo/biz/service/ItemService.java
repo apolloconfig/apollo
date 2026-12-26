@@ -219,6 +219,17 @@ public class ItemService {
     checkItemValueSyntax(item.getNamespaceId(), item.getValue());
     Item managedItem = itemRepository.findById(item.getId()).orElse(null);
     BeanUtils.copyEntityProperties(item, managedItem);
+    return saveUpdate(managedItem);
+  }
+
+  // A layout-only revert must not revalidate a stored value against a newly lowered limit.
+  Item move(Item managedItem, int line, String operator) {
+    managedItem.setLineNum(line);
+    managedItem.setDataChangeLastModifiedBy(operator);
+    return saveUpdate(managedItem);
+  }
+
+  private Item saveUpdate(Item managedItem) {
     managedItem = itemRepository.save(managedItem);
 
     auditService.audit(Item.class.getSimpleName(), managedItem.getId(), Audit.OP.UPDATE,

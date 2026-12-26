@@ -45,10 +45,13 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.CollectionUtils;
 
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +63,8 @@ import java.util.stream.Collectors;
 public class NamespaceService {
 
   private static final Gson GSON = new Gson();
+  private static final TransactionSynchronization NAMESPACE_LOCK_HELD =
+      new TransactionSynchronization() {};
 
   private final NamespaceRepository namespaceRepository;
   private final AuditService auditService;
@@ -105,14 +110,76 @@ public class NamespaceService {
     if (namespace == null) {
       throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
     }
+    return rememberLock(namespace);
+  }
+
+  private Namespace rememberLock(Namespace namespace) {
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(NAMESPACE_LOCK_HELD);
+    }
     return namespace;
   }
 
-  void lockForRollback(long releaseId) {
-    // Resolve the namespace in the locking query, before loading any mutable release state.
-    if (namespaceRepository.findLockedByReleaseId(releaseId) == null) {
+  record ReleaseRoute(Namespace namespace, List<String> childClusters) {}
+
+  private boolean holdsNamespaceLock() {
+    return TransactionSynchronizationManager.isSynchronizationActive()
+        && TransactionSynchronizationManager.getSynchronizations().contains(NAMESPACE_LOCK_HELD);
+  }
+
+  ReleaseRoute rollbackRoute(long releaseId) {
+    // A nested operation must not suspend a lock holder to borrow a second connection.
+    if (holdsNamespaceLock()) {
+      return null;
+    }
+    Namespace key = namespaceRepository.findReleaseNamespace(releaseId);
+    return key == null ? null : releaseRoute(key);
+  }
+
+  ReleaseRoute releaseRoute(Namespace key) {
+    if (holdsNamespaceLock()) {
+      return null;
+    }
+    return new ReleaseRoute(key, namespaceRepository.findPropertiesChildClusterNames(key.getAppId(),
+        key.getClusterName(), key.getNamespaceName()));
+  }
+
+  Namespace lockForRollback(long releaseId, ReleaseRoute route) {
+    Namespace key = route == null ? null : route.namespace();
+    // Releases created in the current transaction are only visible on its own connection.
+    Namespace parent = key == null ? namespaceRepository.findLockedByReleaseId(releaseId)
+        : namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(key.getAppId(),
+            key.getClusterName(), key.getNamespaceName());
+    if (parent == null) {
       throw NotFoundException.releaseNotFound(releaseId);
     }
+    return rememberLock(parent);
+  }
+
+  Namespace findChildForRelease(Namespace parent, ReleaseRoute route) {
+    if (route == null) {
+      // The enclosing transaction may own locks or a release not visible to another connection.
+      Namespace child = namespaceRepository.findLockedPropertiesChild(parent.getAppId(),
+          parent.getClusterName(), parent.getNamespaceName());
+      return child != null || isPropertiesNamespace(parent) ? child : findChildNamespace(parent);
+    }
+
+    // The parent is locked. Use only single-table locking reads until all candidates are locked.
+    Set<Long> lockedIds = new HashSet<>();
+    for (String cluster : route.childClusters()) {
+      Namespace locked = namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(
+          parent.getAppId(), cluster, parent.getNamespaceName());
+      if (locked != null) {
+        lockedIds.add(locked.getId());
+      }
+    }
+
+    // Routing hints can go stale, e.g. a branch was created or removed since the lookup.
+    Namespace child = findChildNamespace(parent);
+    if (child != null && !lockedIds.contains(child.getId()) && isPropertiesNamespace(parent)) {
+      return findOneForUpdate(child.getAppId(), child.getClusterName(), child.getNamespaceName());
+    }
+    return child;
   }
 
   public Namespace findOne(Long namespaceId) {
@@ -337,10 +404,20 @@ public class NamespaceService {
 
   @Transactional
   public Namespace deleteNamespace(Namespace namespace, String operator) {
+    // An earlier parent in the same bulk deletion may already have deleted this managed child.
+    if (namespace.isDeleted()) {
+      return namespace;
+    }
     String appId = namespace.getAppId();
     String clusterName = namespace.getClusterName();
     String namespaceName = namespace.getNamespaceName();
 
+    // Reverts lock the namespace before touching items. Use the same order for deletion.
+    Namespace locked = findOneForUpdate(appId, clusterName, namespaceName);
+    if (locked.getId() != namespace.getId()) {
+      throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
+    }
+    namespace = locked;
     itemService.batchDelete(namespace.getId(), operator);
     commitService.batchDelete(appId, clusterName, namespace.getNamespaceName(), operator);
 

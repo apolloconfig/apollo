@@ -20,41 +20,66 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mockingDetails;
 
 import com.ctrip.framework.apollo.biz.config.BizConfig;
 import com.ctrip.framework.apollo.biz.entity.ReleaseHistory;
 import com.ctrip.framework.apollo.biz.message.MessageSender;
+import com.ctrip.framework.apollo.biz.repository.GrayReleaseRuleRepository;
+import com.ctrip.framework.apollo.biz.repository.NamespaceRepository;
+import com.ctrip.framework.apollo.biz.repository.ReleaseHistoryRepository;
+import com.ctrip.framework.apollo.biz.repository.ReleaseRepository;
 import com.ctrip.framework.apollo.biz.service.ReleaseHistoryService;
 import com.ctrip.framework.apollo.common.constants.ReleaseOperation;
+import com.ctrip.framework.apollo.common.dto.GrayReleaseRuleDTO;
+import com.ctrip.framework.apollo.common.dto.GrayReleaseRuleItemDTO;
 import com.ctrip.framework.apollo.common.dto.ItemChangeSets;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
+import com.ctrip.framework.apollo.common.dto.NamespaceDTO;
 import com.ctrip.framework.apollo.common.dto.ReleaseDTO;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import jakarta.persistence.LockModeType;
+import java.sql.Connection;
 import java.sql.Timestamp;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Exercises publication, rollback and the subsequent explicit editor revert. */
 @Sql("/controller/test-itemset.sql")
 @Sql(statements = "UPDATE \"AppNamespace\" SET Format = 'properties' WHERE AppId = 'someAppId'")
 @Sql(scripts = "/controller/cleanup.sql",
     statements = {"DELETE FROM \"ReleaseHistory\" WHERE AppId = 'someAppId'",
-        "DELETE FROM \"Release\" WHERE AppId = 'someAppId'"},
+        "DELETE FROM \"Release\" WHERE AppId = 'someAppId'",
+        "DELETE FROM \"GrayReleaseRule\" WHERE AppId = 'someAppId'"},
     executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 public class PropertiesRevertTest extends AbstractControllerTest {
   private static final String APP = "someAppId";
@@ -70,6 +95,8 @@ public class PropertiesRevertTest extends AbstractControllerTest {
   @Autowired
   private NamespaceController namespaces;
   @Autowired
+  private NamespaceBranchController branches;
+  @Autowired
   private ReleaseController releases;
   @Autowired
   private ReleaseHistoryController history;
@@ -77,6 +104,14 @@ public class PropertiesRevertTest extends AbstractControllerTest {
   private ReleaseHistoryService historyService;
   @Autowired
   private PlatformTransactionManager transactions;
+  @MockitoSpyBean
+  private NamespaceRepository namespaceRepository;
+  @MockitoSpyBean
+  private ReleaseRepository releaseRepository;
+  @MockitoSpyBean
+  private ReleaseHistoryRepository historyRepository;
+  @MockitoSpyBean
+  private GrayReleaseRuleRepository ruleRepository;
   @MockitoSpyBean
   private BizConfig bizConfig;
   @MockitoBean
@@ -709,6 +744,556 @@ public class PropertiesRevertTest extends AbstractControllerTest {
     assertThat(releases.getLatest(APP, CLUSTER, NAME).getId()).isEqualTo(first.getId());
   }
 
+  @Test
+  public void deleteLocksNamespaceBeforeDeletingItems() throws Exception {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    save(original);
+    ReleaseDTO release = publish("first");
+    changeMasterValue("2");
+    ItemChangeSets revert = revertTo(release);
+    ItemDTO item = rows().get(0);
+    item.setValue("1");
+    revert.addUpdateItem(item);
+
+    assertWaitsForCommit(() -> {
+      save(revert);
+      assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("1");
+    }, () -> namespaces.delete(APP, CLUSTER, NAME, "owner"));
+    assertThat(namespaces.find(APP, CLUSTER)).extracting(NamespaceDTO::getNamespaceName)
+        .doesNotContain(NAME);
+  }
+
+  @Test
+  public void grayDeletionPublishWaitsForRevertAndReadsRestoredRows() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> revertBranch(edit),
+        () -> inRepeatableRead(() -> deleteGrayKey(edit)));
+    ReleaseDTO latest = releases.getLatest(APP, edit.gray().getClusterName(), NAME);
+    assertThat(latest.getId()).isNotEqualTo(edit.gray().getId());
+    assertThat(latest.getConfigurations()).isEqualTo("{\"flag\":\"on\"}");
+  }
+
+  @Test
+  public void revertRechecksTargetAfterGrayDeletionPublish() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> deleteGrayKey(edit), () -> assertStaleBranchRevertRejected(edit));
+    assertThat(releases.getLatest(APP, edit.gray().getClusterName(), NAME).getConfigurations())
+        .isEqualTo("{\"flag\":\"draft\"}");
+  }
+
+  private void deleteGrayKey(BranchEdit edit) {
+    releases.publish(APP, edit.gray().getClusterName(), NAME, "publisher", "gray deletion", "",
+        false, Set.of("a"));
+  }
+
+  @Test
+  public void legacyRevertRestoresKeyOrderInCurrentCommentSlots() {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("a", "1", "", 1));
+    original.addCreateItem(row("", "", "# keep", 2));
+    original.addCreateItem(row("", "", "", 3));
+    original.addCreateItem(row("b", "2", "", 4));
+    save(original);
+    ReleaseDTO target = publish("legacy");
+    jdbc.update("UPDATE \"ReleaseHistory\" SET OperationContext = '{}' WHERE ReleaseId = ?",
+        target.getId());
+    List<ItemDTO> before = rows();
+    before.get(0).setLineNum(4);
+    before.get(3).setLineNum(1);
+    ItemChangeSets reorder = new ItemChangeSets();
+    reorder.addUpdateItem(before.get(0));
+    reorder.addUpdateItem(before.get(3));
+    save(reorder);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, true);
+
+    save(revertTo(target));
+    assertThat(rows()).extracting(ItemDTO::getId).containsExactly(before.get(0).getId(),
+        before.get(1).getId(), before.get(2).getId(), before.get(3).getId());
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("", "# keep", "", "");
+    assertThat(rows()).extracting(ItemDTO::getLineNum).containsExactly(1, 2, 3, 4);
+    assertThat(namespaces.namespacePublishInfo(APP)).containsEntry(CLUSTER, false);
+  }
+
+  @Test
+  public void movingAnUnchangedValueDoesNotReapplyLowerLimit() {
+    ReleaseDTO target = removeHeaderAfterRelease("long-value");
+    doReturn(3).when(bizConfig).itemValueLengthLimit();
+    assertThatCode(() -> save(revertTo(target))).doesNotThrowAnyException();
+    assertThat(rows()).extracting(ItemDTO::getComment).containsExactly("# header", "");
+    assertThat(rows()).extracting(ItemDTO::getLineNum).containsExactly(1, 2);
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("", "long-value");
+  }
+
+  @Test
+  public void movingAChangedValueStillEnforcesLowerLimit() {
+    ReleaseDTO target = removeHeaderAfterRelease("ok");
+    doReturn(3).when(bizConfig).itemValueLengthLimit();
+    ItemChangeSets revert = revertTo(target);
+    ItemDTO changed = rows().get(0);
+    changed.setValue("long-value");
+    revert.addUpdateItem(changed);
+    BadRequestException error = assertThrows(BadRequestException.class, () -> save(revert));
+    assertThat(error).hasMessageContaining("value too long");
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("ok");
+  }
+
+  private ReleaseDTO removeHeaderAfterRelease(String draftValue) {
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("", "", "# header", 1));
+    original.addCreateItem(row("a", "long-value", "", 2));
+    save(original);
+    ReleaseDTO target = publish("before lowering the limit");
+    List<ItemDTO> before = rows();
+    ItemChangeSets edit = new ItemChangeSets();
+    edit.addDeleteItem(before.get(0));
+    ItemDTO a = before.get(1);
+    a.setLineNum(1);
+    a.setValue(draftValue);
+    edit.addUpdateItem(a);
+    save(edit);
+    return target;
+  }
+
+  @Test
+  public void masterPublishWaitsForBranchRevert() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> revertBranch(edit), () -> publish("third"));
+    assertBranchRelease(edit, "3", "on");
+  }
+
+  @Test
+  public void masterRollbackWaitsForBranchRevert() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> revertBranch(edit),
+        () -> releases.rollback(edit.second().getId(), -1, "publisher"));
+    assertBranchRelease(edit, "1", "on");
+  }
+
+  @Test
+  public void targetedMasterRollbackWaitsForBranchRevert() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> revertBranch(edit),
+        () -> releases.rollback(edit.second().getId(), edit.first().getId(), "publisher"));
+    assertBranchRelease(edit, "1", "on");
+  }
+
+  @Test
+  public void branchRevertRechecksTargetAfterMasterPublish() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> publish("third"), () -> assertStaleBranchRevertRejected(edit));
+    assertBranchRelease(edit, "3", "on");
+  }
+
+  @Test
+  public void branchRevertRechecksTargetAfterMasterRollback() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> releases.rollback(edit.second().getId(), -1, "publisher"),
+        () -> assertStaleBranchRevertRejected(edit));
+    assertBranchRelease(edit, "1", "on");
+  }
+
+  @Test
+  public void branchRevertRechecksTargetAfterTargetedMasterRollback() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(
+        () -> releases.rollback(edit.second().getId(), edit.first().getId(), "publisher"),
+        () -> assertStaleBranchRevertRejected(edit));
+    assertBranchRelease(edit, "1", "on");
+  }
+
+  @Test
+  public void unchangedBranchReleaseStillAllowsRevertAfterMasterPublish() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    changeMasterValue("2");
+    assertWaitsForCommit(() -> publish("unchanged"),
+        () -> inRepeatableRead(() -> revertBranch(edit)));
+    assertThat(releases.getLatest(APP, edit.gray().getClusterName(), NAME).getId())
+        .isEqualTo(edit.gray().getId());
+  }
+
+  private ReleaseDTO publishYml() {
+    jdbc.update("UPDATE \"AppNamespace\" SET Format = 'yml' WHERE AppId = ? AND Name = ?", APP,
+        NAME);
+    ItemChangeSets original = new ItemChangeSets();
+    original.addCreateItem(row("content", "port: 80", "", 1));
+    save(original);
+    return publish("port 80");
+  }
+
+  @Test
+  public void ymlRevertStillAppliesAfterConcurrentPublish() throws Exception {
+    ReleaseDTO first = publishYml();
+    changeMasterValue("port: 81");
+    ItemChangeSets revert = revertTo(first);
+    ItemDTO content = rows().get(0);
+    content.setValue("port: 80");
+    revert.addUpdateItem(content);
+
+    assertThatCode(() -> assertWaitsForCommit(() -> publish("port 81"),
+        () -> inRepeatableRead(() -> save(revert)))).doesNotThrowAnyException();
+
+    ReleaseDTO latest = releases.getLatest(APP, CLUSTER, NAME);
+    assertThat(latest.getId()).isNotEqualTo(first.getId());
+    assertThat(latest.getConfigurations()).isEqualTo("{\"content\":\"port: 81\"}");
+    assertThat(rows()).extracting(ItemDTO::getValue).containsExactly("port: 80");
+  }
+
+  @Test
+  public void masterPublishLocksChildBeforeLookingUpBranches() {
+    BranchEdit edit = prepareBranchEdit();
+    clearInvocations(namespaceRepository);
+    publish("third");
+    assertParentThenChildLocks(edit);
+  }
+
+  @Test
+  public void masterRollbackLocksChildBeforeLookingUpBranches() {
+    BranchEdit edit = prepareBranchEdit();
+    clearInvocations(namespaceRepository);
+    releases.rollback(edit.second().getId(), -1, "publisher");
+    assertParentThenChildLocks(edit);
+  }
+
+  @Test
+  public void targetedRollbackLocksChildBeforeLookingUpBranches() {
+    BranchEdit edit = prepareBranchEdit();
+    clearInvocations(namespaceRepository);
+    releases.rollback(edit.second().getId(), edit.first().getId(), "publisher");
+    assertParentThenChildLocks(edit);
+  }
+
+  private void assertParentThenChildLocks(BranchEdit edit) {
+    // H2 does not expose InnoDB's early snapshot on the non-locking side of a join.
+    InOrder calls = inOrder(namespaceRepository);
+    calls.verify(namespaceRepository).findLockedByAppIdAndClusterNameAndNamespaceName(APP, CLUSTER,
+        NAME);
+    calls.verify(namespaceRepository).findLockedByAppIdAndClusterNameAndNamespaceName(APP,
+        edit.gray().getClusterName(), NAME);
+    calls.verify(namespaceRepository).findByAppIdAndNamespaceNameOrderByIdAsc(APP, NAME);
+  }
+
+  @Test
+  public void publishDoesNotSuspendTheLockHoldingTransaction() {
+    BranchEdit edit = prepareBranchEdit();
+    inRepeatableRead(() -> {
+      save(revertTo(edit.second()));
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void suspend() {
+          throw new AssertionError("publish must not suspend the lock holder");
+        }
+      });
+      changeMasterValue("3");
+      publish("third");
+    });
+    assertBranchRelease(edit, "3", "on");
+  }
+
+  @Test
+  public void masterPublishLocksBranchNotYetVisibleOutsideTheTransaction() {
+    publish("first");
+    inRepeatableRead(() -> {
+      NamespaceDTO branch = branches.createBranch(APP, CLUSTER, NAME, "editor");
+      clearInvocations(namespaceRepository);
+      publish("second");
+      InOrder calls = inOrder(namespaceRepository);
+      calls.verify(namespaceRepository).findLockedByAppIdAndClusterNameAndNamespaceName(APP,
+          CLUSTER, NAME);
+      calls.verify(namespaceRepository).findByAppIdAndNamespaceNameOrderByIdAsc(APP, NAME);
+      calls.verify(namespaceRepository).findLockedByAppIdAndClusterNameAndNamespaceName(APP,
+          branch.getClusterName(), NAME);
+    });
+  }
+
+  @Test
+  public void masterPublishMergesBranchReleaseCommittedWhileWaiting() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(() -> releases.publish(APP, edit.gray().getClusterName(), NAME,
+        "gray update", "", "publisher", false), () -> inRepeatableRead(() -> publish("third")));
+    assertBranchRelease(edit, "3", "draft");
+  }
+
+  @Test
+  public void masterRollbackMergesBranchReleaseCommittedWhileWaiting() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(
+        () -> releases.publish(APP, edit.gray().getClusterName(), NAME, "gray update", "",
+            "publisher", false),
+        () -> inRepeatableRead(() -> releases.rollback(edit.second().getId(), -1, "publisher")));
+    assertBranchRelease(edit, "1", "draft");
+  }
+
+  @Test
+  public void rollbackAndReleaseMessageStillShareOneTransaction() {
+    BranchEdit edit = prepareBranchEdit();
+    doAnswer(invocation -> {
+      assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+      throw new IllegalStateException("test notification failure");
+    }).when(messageSender).sendMessage(anyString(), anyString());
+
+    assertThrows(IllegalStateException.class,
+        () -> releases.rollback(edit.second().getId(), -1, "publisher"));
+    assertThat(releases.getLatest(APP, CLUSTER, NAME).getId()).isEqualTo(edit.second().getId());
+    assertThat(releases.getLatest(APP, edit.gray().getClusterName(), NAME).getId())
+        .isEqualTo(edit.gray().getId());
+  }
+
+  @Test
+  public void rollbackDoesNotSuspendTheLockHoldingTransaction() {
+    BranchEdit edit = prepareBranchEdit();
+    inRepeatableRead(() -> {
+      // The outer transaction already has a connection and a namespace lock.
+      save(revertTo(edit.second()));
+      AtomicBoolean suspended = new AtomicBoolean();
+      TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+        @Override
+        public void suspend() {
+          suspended.set(true);
+        }
+      });
+      releases.rollback(edit.second().getId(), -1, "publisher");
+      assertThat(suspended.get()).as("rollback must not suspend the lock holder").isFalse();
+    });
+    assertBranchRelease(edit, "1", "on");
+  }
+
+  @Test
+  public void targetedRollbackMergesBranchReleaseCommittedWhileWaiting() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    assertWaitsForCommit(
+        () -> releases.publish(APP, edit.gray().getClusterName(), NAME, "gray update", "",
+            "publisher", false),
+        () -> inRepeatableRead(
+            () -> releases.rollback(edit.second().getId(), edit.first().getId(), "publisher")));
+    assertBranchRelease(edit, "1", "draft");
+  }
+
+  @Test
+  public void rollbackStillUsesReleaseWhenHistoryWasPruned() {
+    BranchEdit edit = prepareBranchEdit();
+    jdbc.update("DELETE FROM \"ReleaseHistory\" WHERE ReleaseId = ?", edit.second().getId());
+    inRepeatableRead(() -> releases.rollback(edit.second().getId(), -1, "publisher"));
+    assertBranchRelease(edit, "1", "on");
+  }
+
+  @Test
+  public void rollbackKeepsAnExplicitBranchOverrideEqualToTheOldMaster() throws Exception {
+    BranchEdit edit = prepareBranchEdit();
+    String cluster = edit.gray().getClusterName();
+    ItemDTO override = new ItemDTO("a", "2", "", 2);
+    override.setNamespaceId(namespaces.get(APP, cluster, NAME).getId());
+    ItemChangeSets change = new ItemChangeSets();
+    change.setDataChangeLastModifiedBy("editor");
+    change.addCreateItem(override);
+    itemSets.create(APP, cluster, NAME, change);
+    assertWaitsForCommit(
+        () -> releases.publish(APP, cluster, NAME, "override", "", "publisher", false),
+        () -> inRepeatableRead(() -> releases.rollback(edit.second().getId(), -1, "publisher")));
+    assertBranchRelease(edit, "2", "draft");
+  }
+
+  @Test
+  public void ymlBranchStillInheritsMasterWithoutLockingMergeReads() {
+    publishYml();
+    String cluster = branches.createBranch(APP, CLUSTER, NAME, "editor").getClusterName();
+    releases.publish(APP, cluster, NAME, "inherit", "", "publisher", false);
+    changeMasterValue("port: 81");
+    clearInvocations(releaseRepository, historyRepository, ruleRepository);
+    publish("port 81");
+
+    assertThat(releases.getLatest(APP, cluster, NAME).getConfigurations())
+        .isEqualTo("{\"content\":\"port: 81\"}");
+    assertThat(usesCurrentRead(releaseRepository)).isFalse();
+    assertThat(usesCurrentRead(historyRepository)).isFalse();
+    assertThat(usesCurrentRead(ruleRepository)).isFalse();
+  }
+
+  @Test
+  public void publishMergesFirstGrayReleaseCreatedAfterBranchLookup() throws Exception {
+    assertLateBranchMerge(false);
+  }
+
+  @Test
+  public void rollbackMergesFirstGrayReleaseCreatedAfterBranchLookup() throws Exception {
+    assertLateBranchMerge(true);
+  }
+
+  private void assertLateBranchMerge(boolean rollback) throws Exception {
+    ItemChangeSets initial = new ItemChangeSets();
+    initial.addCreateItem(row("a", "1", "", 1));
+    initial.addCreateItem(row("pin", "1", "", 2));
+    save(initial);
+    publish("first");
+    updateMasterRows("2");
+    ReleaseDTO second = publish("second");
+    updateMasterRows("3");
+
+    // Pause after the real (empty) routing lookup, before the parent locking read.
+    CountDownLatch routed = new CountDownLatch(1);
+    CountDownLatch grayReady = new CountDownLatch(1);
+    var delegate = mockingDetails(namespaceRepository).getMockCreationSettings().getDefaultAnswer();
+    doAnswer(call -> {
+      routed.countDown();
+      assertThat(grayReady.await(10, TimeUnit.SECONDS)).isTrue();
+      return delegate.answer(call);
+    }).when(namespaceRepository).findLockedByAppIdAndClusterNameAndNamespaceName(APP, CLUSTER,
+        NAME);
+
+    CompletableFuture<Void> master = CompletableFuture.runAsync(() -> inRepeatableRead(() -> {
+      if (rollback) {
+        releases.rollback(second.getId(), -1, "publisher");
+      } else {
+        publish("third");
+      }
+    }));
+
+    String cluster;
+    ReleaseDTO firstGray;
+    try {
+      assertThat(routed.await(5, TimeUnit.SECONDS)).isTrue();
+      NamespaceDTO branch = branches.createBranch(APP, CLUSTER, NAME, "editor");
+      cluster = branch.getClusterName();
+      ItemChangeSets changes = new ItemChangeSets();
+      changes.setDataChangeLastModifiedBy("editor");
+      ItemDTO flag = new ItemDTO("flag", "draft", "", 1);
+      flag.setNamespaceId(branch.getId());
+      changes.addCreateItem(flag);
+      // The override equals the old master, so it can only be identified from the history.
+      ItemDTO pin = new ItemDTO("pin", "2", "", 2);
+      pin.setNamespaceId(branch.getId());
+      changes.addCreateItem(pin);
+      itemSets.create(APP, cluster, NAME, changes);
+
+      firstGray = new TransactionTemplate(transactions).execute(status -> {
+        GrayReleaseRuleDTO rule = new GrayReleaseRuleDTO(APP, CLUSTER, NAME, cluster);
+        rule.addRuleItem(new GrayReleaseRuleItemDTO("canary", Set.of("*"), Set.of()));
+        rule.setDataChangeCreatedBy("editor");
+        rule.setDataChangeLastModifiedBy("editor");
+        branches.updateBranchGrayRules(APP, CLUSTER, NAME, cluster, rule);
+        ReleaseDTO gray = releases.publish(APP, cluster, NAME, "gray", "", "publisher", false);
+        clearInvocations(releaseRepository, historyRepository, ruleRepository);
+        grayReady.countDown();
+        assertWaitingForNamespaceLock(master);
+        return gray;
+      });
+    } finally {
+      grayReady.countDown();
+    }
+    master.get(5, TimeUnit.SECONDS);
+
+    // H2 can see the commit even with an ordinary read. Check the lock mode of the actual calls.
+    assertThat(usesCurrentRead(releaseRepository)).as("active branch release").isTrue();
+    assertThat(usesCurrentRead(historyRepository)).as("branch overrides").isTrue();
+    assertThat(usesCurrentRead(ruleRepository)).as("gray rule").isTrue();
+
+    ReleaseDTO merged = releases.getLatest(APP, cluster, NAME);
+    assertThat(merged.getId()).isNotEqualTo(firstGray.getId());
+    assertThat(merged.getConfigurations())
+        .isEqualTo("{\"a\":\"" + (rollback ? "1" : "3") + "\",\"pin\":\"2\",\"flag\":\"draft\"}");
+    int operation = rollback ? ReleaseOperation.MATER_ROLLBACK_MERGE_TO_GRAY
+        : ReleaseOperation.MASTER_NORMAL_RELEASE_MERGE_TO_GRAY;
+    assertThat(historyService
+        .findByReleaseIdAndOperation(merged.getId(), operation, PageRequest.of(0, 1)).getContent())
+        .extracting(ReleaseHistory::getPreviousReleaseId).containsExactly(firstGray.getId());
+    GrayReleaseRuleDTO rule = branches.findBranchGrayRules(APP, CLUSTER, NAME, cluster);
+    assertThat(rule).isNotNull();
+    assertThat(rule.getReleaseId()).isEqualTo(merged.getId());
+    assertThat(rule.getRuleItems()).extracting(GrayReleaseRuleItemDTO::getClientAppId)
+        .containsExactly("canary");
+  }
+
+  private boolean usesCurrentRead(Object repository) {
+    return mockingDetails(repository).getInvocations().stream()
+        .map(call -> call.getMethod().getAnnotation(Lock.class))
+        .anyMatch(lock -> lock != null && lock.value() == LockModeType.PESSIMISTIC_READ);
+  }
+
+  private void updateMasterRows(String value) {
+    ItemChangeSets changes = new ItemChangeSets();
+    for (ItemDTO item : rows()) {
+      item.setValue(value);
+      changes.addUpdateItem(item);
+    }
+    save(changes);
+  }
+
+  private record BranchEdit(ReleaseDTO first, ReleaseDTO second, ReleaseDTO gray,
+      ItemChangeSets revert) {}
+
+  private BranchEdit prepareBranchEdit() {
+    ItemChangeSets initial = new ItemChangeSets();
+    initial.addCreateItem(row("a", "1", "", 1));
+    save(initial);
+    ReleaseDTO first = publish("first");
+    changeMasterValue("2");
+    ReleaseDTO second = publish("second");
+    changeMasterValue("3");
+
+    NamespaceDTO branch = branches.createBranch(APP, CLUSTER, NAME, "editor");
+    String cluster = branch.getClusterName();
+    ItemDTO flag = new ItemDTO("flag", "on", "", 1);
+    flag.setNamespaceId(branch.getId());
+    ItemChangeSets original = new ItemChangeSets();
+    original.setDataChangeLastModifiedBy("editor");
+    original.addCreateItem(flag);
+    itemSets.create(APP, cluster, NAME, original);
+    ReleaseDTO gray = releases.publish(APP, cluster, NAME, "gray", "", "publisher", false);
+    assertThat(gray.getConfigurations()).isEqualTo("{\"a\":\"2\",\"flag\":\"on\"}");
+
+    ItemChangeSets draft = new ItemChangeSets();
+    draft.setDataChangeLastModifiedBy("editor");
+    ItemDTO current = items.findItems(APP, cluster, NAME).get(0);
+    current.setValue("draft");
+    draft.addUpdateItem(current);
+    itemSets.create(APP, cluster, NAME, draft);
+    ItemChangeSets revert = revertTo(gray);
+    revert.setDataChangeLastModifiedBy("editor");
+    current.setValue("on");
+    revert.addUpdateItem(current);
+    return new BranchEdit(first, second, gray, revert);
+  }
+
+  private void changeMasterValue(String value) {
+    ItemChangeSets edit = new ItemChangeSets();
+    ItemDTO a = rows().get(0);
+    a.setValue(value);
+    edit.addUpdateItem(a);
+    save(edit);
+  }
+
+  private void revertBranch(BranchEdit edit) {
+    itemSets.create(APP, edit.gray().getClusterName(), NAME, edit.revert());
+    assertThat(items.findItems(APP, edit.gray().getClusterName(), NAME))
+        .extracting(ItemDTO::getValue).containsExactly("on");
+  }
+
+  private void assertStaleBranchRevertRejected(BranchEdit edit) {
+    BadRequestException error =
+        assertThrows(BadRequestException.class, () -> inRepeatableRead(() -> revertBranch(edit)));
+    assertThat(error).hasMessageContaining("active release has changed");
+    assertThat(items.findItems(APP, edit.gray().getClusterName(), NAME))
+        .extracting(ItemDTO::getValue).containsExactly("draft");
+  }
+
+  private void assertBranchRelease(BranchEdit edit, String master, String flag) {
+    ReleaseDTO latest = releases.getLatest(APP, edit.gray().getClusterName(), NAME);
+    assertThat(latest.getId()).isNotEqualTo(edit.gray().getId());
+    assertThat(latest.getConfigurations())
+        .isEqualTo("{\"a\":\"" + master + "\",\"flag\":\"" + flag + "\"}");
+  }
+
+  private void inRepeatableRead(Runnable writer) {
+    TransactionTemplate transaction = new TransactionTemplate(transactions);
+    transaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    transaction.executeWithoutResult(status -> {
+      Integer isolation =
+          jdbc.execute((ConnectionCallback<Integer>) Connection::getTransactionIsolation);
+      assertThat(isolation).isEqualTo(Connection.TRANSACTION_REPEATABLE_READ);
+      writer.run();
+    });
+  }
+
   private void assertStaleRevertRejected(ReleaseDTO target) {
     BadRequestException error =
         assertThrows(BadRequestException.class, () -> save(revertTo(target)));
@@ -725,18 +1310,22 @@ public class PropertiesRevertTest extends AbstractControllerTest {
     try {
       firstWriter.run();
       second = CompletableFuture.runAsync(secondWriter);
-      // Observe the actual H2 lock wait on this transaction's connection. A delayed worker
-      // cannot satisfy this condition just by starting or by exceeding a fixed timeout.
-      await().pollInSameThread().pollInterval(10, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS)
-          .until(() -> second.isDone() || jdbc.queryForObject(
-              "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = SESSION_ID() "
-                  + "AND UPPER(EXECUTING_STATEMENT) LIKE '%NAMESPACE%FOR UPDATE%'",
-              Integer.class) > 0);
-      assertThat(second).as("writer must wait for the namespace lock until commit").isNotDone();
+      assertWaitingForNamespaceLock(second);
     } finally {
       transactions.commit(first);
     }
     second.get(5, TimeUnit.SECONDS);
+  }
+
+  private void assertWaitingForNamespaceLock(CompletableFuture<Void> second) {
+    // Observe the actual H2 lock wait on this transaction's connection. A delayed worker
+    // cannot satisfy this condition just by starting or by exceeding a fixed timeout.
+    await().pollInSameThread().pollInterval(10, TimeUnit.MILLISECONDS).atMost(5, TimeUnit.SECONDS)
+        .until(() -> second.isDone() || jdbc.queryForObject(
+            "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE BLOCKER_ID = SESSION_ID() "
+                + "AND UPPER(EXECUTING_STATEMENT) LIKE '%NAMESPACE%FOR UPDATE%'",
+            Integer.class) > 0);
+    assertThat(second).as("writer must wait for the namespace lock until commit").isNotDone();
   }
 
   private ReleaseDTO publishAndRemoveTrailingComment() {
