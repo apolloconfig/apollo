@@ -16,7 +16,7 @@
  */
 /** navbar */
 directive_module.directive('apollonav',
-    function ($compile, $window, $translate, $http, toastr, AppUtil, AppService, EnvService,
+    function ($compile, $window, $rootScope, $translate, $http, toastr, AppUtil, AppService, EnvService,
         UserService, CommonService, PermissionService) {
         return {
             restrict: 'E',
@@ -135,46 +135,105 @@ directive_module.directive('apollonav',
                     $translate.use(lang)
                 }
 
+                function extractLocationParam(name) {
+                    var sources = [$window.location.hash || '', $window.location.search || ''];
+                    var pattern = new RegExp('(?:^|[#?&/])' + name + '=([^&#?/]+)', 'i');
+                    for (var i = 0; i < sources.length; i++) {
+                        var match = sources[i].match(pattern);
+                        if (match && match[1]) {
+                            try {
+                                var decoded = decodeURIComponent(match[1]);
+                                if (decoded) {
+                                    return decoded;
+                                }
+                            } catch (e) {
+                                // Ignore malformed URI encoding
+                            }
+                        }
+                    }
+                    return '';
+                }
+
+                var initialClusterKey = null;
                 function computeModernUiUrl() {
                     var baseUrl = AppUtil.prefixPath() + '/v2/';
                     if (($window.location.href || '').indexOf('config.html') === -1) {
                         return baseUrl;
                     }
-                    var sources = [$window.location.hash || '', $window.location.search || ''];
-                    for (var i = 0; i < sources.length; i++) {
-                        var appIdMatch = sources[i].match(/(?:^|[#?&/])appid=([^&#?/]+)/i);
-                        if (appIdMatch && appIdMatch[1]) {
-                            try {
-                                var decodedAppId = decodeURIComponent(appIdMatch[1]);
-                                if (decodedAppId) {
-                                    return baseUrl + '#/apps/' + encodeURIComponent(decodedAppId);
-                                }
-                            } catch (e) {
-                                // Keep default /v2/ URL on malformed parameter
-                            }
-                        }
+                    var pageCtx = ($rootScope && $rootScope.pageContext) ? $rootScope.pageContext : null;
+                    var urlAppId = extractLocationParam('appid');
+                    var appId = urlAppId || (pageCtx && pageCtx.appId) || '';
+                    if (!appId) {
+                        return baseUrl;
                     }
-                    return baseUrl;
+
+                    var ctxMatchesApp = !!(pageCtx && (!pageCtx.appId || pageCtx.appId === appId));
+                    var storedCtx = null;
+                    try {
+                        var rawStored = $window.sessionStorage && $window.sessionStorage.getItem(appId);
+                        if (rawStored) {
+                            storedCtx = JSON.parse(rawStored);
+                        }
+                    } catch (e) {
+                        storedCtx = null;
+                    }
+
+                    var urlEnv = extractLocationParam('env');
+                    var urlCluster = extractLocationParam('cluster');
+                    var urlNamespace = extractLocationParam('namespace');
+
+                    var env = (ctxMatchesApp && pageCtx.env) || urlEnv || (storedCtx && storedCtx.env) || '';
+                    var cluster = (ctxMatchesApp && pageCtx.clusterName) || urlCluster || (storedCtx && storedCtx.cluster) || '';
+                    var currentClusterKey = env + '::' + cluster;
+                    if (initialClusterKey === null && (env || cluster)) {
+                        initialClusterKey = currentClusterKey;
+                    }
+
+                    var namespace = urlNamespace;
+                    if (!namespace && ctxMatchesApp && pageCtx.namespaceName
+                        && (initialClusterKey === null || currentClusterKey === initialClusterKey)) {
+                        namespace = pageCtx.namespaceName;
+                    }
+
+                    var queryParts = [];
+                    if (env) {
+                        queryParts.push('env=' + encodeURIComponent(env));
+                    }
+                    if (cluster) {
+                        queryParts.push('cluster=' + encodeURIComponent(cluster));
+                    }
+                    if (namespace) {
+                        queryParts.push('namespace=' + encodeURIComponent(namespace));
+                    }
+                    return baseUrl + '#/apps/' + encodeURIComponent(appId)
+                        + (queryParts.length ? '?' + queryParts.join('&') : '');
+                }
+
+                function updateModernUiUrl() {
+                    scope.modernUiUrl = computeModernUiUrl();
                 }
 
                 scope.modernUiAvailable = false;
                 scope.modernUiUrl = computeModernUiUrl();
                 var onHashChange = function () {
-                    scope.$evalAsync(function () {
-                        scope.modernUiUrl = computeModernUiUrl();
-                    });
+                    scope.$applyAsync(updateModernUiUrl);
                 };
-                scope.$on('$locationChangeSuccess', function () {
-                    scope.modernUiUrl = computeModernUiUrl();
-                });
+                scope.$on('$locationChangeSuccess', updateModernUiUrl);
+                var unwatchPageContext = $rootScope.$watchGroup(
+                    ['pageContext.appId', 'pageContext.env', 'pageContext.clusterName', 'pageContext.namespaceName'],
+                    updateModernUiUrl
+                );
                 $window.addEventListener('hashchange', onHashChange);
                 scope.$on('$destroy', function () {
                     $window.removeEventListener('hashchange', onHashChange);
+                    if (unwatchPageContext) {
+                        unwatchPageContext();
+                    }
                 });
 
                 $http.get(AppUtil.prefixPath() + '/v2/available').then(function (res) {
                     if (res && res.data && res.data.available === true) {
-                        scope.modernUiUrl = computeModernUiUrl();
+                        updateModernUiUrl();
                         scope.modernUiAvailable = true;
                     }
                 }, function () {});

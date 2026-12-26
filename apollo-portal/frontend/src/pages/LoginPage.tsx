@@ -24,6 +24,7 @@ import {
   getPortalEntryUrl,
   loadPrefixPath,
   loadSignInCsrfToken,
+  savePostLoginHash,
 } from '@/api/client';
 import { ApolloLogo } from '@/components/ApolloLogo';
 import { ThemeLangControls } from '@/components/ThemeLangControls';
@@ -73,6 +74,8 @@ export function LoginPage({
   }, []);
 
   useEffect(() => {
+    // Preserve deep #hash fragments carried across 302 redirects into /v2/signin#/apps/...
+    savePostLoginHash(window.location.hash);
     void initSecurity();
   }, [initSecurity]);
 

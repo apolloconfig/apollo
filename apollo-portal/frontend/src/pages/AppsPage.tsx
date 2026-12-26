@@ -26,6 +26,7 @@ import {
 } from '@ant-design/icons';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Alert,
   App as AntdApp,
   Button,
   Empty,
@@ -44,6 +45,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { addFavorite, fetchAllApps, fetchFavorites, fetchMyApps, removeFavorite } from '@/api/apps';
 import { fetchPublicAppNamespaces } from '@/api/phase2';
+import { invalidateFavorites, queryKeys } from '@/api/queryKeys';
 import type { FavoriteDTO, OpenAppDTO, OpenAppNamespaceDTO, OpenUserInfoDTO } from '@/api/types';
 import { getFormatBadgeColor } from '@/utils/format';
 
@@ -51,13 +53,14 @@ type AppTab = 'all' | 'mine' | 'favorites' | 'public-namespaces';
 
 interface AppsPageProps {
   currentUser?: OpenUserInfoDTO;
+  canCreateApp?: boolean;
   onOpenCreateApp: () => void;
 }
 
 const REMOTE_PAGE_SIZE = 200;
 const GRID_PAGE_SIZE = 60;
 
-export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
+export function AppsPage({ currentUser, canCreateApp = true, onOpenCreateApp }: AppsPageProps) {
   const { t } = useTranslation();
   const { message } = AntdApp.useApp();
   const queryClient = useQueryClient();
@@ -70,30 +73,36 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
   const {
     data: allApps = [],
     isLoading: allLoading,
+    isError: allError,
+    error: allErrObj,
     refetch: refetchAll,
   } = useQuery({
-    queryKey: ['apps', 'all'],
+    queryKey: queryKeys.appsAll(),
     queryFn: fetchAllApps,
   });
 
   const {
     data: publicNamespaces = [],
     isLoading: publicNsLoading,
+    isError: publicNsError,
+    error: publicNsErrObj,
     refetch: refetchPublicNs,
   } = useQuery({
-    queryKey: ['public-appnamespaces'],
+    queryKey: queryKeys.publicAppNamespaces(),
     queryFn: fetchPublicAppNamespaces,
   });
 
   const {
     data: myAppsPages,
     isLoading: mineLoading,
+    isError: mineError,
+    error: mineErrObj,
     hasNextPage: hasMoreMyApps,
     isFetchingNextPage: fetchingMoreMyApps,
     fetchNextPage: fetchMoreMyApps,
     refetch: refetchMine,
   } = useInfiniteQuery({
-    queryKey: ['apps', 'mine'],
+    queryKey: queryKeys.appsMine(),
     queryFn: ({ pageParam }) => fetchMyApps(pageParam, REMOTE_PAGE_SIZE),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) =>
@@ -103,12 +112,14 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
   const {
     data: favPages,
     isLoading: favLoading,
+    isError: favError,
+    error: favErrObj,
     hasNextPage: hasMoreFavs,
     isFetchingNextPage: fetchingMoreFavs,
     fetchNextPage: fetchMoreFavs,
     refetch: refetchFavs,
   } = useInfiniteQuery({
-    queryKey: ['favorites-infinite', currentUser?.userId],
+    queryKey: queryKeys.favoritesInfinite(currentUser?.userId),
     queryFn: ({ pageParam }) => fetchFavorites(currentUser!.userId, pageParam, REMOTE_PAGE_SIZE),
     initialPageParam: 0,
     getNextPageParam: (lastPage, allPages) =>
@@ -141,8 +152,7 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
     onSuccess: (result) => {
       if (!result) return;
       message.success(result.added ? t('apps.favoriteAdded') : t('apps.favoriteRemoved'));
-      void queryClient.invalidateQueries({ queryKey: ['favorites'] });
-      void queryClient.invalidateQueries({ queryKey: ['favorites-infinite'] });
+      void invalidateFavorites(queryClient, currentUser?.userId);
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -214,7 +224,7 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
     void refetchMine();
     void refetchFavs();
     void refetchPublicNs();
-    void queryClient.invalidateQueries({ queryKey: ['favorites', currentUser?.userId] });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.favorites(currentUser?.userId) });
   };
 
   const publicNamespaceColumns: ColumnsType<OpenAppNamespaceDTO> = [
@@ -336,14 +346,17 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
           <Button icon={<ReloadOutlined />} onClick={handleRefresh}>
             {t('common.refresh')}
           </Button>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={onOpenCreateApp}
-            data-testid="create-app-btn"
-          >
-            {t('apps.createApp')}
-          </Button>
+          <Tooltip title={!canCreateApp ? t('apps.noCreatePermission') : undefined}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              disabled={!canCreateApp}
+              onClick={onOpenCreateApp}
+              data-testid="create-app-btn"
+            >
+              {t('apps.createApp')}
+            </Button>
+          </Tooltip>
         </div>
       </div>
 
@@ -410,36 +423,89 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
       </div>
 
       {/* Public Namespaces Table OR Apps Grid */}
-      {activeTab === 'public-namespaces' ? (
-        <div
-          className="apollo-surface rounded-xl overflow-hidden"
-          data-testid="public-namespaces-table"
-        >
-          <Table<OpenAppNamespaceDTO>
-            className="apollo-config-table"
-            tableLayout="fixed"
-            rowKey={(ns) => `${ns.appId}::${ns.name}`}
-            loading={publicNsLoading}
-            columns={publicNamespaceColumns}
-            dataSource={filteredPublicNamespaces}
-            size="middle"
-            pagination={{
-              pageSize: 30,
-              showSizeChanger: true,
-              hideOnSinglePage: filteredPublicNamespaces.length <= 30,
-            }}
-            locale={{
-              emptyText: (
-                <div className="py-10">
-                  <Empty
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description={t('apps.emptyPublicNamespaces')}
-                  />
-                </div>
-              ),
-            }}
+      {activeTab === 'public-namespaces' && publicNsError && (
+        <Alert
+          type="error"
+          showIcon
+          className="mb-4"
+          title={t('errors.loadDataFailed')}
+          description={
+            publicNsErrObj instanceof Error ? publicNsErrObj.message : t('errors.requestFailed')
+          }
+          action={
+            <Button size="small" onClick={() => void refetchPublicNs()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="apps-public-ns-error-alert"
+        />
+      )}
+
+      {activeTab !== 'public-namespaces' &&
+        ((activeTab === 'all' && allError) ||
+          (activeTab === 'mine' && mineError) ||
+          (activeTab === 'favorites' && (favError || allError))) && (
+          <Alert
+            type="error"
+            showIcon
+            className="mb-4"
+            title={t('errors.loadAppsFailed')}
+            description={
+              (activeTab === 'mine'
+                ? mineErrObj
+                : activeTab === 'favorites'
+                  ? (favErrObj ?? allErrObj)
+                  : allErrObj) instanceof Error
+                ? (
+                    (activeTab === 'mine'
+                      ? mineErrObj
+                      : activeTab === 'favorites'
+                        ? (favErrObj ?? allErrObj)
+                        : allErrObj) as Error
+                  ).message
+                : t('errors.requestFailed')
+            }
+            action={
+              <Button size="small" onClick={handleRefresh}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="apps-load-error-alert"
           />
-        </div>
+        )}
+
+      {activeTab === 'public-namespaces' ? (
+        publicNsError && publicNamespaces.length === 0 ? null : (
+          <div
+            className="apollo-surface rounded-xl overflow-hidden"
+            data-testid="public-namespaces-table"
+          >
+            <Table<OpenAppNamespaceDTO>
+              className="apollo-config-table"
+              tableLayout="fixed"
+              rowKey={(ns) => `${ns.appId}::${ns.name}`}
+              loading={publicNsLoading}
+              columns={publicNamespaceColumns}
+              dataSource={filteredPublicNamespaces}
+              size="middle"
+              pagination={{
+                pageSize: 30,
+                showSizeChanger: true,
+                hideOnSinglePage: filteredPublicNamespaces.length <= 30,
+              }}
+              locale={{
+                emptyText: (
+                  <div className="py-10">
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description={t('apps.emptyPublicNamespaces')}
+                    />
+                  </div>
+                ),
+              }}
+            />
+          </div>
+        )
       ) : isLoading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {[1, 2, 3, 4, 5, 6].map((idx) => (
@@ -448,12 +514,18 @@ export function AppsPage({ currentUser, onOpenCreateApp }: AppsPageProps) {
             </div>
           ))}
         </div>
-      ) : displayedApps.length === 0 ? (
+      ) : displayedApps.length === 0 &&
+        ((activeTab === 'all' && allError) ||
+          (activeTab === 'mine' && mineError) ||
+          (activeTab === 'favorites' && (favError || allError))) ? null : displayedApps.length ===
+        0 ? (
         <div className="apollo-surface rounded-xl py-16">
           <Empty description={emptyMessage}>
-            <Button type="primary" icon={<PlusOutlined />} onClick={onOpenCreateApp}>
-              {t('apps.createApp')}
-            </Button>
+            {canCreateApp && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={onOpenCreateApp}>
+                {t('apps.createApp')}
+              </Button>
+            )}
           </Empty>
         </div>
       ) : (

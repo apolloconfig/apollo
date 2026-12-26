@@ -50,6 +50,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { createItem, deleteItem, updateItem } from '@/api/config';
 import { fetchAssociatedPublicNamespace } from '@/api/phase2';
+import { queryKeys } from '@/api/queryKeys';
 import type { ItemType, OpenItemDTO, OpenNamespaceDTO, OpenUserInfoDTO } from '@/api/types';
 import { getVisibleTableItems, isPropertiesFormat } from '@/utils/format';
 
@@ -138,7 +139,7 @@ export function ConfigTableTab({
   const isLinkedNamespace = Boolean(namespace.isPublic && parentAppId && parentAppId !== appId);
 
   const { data: parentNamespace } = useQuery({
-    queryKey: ['associated-public-ns', env, appId, clusterName, namespace.namespaceName],
+    queryKey: queryKeys.associatedPublicNs(env, appId, clusterName, namespace.namespaceName),
     queryFn: () =>
       fetchAssociatedPublicNamespace({
         env,

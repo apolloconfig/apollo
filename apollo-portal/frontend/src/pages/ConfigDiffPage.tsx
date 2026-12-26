@@ -42,6 +42,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { fetchEnvClusterInfo } from '@/api/config';
 import { fetchNamespacesMeta, fetchSingleNamespace } from '@/api/phase2';
+import { queryKeys } from '@/api/queryKeys';
 import type { OpenEnvClusterInfo, OpenNamespaceDTO } from '@/api/types';
 import { MonacoDiffViewer } from '@/components/MonacoConfigEditor';
 import type { ThemePreset } from '@/theme/presets';
@@ -115,8 +116,14 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
   const [showComments, setShowComments] = useState(false);
   const [keyFilter, setKeyFilter] = useState('');
 
-  const { data: envClusters = EMPTY_ENV_CLUSTERS, isLoading: envLoading } = useQuery({
-    queryKey: ['env-cluster-info', appId],
+  const {
+    data: envClusters = EMPTY_ENV_CLUSTERS,
+    isLoading: envLoading,
+    isError: envError,
+    error: envErrObj,
+    refetch: refetchEnvClusters,
+  } = useQuery({
+    queryKey: queryKeys.envClusterInfo(appId),
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId),
   });
@@ -137,18 +144,24 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
     return pairs;
   }, [envClusters]);
 
-  // Populate sensible defaults once cluster list loads
+  const unhealthyEnvs = useMemo(() => envClusters.filter((ec) => ec.code !== 200), [envClusters]);
+  const unhealthyEnvSet = useMemo(
+    () => new Set(unhealthyEnvs.map((ec) => ec.env)),
+    [unhealthyEnvs],
+  );
+
+  // Populate sensible defaults once cluster list loads (never clobber an env currently in outage)
   useEffect(() => {
     if (clusterPairs.length === 0) return;
     setLeft((prev) => {
-      if (prev.env && prev.cluster) return prev;
+      if (prev.env && (prev.cluster || unhealthyEnvSet.has(prev.env))) return prev;
       const first =
         clusterPairs.find((p) => p.env === initialEnv && p.cluster === initialCluster) ??
         clusterPairs[0];
       return { ...prev, env: first.env, cluster: first.cluster };
     });
     setRight((prev) => {
-      if (prev.env && prev.cluster) return prev;
+      if (prev.env && (prev.cluster || unhealthyEnvSet.has(prev.env))) return prev;
       const second =
         clusterPairs.find(
           (p) =>
@@ -159,30 +172,52 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
         ) ?? clusterPairs[0];
       return { ...prev, env: second.env, cluster: second.cluster };
     });
-  }, [clusterPairs, initialEnv, initialCluster]);
+  }, [clusterPairs, unhealthyEnvSet, initialEnv, initialCluster]);
 
-  const { data: leftNamespaces = EMPTY_NAMESPACES } = useQuery({
-    queryKey: ['ns-meta', left.env, appId, left.cluster],
+  const leftNamespacesQuery = useQuery({
+    queryKey: queryKeys.nsMeta(left.env, appId, left.cluster),
     queryFn: () => fetchNamespacesMeta(left.env, appId, left.cluster),
     enabled: Boolean(appId && left.env && left.cluster),
   });
+  const leftNamespaces = leftNamespacesQuery.data ?? EMPTY_NAMESPACES;
 
-  const { data: rightNamespaces = EMPTY_NAMESPACES } = useQuery({
-    queryKey: ['ns-meta', right.env, appId, right.cluster],
+  const rightNamespacesQuery = useQuery({
+    queryKey: queryKeys.nsMeta(right.env, appId, right.cluster),
     queryFn: () => fetchNamespacesMeta(right.env, appId, right.cluster),
     enabled: Boolean(appId && right.env && right.cluster),
   });
+  const rightNamespaces = rightNamespacesQuery.data ?? EMPTY_NAMESPACES;
 
   useEffect(() => {
+    if (
+      leftNamespacesQuery.isPending ||
+      leftNamespacesQuery.isFetching ||
+      leftNamespacesQuery.isError
+    ) {
+      return;
+    }
     if (
       leftNamespaces.length > 0 &&
       !leftNamespaces.some((n) => n.namespaceName === left.namespace)
     ) {
       setLeft((prev) => ({ ...prev, namespace: leftNamespaces[0].namespaceName }));
     }
-  }, [leftNamespaces, left.namespace]);
+  }, [
+    leftNamespaces,
+    left.namespace,
+    leftNamespacesQuery.isPending,
+    leftNamespacesQuery.isFetching,
+    leftNamespacesQuery.isError,
+  ]);
 
   useEffect(() => {
+    if (
+      rightNamespacesQuery.isPending ||
+      rightNamespacesQuery.isFetching ||
+      rightNamespacesQuery.isError
+    ) {
+      return;
+    }
     if (
       rightNamespaces.length > 0 &&
       !rightNamespaces.some((n) => n.namespaceName === right.namespace)
@@ -193,10 +228,17 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
         namespace: sameAsLeft?.namespaceName ?? rightNamespaces[0].namespaceName,
       }));
     }
-  }, [rightNamespaces, right.namespace, left.namespace]);
+  }, [
+    rightNamespaces,
+    right.namespace,
+    left.namespace,
+    rightNamespacesQuery.isPending,
+    rightNamespacesQuery.isFetching,
+    rightNamespacesQuery.isError,
+  ]);
 
-  const { data: leftNsDetail, isLoading: leftLoading } = useQuery({
-    queryKey: ['single-ns', left.env, appId, left.cluster, left.namespace],
+  const leftNsDetailQuery = useQuery({
+    queryKey: queryKeys.singleNs(left.env, appId, left.cluster, left.namespace),
     queryFn: () =>
       fetchSingleNamespace({
         env: left.env,
@@ -206,9 +248,10 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
       }),
     enabled: Boolean(appId && left.env && left.cluster && left.namespace),
   });
+  const leftNsDetail = leftNsDetailQuery.data;
 
-  const { data: rightNsDetail, isLoading: rightLoading } = useQuery({
-    queryKey: ['single-ns', right.env, appId, right.cluster, right.namespace],
+  const rightNsDetailQuery = useQuery({
+    queryKey: queryKeys.singleNs(right.env, appId, right.cluster, right.namespace),
     queryFn: () =>
       fetchSingleNamespace({
         env: right.env,
@@ -218,6 +261,7 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
       }),
     enabled: Boolean(appId && right.env && right.cluster && right.namespace),
   });
+  const rightNsDetail = rightNsDetailQuery.data;
 
   const allDiffRows = useMemo<KeyDiffRow[]>(() => {
     const leftMap = new Map<string, { value: string; comment?: string }>();
@@ -339,7 +383,39 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
     },
   ];
 
-  const isLoading = envLoading || leftLoading || rightLoading;
+  const isLoading =
+    envLoading ||
+    leftNamespacesQuery.isFetching ||
+    rightNamespacesQuery.isFetching ||
+    leftNsDetailQuery.isLoading ||
+    leftNsDetailQuery.isFetching ||
+    rightNsDetailQuery.isLoading ||
+    rightNsDetailQuery.isFetching;
+
+  const leftReadFailed = leftNamespacesQuery.isError || leftNsDetailQuery.isError;
+  const rightReadFailed = rightNamespacesQuery.isError || rightNsDetailQuery.isError;
+  const failedSideLabels: string[] = [];
+  if (leftReadFailed) {
+    failedSideLabels.push(
+      `${t('diffPage.leftTarget')} (${left.env || '-'}/${left.cluster || '-'}/${left.namespace || '-'})`,
+    );
+  }
+  if (rightReadFailed) {
+    failedSideLabels.push(
+      `${t('diffPage.rightTarget')} (${right.env || '-'}/${right.cluster || '-'}/${right.namespace || '-'})`,
+    );
+  }
+  const hasReadError = failedSideLabels.length > 0;
+  const readErrorDetails = [
+    leftNamespacesQuery.error,
+    leftNsDetailQuery.error,
+    rightNamespacesQuery.error,
+    rightNsDetailQuery.error,
+  ]
+    .filter((err): err is Error => err instanceof Error && Boolean(err.message))
+    .map((err) => err.message)
+    .join('; ');
+
   const isAnyConfigHidden = Boolean(
     leftNsDetail?.extendInfo?.isConfigHidden || rightNsDetail?.extendInfo?.isConfigHidden,
   );
@@ -370,7 +446,7 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
           </Typography.Text>
         </div>
 
-        {!isAnyConfigHidden && (
+        {!isAnyConfigHidden && !hasReadError && (
           <Space>
             <Tag className="apollo-mono m-0">
               {t('diffPage.summaryTotal', { count: allDiffRows.length })}
@@ -520,7 +596,82 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
           </Space>
         </div>
 
-        {isAnyConfigHidden ? (
+        {unhealthyEnvs.length > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            title={t('errors.loadDataFailed')}
+            description={unhealthyEnvs
+              .map((ec) => `${ec.env}: ${ec.message || `HTTP ${ec.code}`}`)
+              .join('; ')}
+            action={
+              <Button
+                size="small"
+                onClick={() => void refetchEnvClusters()}
+                data-testid="diff-env-outage-retry-btn"
+              >
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="diff-env-outage-alert"
+          />
+        )}
+
+        {envError && clusterPairs.length > 0 && (
+          <Alert
+            type="error"
+            showIcon
+            title={t('errors.loadDataFailed')}
+            description={envErrObj instanceof Error ? envErrObj.message : t('errors.requestFailed')}
+            action={
+              <Button size="small" onClick={() => void refetchEnvClusters()}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="diff-env-error-alert"
+          />
+        )}
+
+        {envError && clusterPairs.length === 0 ? (
+          <Alert
+            type="error"
+            showIcon
+            title={t('errors.loadDataFailed')}
+            description={envErrObj instanceof Error ? envErrObj.message : t('errors.requestFailed')}
+            action={
+              <Button size="small" onClick={() => void refetchEnvClusters()}>
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="diff-env-error-alert"
+          />
+        ) : hasReadError ? (
+          <Alert
+            type="error"
+            showIcon
+            data-testid="diff-read-error"
+            title={t('diffPage.readErrorTitle', { targets: failedSideLabels.join(', ') })}
+            description={
+              readErrorDetails
+                ? `${t('diffPage.readErrorDesc')} (${readErrorDetails})`
+                : t('diffPage.readErrorDesc')
+            }
+            action={
+              <Button
+                size="small"
+                data-testid="diff-retry-btn"
+                onClick={() => {
+                  if (leftNamespacesQuery.isError) void leftNamespacesQuery.refetch();
+                  if (rightNamespacesQuery.isError) void rightNamespacesQuery.refetch();
+                  if (leftNsDetailQuery.isError) void leftNsDetailQuery.refetch();
+                  if (rightNsDetailQuery.isError) void rightNsDetailQuery.refetch();
+                }}
+              >
+                {t('errors.retryBtn')}
+              </Button>
+            }
+          />
+        ) : isAnyConfigHidden ? (
           <Alert type="warning" showIcon title={t('workbench.configHiddenDesc')} />
         ) : isLoading ? (
           <Skeleton active paragraph={{ rows: 6 }} />

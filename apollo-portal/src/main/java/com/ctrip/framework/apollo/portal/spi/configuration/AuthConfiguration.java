@@ -622,20 +622,12 @@ public class AuthConfiguration {
       http.oauth2Client(Customizer.withDefaults());
       http.logout(configure -> {
         configure.logoutRequestMatcher(LOGOUT_REQUEST_MATCHER);
-        OidcClientInitiatedLogoutSuccessHandler legacyLogoutSuccessHandler =
+        OidcClientInitiatedLogoutSuccessHandler oidcLogoutSuccessHandler =
             new OidcClientInitiatedLogoutSuccessHandler(this.clientRegistrationRepository);
-        legacyLogoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}");
-        OidcClientInitiatedLogoutSuccessHandler modernUiLogoutSuccessHandler =
-            new OidcClientInitiatedLogoutSuccessHandler(this.clientRegistrationRepository);
-        modernUiLogoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}/v2/");
-        modernUiLogoutSuccessHandler.setDefaultTargetUrl("/v2/");
-        configure.logoutSuccessHandler((request, response, authentication) -> {
-          if (isModernUiAuthRequest(request)) {
-            modernUiLogoutSuccessHandler.onLogoutSuccess(request, response, authentication);
-            return;
-          }
-          legacyLogoutSuccessHandler.onLogoutSuccess(request, response, authentication);
-        });
+        // Reuse the existing registered OIDC post_logout_redirect_uri ({baseUrl}) for both
+        // legacy /user/logout and /v2/logout so strict IdP allowlists never reject /v2/logout.
+        oidcLogoutSuccessHandler.setPostLogoutRedirectUri("{baseUrl}");
+        configure.logoutSuccessHandler(oidcLogoutSuccessHandler);
       });
       // make jwt optional
       String jwtIssuerUri = this.oauth2ResourceServerProperties.getJwt().getIssuerUri();

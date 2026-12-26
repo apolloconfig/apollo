@@ -95,6 +95,7 @@ export function publishGrayRelease(params: {
   releaseTitle: string;
   releaseComment?: string;
   isEmergencyPublish?: boolean;
+  grayDelKeys?: string[];
 }): Promise<OpenReleaseDTO> {
   const {
     env,
@@ -105,15 +106,19 @@ export function publishGrayRelease(params: {
     releaseTitle,
     releaseComment,
     isEmergencyPublish,
+    grayDelKeys,
   } = params;
+  const hasGrayDelKeys = Boolean(grayDelKeys && grayDelKeys.length > 0);
+  const endpoint = hasGrayDelKeys ? 'gray-del-releases' : 'releases';
   return apiRequest<OpenReleaseDTO>(
-    `/openapi/v1/envs/${encodeURIComponent(env)}/apps/${encodeURIComponent(appId)}/clusters/${encodeURIComponent(clusterName)}/namespaces/${encodeURIComponent(namespaceName)}/branches/${encodeURIComponent(branchName)}/releases`,
+    `/openapi/v1/envs/${encodeURIComponent(env)}/apps/${encodeURIComponent(appId)}/clusters/${encodeURIComponent(clusterName)}/namespaces/${encodeURIComponent(namespaceName)}/branches/${encodeURIComponent(branchName)}/${endpoint}`,
     {
       method: 'POST',
       body: {
         releaseTitle,
         releaseComment: releaseComment ?? '',
         isEmergencyPublish: Boolean(isEmergencyPublish),
+        ...(hasGrayDelKeys ? { grayDelKeys } : {}),
       },
     },
   );

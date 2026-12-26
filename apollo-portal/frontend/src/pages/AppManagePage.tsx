@@ -89,6 +89,7 @@ import {
   updateApp,
 } from '@/api/governance';
 import { fetchNamespacesMeta } from '@/api/phase2';
+import { invalidateAppMetadata, invalidateAppTopology, queryKeys } from '@/api/queryKeys';
 import type { OpenAppDTO, OpenUserInfoDTO } from '@/api/types';
 
 const GLOBAL_ENV_VALUE = '__GLOBAL__';
@@ -209,12 +210,14 @@ function UserSearchSelect({
 function AppSettingsTab({
   appId,
   appDetail,
+  appDetailError,
   operator,
   canEditApp,
   canCreateMissingEnv,
 }: {
   appId: string;
   appDetail?: OpenAppDTO;
+  appDetailError: boolean;
   operator: string;
   canEditApp: boolean;
   canCreateMissingEnv: boolean;
@@ -224,20 +227,28 @@ function AppSettingsTab({
   const { token } = theme.useToken();
   const queryClient = useQueryClient();
   const [form] = Form.useForm<AppSettingsFormValues>();
-  const [creatingEnv, setCreatingEnv] = useState<string | null>(null);
-  const [creatingAll, setCreatingAll] = useState(false);
 
-  const { data: organizations = [], isLoading: orgsLoading } = useQuery({
-    queryKey: ['organizations'],
+  const {
+    data: organizations = [],
+    isLoading: orgsLoading,
+    isError: orgsError,
+    error: orgsErrObj,
+    refetch: refetchOrganizations,
+  } = useQuery({
+    queryKey: queryKeys.organizations(),
     queryFn: fetchOrganizations,
   });
+
+  const canSaveAppSettings = canEditApp && Boolean(appDetail) && !appDetailError && !orgsError;
 
   const {
     data: missEnvsRaw = [],
     isLoading: missEnvsLoading,
+    isError: missEnvsError,
+    error: missEnvsErrObj,
     refetch: refetchMissEnvs,
   } = useQuery({
-    queryKey: ['miss-envs', appId],
+    queryKey: queryKeys.missEnvs(appId),
     queryFn: () => fetchMissEnvs(appId),
     enabled: Boolean(appId),
   });
@@ -279,12 +290,15 @@ function AppSettingsTab({
 
   const updateMutation = useMutation({
     mutationFn: async (values: AppSettingsFormValues) => {
+      if (!appDetail || appDetailError || orgsError) {
+        throw new Error(t('errors.loadDataFailed'));
+      }
       const org = organizations.find((o) => o.orgId === values.orgId);
       const payload: OpenAppUpdatePayload = {
         appId,
         name: values.name.trim(),
         orgId: org?.orgId ?? values.orgId,
-        orgName: org?.orgName ?? appDetail?.orgName ?? values.orgId,
+        orgName: org?.orgName ?? appDetail.orgName ?? values.orgId,
         ownerName: values.ownerName.trim(),
         ownerEmail: values.ownerEmail?.trim() || undefined,
       };
@@ -292,11 +306,12 @@ function AppSettingsTab({
     },
     onSuccess: () => {
       message.success(t('governance.settings.updateSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['app-detail', appId] });
-      void queryClient.invalidateQueries({ queryKey: ['apps'] });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: () => {
+      void invalidateAppMetadata(queryClient, appId);
     },
   });
 
@@ -327,49 +342,39 @@ function AppSettingsTab({
     };
   };
 
-  const handleCreateSingleMissingEnv = async (env: string) => {
-    setCreatingEnv(env);
-    try {
-      await createAppInEnv(env, buildCurrentAppPayload(), operator);
+  const createSingleMissingEnvMutation = useMutation({
+    mutationFn: (env: string) => createAppInEnv(env, buildCurrentAppPayload(), operator),
+    onSuccess: (_, env) => {
       message.success(t('governance.settings.createEnvSuccess', { env }));
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['miss-envs', appId] }),
-        queryClient.invalidateQueries({ queryKey: ['env-cluster-info', appId] }),
-      ]);
-    } catch (err) {
-      message.error((err as Error).message || t('errors.requestFailed'));
-    } finally {
-      setCreatingEnv(null);
-    }
-  };
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: () => {
+      void invalidateAppTopology(queryClient, { appId });
+    },
+  });
 
-  const handleCreateAllMissingEnvs = async () => {
-    if (missingEnvs.length === 0) return;
-    setCreatingAll(true);
-    const payload = buildCurrentAppPayload();
-    let createdCount = 0;
-    try {
-      for (const env of missingEnvs) {
+  const createAllMissingEnvsMutation = useMutation({
+    mutationFn: async (envsToCreate: string[]) => {
+      const payload = buildCurrentAppPayload();
+      let createdCount = 0;
+      for (const env of envsToCreate) {
         await createAppInEnv(env, payload, operator);
         createdCount += 1;
       }
+      return createdCount;
+    },
+    onSuccess: (createdCount) => {
       message.success(t('governance.settings.createAllEnvSuccess', { count: createdCount }));
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['miss-envs', appId] }),
-        queryClient.invalidateQueries({ queryKey: ['env-cluster-info', appId] }),
-      ]);
-    } catch (err) {
-      message.error((err as Error).message || t('errors.requestFailed'));
-      if (createdCount > 0) {
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ['miss-envs', appId] }),
-          queryClient.invalidateQueries({ queryKey: ['env-cluster-info', appId] }),
-        ]);
-      }
-    } finally {
-      setCreatingAll(false);
-    }
-  };
+    },
+    onError: (err: Error) => {
+      message.error(err.message || t('errors.requestFailed'));
+    },
+    onSettled: () => {
+      void invalidateAppTopology(queryClient, { appId });
+    },
+  });
 
   return (
     <Space orientation="vertical" size="middle" style={{ width: '100%' }}>
@@ -379,6 +384,21 @@ function AppSettingsTab({
           showIcon
           title={t('governance.noPermissionSettingsNotice')}
           data-testid="app-settings-readonly-alert"
+        />
+      )}
+
+      {orgsError && (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={orgsErrObj instanceof Error ? orgsErrObj.message : t('errors.requestFailed')}
+          action={
+            <Button size="small" onClick={() => void refetchOrganizations()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="app-settings-orgs-error-alert"
         />
       )}
 
@@ -466,7 +486,7 @@ function AppSettingsTab({
                 htmlType="submit"
                 icon={<SaveOutlined />}
                 loading={updateMutation.isPending}
-                disabled={!canEditApp}
+                disabled={!canSaveAppSettings}
                 data-testid="app-settings-save-btn"
               >
                 {t('governance.settings.saveButton')}
@@ -505,9 +525,9 @@ function AppSettingsTab({
                 type="primary"
                 size="small"
                 icon={<ThunderboltOutlined />}
-                loading={creatingAll}
-                disabled={!canCreateMissingEnv || creatingEnv !== null}
-                onClick={() => void handleCreateAllMissingEnvs()}
+                loading={createAllMissingEnvsMutation.isPending}
+                disabled={!canCreateMissingEnv || createSingleMissingEnvMutation.isPending}
+                onClick={() => createAllMissingEnvsMutation.mutate(missingEnvs)}
                 data-testid="create-all-miss-envs-btn"
               >
                 {t('governance.settings.createAllMissingBtn', { count: missingEnvs.length })}
@@ -543,7 +563,25 @@ function AppSettingsTab({
           <Skeleton active paragraph={{ rows: 2 }} />
         ) : (
           <Space orientation="vertical" size="small" style={{ width: '100%' }}>
-            {missingEnvs.length === 0 ? (
+            {missEnvsError && (
+              <Alert
+                type="error"
+                showIcon
+                title={t('errors.loadDataFailed')}
+                description={
+                  missEnvsErrObj instanceof Error
+                    ? missEnvsErrObj.message
+                    : t('errors.requestFailed')
+                }
+                action={
+                  <Button size="small" onClick={() => void refetchMissEnvs()}>
+                    {t('errors.retryBtn')}
+                  </Button>
+                }
+                data-testid="miss-envs-error-alert"
+              />
+            )}
+            {missEnvsError && missEnvsRaw.length === 0 ? null : missingEnvs.length === 0 ? (
               <Alert
                 type="success"
                 showIcon
@@ -586,9 +624,12 @@ function AppSettingsTab({
                         type="primary"
                         size="small"
                         icon={<PlusOutlined />}
-                        disabled={!canCreateMissingEnv || creatingAll}
-                        loading={creatingEnv === env}
-                        onClick={() => void handleCreateSingleMissingEnv(env)}
+                        disabled={!canCreateMissingEnv || createAllMissingEnvsMutation.isPending}
+                        loading={
+                          createSingleMissingEnvMutation.isPending &&
+                          createSingleMissingEnvMutation.variables === env
+                        }
+                        onClick={() => createSingleMissingEnvMutation.mutate(env)}
                         data-testid={`create-miss-env-${env}`}
                       >
                         {t('governance.settings.createInEnvBtn', { env })}
@@ -658,7 +699,7 @@ function AppMastersTab({
     error,
     refetch,
   } = useQuery({
-    queryKey: ['app-role-users', appId],
+    queryKey: queryKeys.appRoleUsers(appId),
     queryFn: () => fetchAppRoleUsers(appId),
     enabled: Boolean(appId),
     retry: false,
@@ -673,7 +714,7 @@ function AppMastersTab({
     onSuccess: (_, userId) => {
       message.success(t('governance.masters.assignSuccess', { userId }));
       setSelectedUserId(undefined);
-      void queryClient.invalidateQueries({ queryKey: ['app-role-users', appId] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.appRoleUsers(appId) });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -684,7 +725,7 @@ function AppMastersTab({
     mutationFn: (userId: string) => removeAppMaster(appId, userId, operator),
     onSuccess: (_, userId) => {
       message.success(t('governance.masters.removeSuccess', { userId }));
-      void queryClient.invalidateQueries({ queryKey: ['app-role-users', appId] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.appRoleUsers(appId) });
     },
     onError: (err: Error) => {
       message.error(err.message || t('errors.requestFailed'));
@@ -1121,14 +1162,17 @@ function NamespaceClusterPermissionsTab({
     data: envClusters = [],
     isLoading: envClustersLoading,
     isPending: envClustersPending,
+    isError: envClustersError,
+    error: envClustersErrObj,
+    refetch: refetchEnvClusters,
   } = useQuery({
-    queryKey: ['env-cluster-info', appId],
+    queryKey: queryKeys.envClusterInfo(appId),
     queryFn: () => fetchEnvClusterInfo(appId),
     enabled: Boolean(appId && hasAssignRolePermission),
   });
 
   const { data: allEnvs = [] } = useQuery({
-    queryKey: ['envs'],
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
     enabled: Boolean(hasAssignRolePermission),
   });
@@ -1137,8 +1181,11 @@ function NamespaceClusterPermissionsTab({
     data: appNamespaces = [],
     isLoading: appNamespacesLoading,
     isPending: appNamespacesPending,
+    isError: appNamespacesError,
+    error: appNamespacesErrObj,
+    refetch: refetchAppNamespaces,
   } = useQuery({
-    queryKey: ['app-namespaces', appId],
+    queryKey: queryKeys.appNamespaces(appId),
     queryFn: () => fetchAppNamespaces(appId),
     enabled: Boolean(appId && hasAssignRolePermission),
   });
@@ -1147,10 +1194,28 @@ function NamespaceClusterPermissionsTab({
     () => envClusters.filter((ec) => ec.code === 200),
     [envClusters],
   );
+  const unhealthyEnvEntries = useMemo(
+    () => envClusters.filter((ec) => ec.code !== 200),
+    [envClusters],
+  );
+  const relevantUnhealthyEnvs = useMemo(
+    () =>
+      selectedEnv === GLOBAL_ENV_VALUE
+        ? unhealthyEnvEntries
+        : unhealthyEnvEntries.filter((ec) => ec.env === selectedEnv),
+    [unhealthyEnvEntries, selectedEnv],
+  );
+  const selectedClusterEnvOutage = useMemo(
+    () => unhealthyEnvEntries.find((ec) => ec.env === selectedClusterEnv),
+    [unhealthyEnvEntries, selectedClusterEnv],
+  );
 
   const envList = useMemo(() => {
     const set = new Set<string>();
     for (const ec of activeEnvEntries) {
+      set.add(ec.env);
+    }
+    for (const ec of unhealthyEnvEntries) {
       set.add(ec.env);
     }
     for (const env of allEnvs) {
@@ -1160,9 +1225,10 @@ function NamespaceClusterPermissionsTab({
       set.add(selectedEnv);
     }
     return Array.from(set);
-  }, [activeEnvEntries, allEnvs, selectedEnv]);
+  }, [activeEnvEntries, unhealthyEnvEntries, allEnvs, selectedEnv]);
 
   useEffect(() => {
+    if (selectedClusterEnvOutage) return;
     if (activeEnvEntries.length === 0) return;
     if (!selectedClusterEnv || !activeEnvEntries.some((e) => e.env === selectedClusterEnv)) {
       const firstEnv = activeEnvEntries[0];
@@ -1173,7 +1239,7 @@ function NamespaceClusterPermissionsTab({
         '';
       setSelectedCluster(defCluster);
     }
-  }, [activeEnvEntries, selectedClusterEnv]);
+  }, [activeEnvEntries, selectedClusterEnv, selectedClusterEnvOutage]);
 
   const clustersInSelectedEnv = useMemo(() => {
     const entry = activeEnvEntries.find((e) => e.env === selectedClusterEnv);
@@ -1226,12 +1292,21 @@ function NamespaceClusterPermissionsTab({
 
   const clusterNamespaceQueries = useQueries({
     queries: targetClusterPairs.map(({ env, cluster }) => ({
-      queryKey: ['ns-meta', env, appId, cluster],
+      queryKey: queryKeys.nsMeta(env, appId, cluster),
       queryFn: () => fetchNamespacesMeta(env, appId, cluster),
       enabled: Boolean(hasAssignRolePermission && appId && env && cluster),
       retry: false,
     })),
   });
+
+  const failedClusterQueries = targetClusterPairs
+    .map((pair, idx) => ({ pair, query: clusterNamespaceQueries[idx] }))
+    .filter((entry) => entry.query?.isError);
+  const hasClusterReadError = failedClusterQueries.length > 0;
+  const hasRelevantEnvOutage =
+    scopeMode === 'cluster' ? Boolean(selectedClusterEnvOutage) : relevantUnhealthyEnvs.length > 0;
+  const hasNamespaceListError =
+    envClustersError || appNamespacesError || hasClusterReadError || hasRelevantEnvOutage;
 
   const namespacesPending =
     permLoading ||
@@ -1253,7 +1328,7 @@ function NamespaceClusterPermissionsTab({
         if (ns.namespaceName) names.add(ns.namespaceName);
       }
     }
-    if (namespacesPending && selectedNamespace) {
+    if ((namespacesPending || hasNamespaceListError) && selectedNamespace) {
       names.add(selectedNamespace);
     }
     if (names.size === 0) {
@@ -1262,17 +1337,24 @@ function NamespaceClusterPermissionsTab({
     return Array.from(names)
       .sort((a, b) => (a === 'application' ? -1 : b === 'application' ? 1 : a.localeCompare(b)))
       .map((name) => ({ value: name, label: name }));
-  }, [appNamespaces, clusterNamespaceQueries, namespacesPending, selectedNamespace]);
+  }, [
+    appNamespaces,
+    clusterNamespaceQueries,
+    namespacesPending,
+    hasNamespaceListError,
+    selectedNamespace,
+  ]);
 
   useEffect(() => {
-    if (namespacesPending) return;
+    // Fail-closed: NEVER reset selectedNamespace while queries are pending or any cluster failed!
+    if (namespacesPending || hasNamespaceListError) return;
     if (
       namespaceOptions.length > 0 &&
       !namespaceOptions.some((opt) => opt.value === selectedNamespace)
     ) {
       setSelectedNamespace(namespaceOptions[0].value);
     }
-  }, [namespaceOptions, selectedNamespace, namespacesPending]);
+  }, [namespaceOptions, selectedNamespace, namespacesPending, hasNamespaceListError]);
 
   // Queries for Role Users (ONLY enabled when hasAssignRolePermission === true!)
   const isGlobalNs = scopeMode === 'namespace' && selectedEnv === GLOBAL_ENV_VALUE;
@@ -1280,14 +1362,14 @@ function NamespaceClusterPermissionsTab({
   const isClusterScope = scopeMode === 'cluster';
 
   const globalNsRolesQuery = useQuery({
-    queryKey: ['ns-role-users', appId, selectedNamespace],
+    queryKey: queryKeys.nsRoleUsers(appId, selectedNamespace),
     queryFn: () => fetchNamespaceRoleUsers(appId, selectedNamespace),
     enabled: Boolean(hasAssignRolePermission && isGlobalNs && appId && selectedNamespace),
     retry: false,
   });
 
   const envNsRolesQuery = useQuery({
-    queryKey: ['env-ns-role-users', appId, selectedEnv, selectedNamespace],
+    queryKey: queryKeys.envNsRoleUsers(appId, selectedEnv, selectedNamespace),
     queryFn: () => fetchEnvNamespaceRoleUsers(appId, selectedEnv, selectedNamespace),
     enabled: Boolean(
       hasAssignRolePermission && isEnvNs && appId && selectedEnv && selectedNamespace,
@@ -1296,7 +1378,7 @@ function NamespaceClusterPermissionsTab({
   });
 
   const clusterRolesQuery = useQuery({
-    queryKey: ['cluster-role-users', appId, selectedClusterEnv, selectedCluster],
+    queryKey: queryKeys.clusterRoleUsers(appId, selectedClusterEnv, selectedCluster),
     queryFn: () => fetchClusterRoleUsers(appId, selectedClusterEnv, selectedCluster),
     enabled: Boolean(
       hasAssignRolePermission && isClusterScope && appId && selectedClusterEnv && selectedCluster,
@@ -1307,15 +1389,15 @@ function NamespaceClusterPermissionsTab({
   const invalidateCurrentRoleQuery = () => {
     if (isGlobalNs) {
       void queryClient.invalidateQueries({
-        queryKey: ['ns-role-users', appId, selectedNamespace],
+        queryKey: queryKeys.nsRoleUsers(appId, selectedNamespace),
       });
     } else if (isEnvNs) {
       void queryClient.invalidateQueries({
-        queryKey: ['env-ns-role-users', appId, selectedEnv, selectedNamespace],
+        queryKey: queryKeys.envNsRoleUsers(appId, selectedEnv, selectedNamespace),
       });
     } else {
       void queryClient.invalidateQueries({
-        queryKey: ['cluster-role-users', appId, selectedClusterEnv, selectedCluster],
+        queryKey: queryKeys.clusterRoleUsers(appId, selectedClusterEnv, selectedCluster),
       });
     }
   };
@@ -1325,9 +1407,11 @@ function NamespaceClusterPermissionsTab({
     mutationFn: () => initNamespaceRoles(appId, selectedNamespace, operator),
     onSuccess: () => {
       message.success(t('governance.permissions.initRolesSuccess'));
-      void queryClient.invalidateQueries({ queryKey: ['ns-role-users', appId, selectedNamespace] });
       void queryClient.invalidateQueries({
-        queryKey: ['env-ns-role-users', appId, selectedEnv, selectedNamespace],
+        queryKey: queryKeys.nsRoleUsers(appId, selectedNamespace),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.envNsRoleUsers(appId, selectedEnv, selectedNamespace),
       });
     },
     onError: (err: Error) => {
@@ -1340,7 +1424,7 @@ function NamespaceClusterPermissionsTab({
     onSuccess: () => {
       message.success(t('governance.permissions.initRolesSuccess'));
       void queryClient.invalidateQueries({
-        queryKey: ['cluster-role-users', appId, selectedClusterEnv, selectedCluster],
+        queryKey: queryKeys.clusterRoleUsers(appId, selectedClusterEnv, selectedCluster),
       });
     },
     onError: (err: Error) => {
@@ -1564,7 +1648,17 @@ function NamespaceClusterPermissionsTab({
                     setSelectedCluster(nextCluster);
                   }}
                   style={{ minWidth: 160 }}
-                  options={activeEnvEntries.map((e) => ({ value: e.env, label: e.env }))}
+                  options={[
+                    ...activeEnvEntries.map((e) => ({ value: e.env, label: e.env })),
+                    ...(selectedClusterEnvOutage
+                      ? [
+                          {
+                            value: selectedClusterEnvOutage.env,
+                            label: selectedClusterEnvOutage.env,
+                          },
+                        ]
+                      : []),
+                  ]}
                   data-testid="permissions-cluster-env-select"
                 />
               </Space>
@@ -1597,6 +1691,66 @@ function NamespaceClusterPermissionsTab({
           )}
         </Space>
       </Card>
+
+      {hasNamespaceListError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="permissions-cluster-read-error-alert"
+          title={
+            hasClusterReadError
+              ? failedClusterQueries
+                  .map(({ pair }) =>
+                    t('errors.clusterNamespacesReadError', {
+                      env: pair.env,
+                      cluster: pair.cluster,
+                    }),
+                  )
+                  .join(' ')
+              : t('errors.loadDataFailed')
+          }
+          description={
+            [
+              envClustersError && envClustersErrObj instanceof Error
+                ? envClustersErrObj.message
+                : null,
+              appNamespacesError && appNamespacesErrObj instanceof Error
+                ? appNamespacesErrObj.message
+                : null,
+              ...failedClusterQueries.map(({ pair, query }) =>
+                query.error instanceof Error
+                  ? `${pair.env}/${pair.cluster}: ${query.error.message}`
+                  : `${pair.env}/${pair.cluster}: ${t('errors.requestFailed')}`,
+              ),
+              ...(scopeMode === 'cluster' && selectedClusterEnvOutage
+                ? [
+                    `${selectedClusterEnvOutage.env}: ${selectedClusterEnvOutage.message || `HTTP ${selectedClusterEnvOutage.code}`}`,
+                  ]
+                : relevantUnhealthyEnvs.map(
+                    (ec) => `${ec.env}: ${ec.message || `HTTP ${ec.code}`}`,
+                  )),
+            ]
+              .filter(Boolean)
+              .join('; ') || undefined
+          }
+          action={
+            <Button
+              size="small"
+              loading={namespacesLoading}
+              onClick={() => {
+                if (envClustersError || hasRelevantEnvOutage) void refetchEnvClusters();
+                if (appNamespacesError) void refetchAppNamespaces();
+                for (const { query } of failedClusterQueries) {
+                  void query.refetch();
+                }
+              }}
+              data-testid="permissions-cluster-read-retry-btn"
+            >
+              {t('errors.retryBtn')}
+            </Button>
+          }
+        />
+      )}
 
       {isClusterScope && (!selectedClusterEnv || !selectedCluster) ? (
         <Card>
@@ -1788,45 +1942,51 @@ export function AppManagePage({ currentUser: currentUserProp }: AppManagePagePro
   }, [appId, initialEnvParam, initialClusterParam, initialNamespaceParam]);
 
   const { data: fetchedUser } = useQuery({
-    queryKey: ['current-user'],
+    queryKey: queryKeys.currentUser(),
     queryFn: fetchCurrentUser,
     enabled: !currentUserProp,
   });
   const currentUser = currentUserProp ?? fetchedUser;
   const operator = currentUser?.userId ?? '';
 
-  const { data: appDetail, isLoading: appLoading } = useQuery({
-    queryKey: ['app-detail', appId],
+  const {
+    data: appDetail,
+    isLoading: appLoading,
+    isError: appDetailError,
+    error: appDetailErrObj,
+    refetch: refetchAppDetail,
+  } = useQuery({
+    queryKey: queryKeys.app(appId),
     queryFn: () => fetchAppDetail(appId),
     enabled: Boolean(appId),
   });
 
   const { data: rootPerm, isLoading: rootPermLoading } = useQuery({
-    queryKey: ['perm-root', operator],
+    queryKey: queryKeys.permRoot(operator),
     queryFn: () => checkRootPermission(operator),
     enabled: Boolean(operator),
   });
 
   const { data: assignRolePerm, isLoading: assignRoleLoading } = useQuery({
-    queryKey: ['perm-app-assign-role', appId, operator],
+    queryKey: queryKeys.permApp(appId, 'AssignRole', operator),
     queryFn: () => checkAppPermission(appId, 'AssignRole', operator),
     enabled: Boolean(appId && operator),
   });
 
   const { data: manageMasterPerm } = useQuery({
-    queryKey: ['perm-app-manage-master', appId, operator],
+    queryKey: queryKeys.permApp(appId, 'ManageAppMaster', operator),
     queryFn: () => checkAppPermission(appId, 'ManageAppMaster', operator),
     enabled: Boolean(appId && operator),
   });
 
   const { data: manageMasterLimit } = useQuery({
-    queryKey: ['system-manage-app-master-enabled'],
+    queryKey: queryKeys.manageAppMasterEnabled(),
     queryFn: fetchManageAppMasterEnabled,
     enabled: Boolean(operator),
   });
 
   const { data: createAppPerm } = useQuery({
-    queryKey: ['perm-create-app', operator],
+    queryKey: queryKeys.permCreateApp(operator),
     queryFn: () => checkCreateApplicationPermission(operator),
     enabled: Boolean(operator),
   });
@@ -1916,10 +2076,42 @@ export function AppManagePage({ currentUser: currentUserProp }: AppManagePagePro
         </div>
       </Card>
 
+      {appDetailError && appDetail && (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={
+            appDetailErrObj instanceof Error ? appDetailErrObj.message : t('errors.requestFailed')
+          }
+          action={
+            <Button size="small" onClick={() => void refetchAppDetail()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="app-manage-load-error-alert"
+        />
+      )}
+
       {appLoading ? (
         <Card>
           <Skeleton active paragraph={{ rows: 6 }} />
         </Card>
+      ) : appDetailError && !appDetail ? (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={
+            appDetailErrObj instanceof Error ? appDetailErrObj.message : t('errors.requestFailed')
+          }
+          action={
+            <Button size="small" onClick={() => void refetchAppDetail()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="app-manage-load-error-alert"
+        />
       ) : (
         <Tabs
           activeKey={activeTab}
@@ -1940,6 +2132,7 @@ export function AppManagePage({ currentUser: currentUserProp }: AppManagePagePro
                 <AppSettingsTab
                   appId={appId}
                   appDetail={appDetail}
+                  appDetailError={appDetailError}
                   operator={operator}
                   canEditApp={canEditApp}
                   canCreateMissingEnv={canCreateMissingEnv}

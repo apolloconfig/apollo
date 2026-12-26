@@ -54,6 +54,7 @@ import dayjs from 'dayjs';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { checkRootPermission } from '@/api/auth';
+import { queryKeys } from '@/api/queryKeys';
 import {
   type ApolloAuditLogDataInfluenceDTO,
   type ApolloAuditLogDetailsDTO,
@@ -271,14 +272,20 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
   const [historyTarget, setHistoryTarget] = useState<FieldHistoryTarget | null>(null);
 
   // Step 1: Always check audit properties FIRST
-  const { data: auditProps, isLoading: auditPropsLoading } = useQuery({
-    queryKey: ['audit-properties'],
+  const {
+    data: auditProps,
+    isLoading: auditPropsLoading,
+    isError: auditPropsError,
+    error: auditPropsErrObj,
+    refetch: refetchAuditProps,
+  } = useQuery({
+    queryKey: queryKeys.auditProperties(),
     queryFn: fetchAuditProperties,
     enabled: Boolean(currentUser?.userId),
   });
 
   const { data: rootPerm, isLoading: permLoading } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });
@@ -293,9 +300,11 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
     data: auditLogs = [],
     isLoading: logsLoading,
     isFetching: logsFetching,
+    isError: logsError,
+    error: logsErrObj,
     refetch: refetchLogs,
   } = useQuery({
-    queryKey: ['audit-logs', activeQuery],
+    queryKey: queryKeys.auditLogs(activeQuery),
     queryFn: async () => {
       if (activeQuery.mode === 'search') {
         return searchAuditLogs(activeQuery.searchQuery, activeQuery.page, activeQuery.size);
@@ -323,9 +332,11 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
     data: entityInfluences = [],
     isLoading: entityInfluencesLoading,
     isFetching: entityInfluencesFetching,
+    isError: entityInfluencesError,
+    error: entityInfluencesErrObj,
     refetch: refetchEntityInfluences,
   } = useQuery({
-    queryKey: ['audit-entity-influences', activeQuery],
+    queryKey: queryKeys.auditEntityInfluences(activeQuery),
     queryFn: () =>
       fetchAuditDataInfluencesByField({
         entityName: activeQuery.entityName,
@@ -341,13 +352,13 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
   });
 
   const { data: traceDetails = [], isLoading: traceLoading } = useQuery({
-    queryKey: ['audit-trace', selectedTraceId],
+    queryKey: queryKeys.auditTrace(selectedTraceId ?? undefined),
     queryFn: () => fetchAuditTraceDetails(selectedTraceId!),
     enabled: canQueryLogs && Boolean(selectedTraceId),
   });
 
   const { data: fieldHistory = [], isLoading: fieldHistoryLoading } = useQuery({
-    queryKey: ['audit-field-history', historyTarget],
+    queryKey: queryKeys.auditFieldHistory(historyTarget),
     queryFn: () =>
       fetchAuditDataInfluencesByField({
         entityName: historyTarget!.entityName,
@@ -919,6 +930,43 @@ export function AuditLogsPage({ currentUser }: AuditLogsPageProps) {
       </div>
 
       {/* Results Table */}
+      {(auditPropsError || (isEntityMode ? entityInfluencesError : logsError)) && (
+        <Alert
+          type="error"
+          showIcon
+          title={t('errors.loadDataFailed')}
+          description={
+            (auditPropsError
+              ? auditPropsErrObj
+              : isEntityMode
+                ? entityInfluencesErrObj
+                : logsErrObj) instanceof Error
+              ? (
+                  (auditPropsError
+                    ? auditPropsErrObj
+                    : isEntityMode
+                      ? entityInfluencesErrObj
+                      : logsErrObj) as Error
+                ).message
+              : t('errors.requestFailed')
+          }
+          action={
+            <Button
+              size="small"
+              onClick={() => {
+                if (auditPropsError) void refetchAuditProps();
+                else if (isEntityMode) void refetchEntityInfluences();
+                else void refetchLogs();
+              }}
+              data-testid="audit-load-error-retry-btn"
+            >
+              {t('errors.retryBtn')}
+            </Button>
+          }
+          data-testid="audit-load-error-alert"
+        />
+      )}
+
       <div className="apollo-surface rounded-xl p-4 flex flex-col gap-3">
         {isEntityMode ? (
           <Table<ApolloAuditLogDataInfluenceDTO>

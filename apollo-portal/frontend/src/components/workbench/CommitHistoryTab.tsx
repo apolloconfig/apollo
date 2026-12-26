@@ -25,6 +25,7 @@ import dayjs from 'dayjs';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fetchNamespaceCommits } from '@/api/phase2';
+import { queryKeys } from '@/api/queryKeys';
 import type { CommitChangeSets, CommitDTO, ConfigFormat } from '@/api/types';
 import { isPropertiesFormat } from '@/utils/format';
 
@@ -82,9 +83,11 @@ export function CommitHistoryTab({
     data: firstPageCommits,
     isLoading,
     isFetching,
+    isError: commitsError,
+    error: commitsErrorObj,
     refetch,
   } = useQuery({
-    queryKey: ['namespace-commits', env, appId, clusterName, namespaceName, appliedKey, 0],
+    queryKey: queryKeys.namespaceCommits(env, appId, clusterName, namespaceName, appliedKey, 0),
     queryFn: () =>
       fetchNamespaceCommits({
         appId,
@@ -177,12 +180,29 @@ export function CommitHistoryTab({
         </Button>
       </div>
 
+      {commitsError && (
+        <Alert
+          type="error"
+          showIcon
+          data-testid="commit-history-error-alert"
+          title={t('errors.loadDataFailed')}
+          description={commitsErrorObj instanceof Error ? commitsErrorObj.message : undefined}
+          action={
+            <Button size="small" loading={isFetching} onClick={() => void refetch()}>
+              {t('errors.retryBtn')}
+            </Button>
+          }
+        />
+      )}
+
       {isLoading ? (
         <Skeleton active paragraph={{ rows: 5 }} />
       ) : allCommits.length === 0 ? (
-        <div className="py-10">
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('commits.empty')} />
-        </div>
+        commitsError ? null : (
+          <div className="py-10">
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('commits.empty')} />
+          </div>
+        )
       ) : (
         <div className="flex flex-col gap-3">
           {allCommits.map((commit) => {

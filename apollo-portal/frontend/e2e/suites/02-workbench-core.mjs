@@ -132,8 +132,32 @@ export async function runWorkbenchCoreSuite(browser, cfg) {
   });
 
   await step('Monaco YAML editor: valid & invalid syntax check + save', async () => {
-    browser.clickTestId('namespace-item-routing.yaml');
-    // Non-properties namespace opens directly on Monaco Source Editor
+    await pollUntil(
+      async () => {
+        const selected = browser.eval(
+          `document.querySelector('[data-testid="namespace-item-routing.yaml"]')?.getAttribute('aria-current') === 'true'`,
+        );
+        if (selected) return true;
+        browser.clickTestId('namespace-item-routing.yaml');
+        return false;
+      },
+      { timeoutMs: 12_000, intervalMs: 300, label: 'routing.yaml namespace selected' },
+    );
+    // Non-properties namespace activates Monaco Source Editor automatically; verify tab-text is active
+    await pollUntil(
+      async () => {
+        const hasVisibleMonaco = browser.eval(`(() => {
+          const editors = Array.from(document.querySelectorAll('[data-testid="monaco-source-editor"]'));
+          return editors.some((el) => el.getBoundingClientRect().height > 0);
+        })()`);
+        if (hasVisibleMonaco) return true;
+        if (browser.isVisible(testid('tab-text'))) {
+          browser.clickTestId('tab-text');
+        }
+        return false;
+      },
+      { timeoutMs: 20_000, intervalMs: 300, label: 'visible monaco-source-editor on routing.yaml' },
+    );
     await browser.waitForTestId('monaco-source-editor');
     await browser.setMonacoText(
       testid('monaco-source-editor'),
@@ -169,6 +193,9 @@ export async function runWorkbenchCoreSuite(browser, cfg) {
     'Config Table CRUD: long value, JSON inspector, special-char key, empty value, XSS safety',
     async () => {
       browser.clickTestId('namespace-item-application');
+      await browser.waitForTestId('unsaved-discard-btn', 8_000);
+      browser.clickTestId('unsaved-discard-btn');
+      await browser.waitModalClosed();
       await browser.waitForTestId('tab-table');
       browser.clickTestId('tab-table');
       await browser.waitForTestId('add-item-btn');

@@ -42,6 +42,22 @@ if (!globalScope.MonacoEnvironment) {
 
 loader.config({ monaco });
 
+// monaco-editor@0.52 internally uses Delayer / DiffEditorWidget promises that reject with
+// CancellationError (`name === 'Canceled' && message === 'Canceled'`) when a mounted editor
+// or diff widget is disposed while async diffing or tokenization is in flight.
+const monacoCancelGuardScope = globalThis as unknown as {
+  __apolloMonacoCancelGuardInstalled?: boolean;
+};
+if (typeof window !== 'undefined' && !monacoCancelGuardScope.__apolloMonacoCancelGuardInstalled) {
+  monacoCancelGuardScope.__apolloMonacoCancelGuardInstalled = true;
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event.reason as { name?: unknown; message?: unknown } | undefined;
+    if (reason && reason.name === 'Canceled' && reason.message === 'Canceled') {
+      event.preventDefault();
+    }
+  });
+}
+
 // Neutral Ant Design 6 aligned Monaco themes (pure neutral dark #141414 / neutral light #fafafa)
 monaco.editor.defineTheme('apollo-dark', {
   base: 'vs-dark',
@@ -100,12 +116,39 @@ export function MonacoCodeEditor({
   height = '520px',
   readOnly = false,
 }: MonacoCodeEditorProps) {
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+
+  useEffect(() => {
+    return () => {
+      const editor = editorRef.current;
+      editorRef.current = null;
+      if (!editor) return;
+      const model = editor.getModel();
+      try {
+        editor.setModel(null);
+      } catch {
+        // Editor may already be disposed
+      }
+      if (model && !model.isDisposed()) {
+        try {
+          model.dispose();
+        } catch {
+          // Ignore already-disposed model
+        }
+      }
+    };
+  }, []);
+
   return (
     <Editor
       height={height}
       language={language}
       value={value}
       theme={getMonacoThemeName(themePreset)}
+      keepCurrentModel={true}
+      onMount={(editor) => {
+        editorRef.current = editor;
+      }}
       onChange={(nextValue) => onChange?.(nextValue ?? '')}
       options={{
         readOnly,
@@ -182,10 +225,18 @@ export function MonacoDiffViewer({
         // Editor may already be disposed
       }
       if (model?.original && !model.original.isDisposed()) {
-        model.original.dispose();
+        try {
+          model.original.dispose();
+        } catch {
+          // Ignore already-disposed model
+        }
       }
       if (model?.modified && !model.modified.isDisposed()) {
-        model.modified.dispose();
+        try {
+          model.modified.dispose();
+        } catch {
+          // Ignore already-disposed model
+        }
       }
     };
   }, []);

@@ -144,6 +144,7 @@ export const zhCN = {
     title: '应用列表',
     subtitle: '集中管理服务配置命名空间、多环境集群与实时灰度发布。',
     createApp: '创建应用',
+    noCreatePermission: '您没有创建新应用的权限。',
     tabMine: '我的应用',
     tabFavorites: '我的收藏',
     tabAll: '全部应用',
@@ -279,6 +280,7 @@ export const zhCN = {
     associateSuccess: '已成功关联公共命名空间',
     associatePartialLinkedHint:
       '所选集群中有 {{linked}} 个已关联该命名空间，本次仅会关联其余 {{remaining}} 个集群。',
+    associateTargetReadError: '读取目标集群已有命名空间失败（{{targets}}），请重试后再关联。',
     associateEmpty: '暂无可关联的公共命名空间',
     linkedFromBanner: '关联自公共命名空间，归属应用：',
     parentHasUnpublished: '公共空间存在 {{count}} 项未发布草稿',
@@ -307,6 +309,8 @@ export const zhCN = {
     namespaceLengthError:
       '完整名称长度（{{total}}/32）超过 32 字符上限（前缀 {{prefix}} + 名称 {{name}} + 后缀 {{suffix}}）。',
     envDegradedWarning: '环境 {{env}} 加载异常：{{message}}',
+    permissionCheckErrorTitle: '命名空间权限校验失败',
+    permissionCheckErrorDesc: '在权限校验成功前，已暂时禁用编辑与发布操作，请点击重试。',
   },
   configTable: {
     filterPlaceholder: '按 Key、Value 或注释过滤...',
@@ -366,6 +370,10 @@ export const zhCN = {
     lineCount: '共 {{count}} 行',
     parentPublicContentTitle: '关联公共命名空间（已发布内容）',
     parentPublicContentEmpty: '关联的公共命名空间暂无已发布内容。',
+    unsavedConfirmTitle: '放弃未保存的源码编辑？',
+    unsavedConfirmDesc: '源码编辑器中有尚未保存的本地修改，切换页面将丢失这些更改。',
+    unsavedDiscardBtn: '放弃更改',
+    unsavedStayBtn: '留在当前页',
   },
   publish: {
     modalTitle: '发布变更确认',
@@ -387,6 +395,10 @@ export const zhCN = {
     diffInline: '行内对比',
     diffWordWrap: '自动换行',
     noDiffDetected: '未检测到配置差异。',
+    previewLoading: '正在加载最新待发布差异...',
+    draftChangedTitle: '待发布草稿已发生变化',
+    draftChangedDesc:
+      '打开弹窗后该命名空间产生了新的草稿变更，已为您刷新最新差异预览，请复核后再次确认发布。',
   },
   history: {
     searchPlaceholder: '按发布名称、说明或操作人筛选...',
@@ -402,6 +414,10 @@ export const zhCN = {
       '回滚后将把生效配置恢复为「{{target}}」（替代当前版本「{{current}}」），在线客户端将立即收到推送更新。',
     confirmRollback: '确认回滚',
     rollbackSuccess: '回滚成功',
+    rollbackPreviewError: '加载当前生效版本与目标回滚版本失败，请重试后再执行回滚。',
+    rollbackDriftTitle: '打开回滚弹窗后生效版本已发生变化',
+    rollbackDriftDesc:
+      '检测到当前命名空间产生了新的生效发布，已为您刷新最新回滚差异预览，请复核后再次确认回滚。',
     opNormalRelease: '普通发布',
     opRollback: '回滚',
     opGrayRelease: '灰度发布',
@@ -416,6 +432,7 @@ export const zhCN = {
     loadedHistoryCount: '已加载 {{count}} 条记录',
     allHistoryLoaded: '已加载全部历史记录',
     sparseBatchEmpty: '已加载页中暂未匹配到当前灰度分支的发布记录，可继续加载更早历史。',
+    branchHistoryReadError: '加载灰度分支发布历史失败，请点击重试以补全缺失的分支及回滚记录。',
     empty: '该命名空间暂无发布记录。',
     latestBadge: '当前生效',
     abandonedBadge: '已回滚',
@@ -447,6 +464,12 @@ export const zhCN = {
     loadWorkbenchFailed: '加载工作台数据失败',
     loadUserTitle: '加载当前用户信息失败',
     retryBtn: '重试',
+    deletionCheckFailedTitle: '删除前环境状态检查失败',
+    deletionCheckFailedDesc:
+      '为避免在部分环境不可达时发生不完整删除，需等待 /deletion-check 检查成功后才能执行删除。',
+    loadDataFailed: '加载数据失败',
+    lookupNamespaceFailedTitle: '查询 AppNamespace 失败',
+    clusterNamespacesReadError: '读取 {{env}} / {{cluster}} 命名空间列表失败，请重试后再管理权限。',
   },
   grayscale: {
     emptyTitle: '暂无进行中的灰度分支',
@@ -461,10 +484,16 @@ export const zhCN = {
     grayPublish: '灰度发布',
     grayPublishTitle: '灰度发布确认',
     grayPublishSuccess: '灰度发布成功',
+    grayPublishDraftChangedTitle: '灰度草稿或主版本基线已发生变化',
+    grayPublishDraftChangedDesc:
+      '打开弹窗后灰度分支配置或主版本生效配置发生了并发更新，已为您刷新最新差异预览，请复核后再次确认灰度发布。',
     grayPublishNoRulesHint:
       '尚未配置灰度规则，请前往「灰度规则」标签页添加目标 IP 或 Label，客户端才会拉取灰度配置。',
     fullMerge: '全量发布',
     mergeModalTitle: '全量合并并发布到主版本',
+    grayMergeDraftChangedTitle: '灰度分支或主版本在全量合并前已发生变化',
+    grayMergeDraftChangedDesc:
+      '打开弹窗后灰度分支配置或主版本状态发生了并发更新，已为您刷新最新差异预览，请复核后再次确认全量合并。',
     mergeMasterDraftGuard:
       '主版本当前存在 {{count}} 项未发布草稿，请先发布或撤销主版本变更后再执行全量合并。',
     mergeDeleteBranchLabel: '全量发布成功后自动删除灰度分支',
@@ -482,6 +511,8 @@ export const zhCN = {
     ruleIps: '灰度 IP 列表',
     ruleLabels: '灰度 Label 列表',
     ruleApplyAll: '应用于全部实例 (*)',
+    ruleAllIps: '全部 IP (*)',
+    ruleAllLabels: '全部 Label (*)',
     ruleAllInstancesTag: '全部实例 (*)',
     ruleIpsPlaceholder: '支持逗号或换行分隔，例如 10.0.0.1, 10.0.0.2',
     ruleLabelsPlaceholder: '支持逗号或换行分隔，例如 canary, blue',
@@ -525,6 +556,8 @@ export const zhCN = {
     summaryDiff: '{{count}} 项差异',
     noDiff: '两侧配置完全一致，无差异项。',
     selectTargetsPrompt: '请选择要对比的两个集群与命名空间。',
+    readErrorTitle: '读取目标配置失败：{{targets}}',
+    readErrorDesc: '为避免展示误导性的差异结果，已隐藏对比视图，请重试加载。',
   },
   syncPage: {
     title: '配置同步',
@@ -554,6 +587,9 @@ export const zhCN = {
     draftReminder: '同步操作会在目标集群生成未发布草稿，不会自动触发发布。',
     concurrencyWarning:
       '当前预览基于预览时刻的快照；若确认同步前目标集群有并发修改，执行同步时可能会覆盖这些并发变更。',
+    targetReadErrorTitle: '读取目标集群当前配置值失败：{{targets}}',
+    targetReadErrorDesc: '为确保准确复核待覆盖项，请重试加载目标集群当前值后再确认同步。',
+    targetReadErrorBadge: '读取失败',
     partialSyncTitle: '部分同步完成（{{count}} 个目标集群已成功）：{{message}}',
     partialSyncDesc: '部分集群已写入草稿，后续集群发生错误。请重新预览差异后再重试剩余目标集群。',
     repreviewBtn: '重新预览差异',

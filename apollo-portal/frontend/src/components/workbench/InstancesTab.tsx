@@ -26,8 +26,12 @@ import {
   fetchInstancesNotInReleases,
   fetchNamespaceInstanceCount,
 } from '@/api/instances';
+import { queryKeys } from '@/api/queryKeys';
 import { fetchActiveReleases } from '@/api/releases';
-import type { OpenInstanceDTO } from '@/api/types';
+import type { OpenInstanceDTO, OpenReleaseDTO } from '@/api/types';
+
+const EMPTY_RELEASES: OpenReleaseDTO[] = [];
+const EMPTY_INSTANCES: OpenInstanceDTO[] = [];
 
 interface InstancesTabProps {
   env: string;
@@ -66,8 +70,8 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   const [filterText, setFilterText] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
-  const { data: activeReleases = [], refetch: refetchActiveReleases } = useQuery({
-    queryKey: ['active-releases', env, appId, clusterName, namespaceName, 0, 1],
+  const { data: activeReleases = EMPTY_RELEASES, refetch: refetchActiveReleases } = useQuery({
+    queryKey: queryKeys.activeReleases(env, appId, clusterName, namespaceName, 0, 1),
     queryFn: () =>
       fetchActiveReleases({ env, appId, clusterName, namespaceName, page: 0, size: 1 }),
   });
@@ -78,7 +82,7 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   const page = scope === 'latest' && pageState.releaseId !== latestReleaseId ? 0 : pageState.page;
 
   const { data: totalNamespaceCount = 0, refetch: refetchCount } = useQuery({
-    queryKey: ['instances-count', env, appId, clusterName, namespaceName],
+    queryKey: queryKeys.instancesCount(env, appId, clusterName, namespaceName),
     queryFn: () => fetchNamespaceInstanceCount({ env, appId, clusterName, namespaceName }),
   });
 
@@ -87,7 +91,14 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
     isLoading: allLoading,
     refetch: refetchAll,
   } = useQuery({
-    queryKey: ['instances-by-namespace', env, appId, clusterName, namespaceName, page, pageSize],
+    queryKey: queryKeys.instancesByNamespace(
+      env,
+      appId,
+      clusterName,
+      namespaceName,
+      page,
+      pageSize,
+    ),
     queryFn: () =>
       fetchInstancesByNamespace({
         env,
@@ -101,7 +112,7 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   });
 
   const { data: latestInstancesPage, isLoading: latestLoading } = useQuery({
-    queryKey: ['instances-by-release', env, latestReleaseId, page, pageSize],
+    queryKey: queryKeys.instancesByRelease(env, latestReleaseId, page, pageSize),
     queryFn: () =>
       fetchInstancesByRelease({
         env,
@@ -112,15 +123,14 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
     enabled: scope === 'latest' && Boolean(latestReleaseId),
   });
 
-  const { data: outdatedInstances = [], isLoading: outdatedLoading } = useQuery({
-    queryKey: [
-      'instances-not-in-releases',
+  const { data: outdatedInstances = EMPTY_INSTANCES, isLoading: outdatedLoading } = useQuery({
+    queryKey: queryKeys.instancesNotInReleases(
       env,
       appId,
       clusterName,
       namespaceName,
-      latestReleaseId,
-    ],
+      String(latestReleaseId ?? ''),
+    ),
     queryFn: () =>
       fetchInstancesNotInReleases({
         env,
@@ -133,7 +143,7 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
   });
 
   const activePage = scope === 'latest' ? latestInstancesPage : allInstancesPage;
-  const instances = activePage?.instances ?? [];
+  const instances = activePage?.instances ?? EMPTY_INSTANCES;
   const total = activePage?.total ?? 0;
 
   // Clamp out-of-range page when online instance count shrinks on refresh.
@@ -253,34 +263,44 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
           ? refetchAll()
           : freshReleaseId
             ? scope === 'latest'
-              ? queryClient.fetchQuery({
-                  queryKey: ['instances-by-release', env, freshReleaseId, targetPage, pageSize],
-                  queryFn: () =>
-                    fetchInstancesByRelease({
+              ? queryClient
+                  .fetchQuery({
+                    queryKey: queryKeys.instancesByRelease(
                       env,
-                      releaseId: freshReleaseId,
-                      page: targetPage,
-                      size: pageSize,
-                    }),
-                })
-              : queryClient.fetchQuery({
-                  queryKey: [
-                    'instances-not-in-releases',
-                    env,
-                    appId,
-                    clusterName,
-                    namespaceName,
-                    freshReleaseId,
-                  ],
-                  queryFn: () =>
-                    fetchInstancesNotInReleases({
+                      freshReleaseId,
+                      targetPage,
+                      pageSize,
+                    ),
+                    queryFn: () =>
+                      fetchInstancesByRelease({
+                        env,
+                        releaseId: freshReleaseId,
+                        page: targetPage,
+                        size: pageSize,
+                      }),
+                    staleTime: 0,
+                  })
+                  .catch(() => undefined)
+              : queryClient
+                  .fetchQuery({
+                    queryKey: queryKeys.instancesNotInReleases(
                       env,
                       appId,
                       clusterName,
                       namespaceName,
-                      releaseIds: [freshReleaseId],
-                    }),
-                })
+                      String(freshReleaseId),
+                    ),
+                    queryFn: () =>
+                      fetchInstancesNotInReleases({
+                        env,
+                        appId,
+                        clusterName,
+                        namespaceName,
+                        releaseIds: [freshReleaseId],
+                      }),
+                    staleTime: 0,
+                  })
+                  .catch(() => undefined)
             : Promise.resolve(),
       ]);
     } finally {
