@@ -30,7 +30,7 @@ public interface GrayReleaseRuleRepository extends JpaRepository<GrayReleaseRule
   GrayReleaseRule findTopByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(
       String appId, String clusterName, String namespaceName, String branchName);
 
-  @Lock(LockModeType.PESSIMISTIC_READ)
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
   GrayReleaseRule findTopLockedByAppIdAndClusterNameAndNamespaceNameAndBranchNameOrderByIdDesc(
       String appId, String clusterName, String namespaceName, String branchName);
 

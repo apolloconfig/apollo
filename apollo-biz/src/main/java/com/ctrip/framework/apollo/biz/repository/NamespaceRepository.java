@@ -24,8 +24,6 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Set;
@@ -49,7 +47,6 @@ public interface NamespaceRepository extends JpaRepository<Namespace, Long> {
 
   // Read only the routing key. Reading Release in the writer transaction would establish
   // a repeatable-read snapshot before it has locked both namespaces.
-  @Transactional(propagation = Propagation.NOT_SUPPORTED)
   @Query("select new com.ctrip.framework.apollo.biz.entity.Namespace("
       + "r.appId, r.clusterName, r.namespaceName) from Release r where r.id = ?1")
   Namespace findReleaseNamespace(long releaseId);
@@ -63,7 +60,6 @@ public interface NamespaceRepository extends JpaRepository<Namespace, Long> {
 
   // Hibernate locks only n in the join. Read the routing hints outside the writer so the
   // other tables cannot establish an InnoDB read view before the child lock is granted.
-  @Transactional(propagation = Propagation.NOT_SUPPORTED)
   @Query("select distinct n.clusterName" + PROPERTIES_CHILDREN + " order by n.clusterName")
   List<String> findPropertiesChildClusterNames(String appId, String parentCluster,
       String namespaceName);

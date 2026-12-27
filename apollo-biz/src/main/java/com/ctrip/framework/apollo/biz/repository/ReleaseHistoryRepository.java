@@ -63,6 +63,14 @@ public interface ReleaseHistoryRepository extends JpaRepository<ReleaseHistory, 
       + "or h.previousReleaseId in :ids order by h.id")
   List<ReleaseHistory> findReferencingReleases(@Param("ids") Collection<Long> ids, Pageable page);
 
+  @Query("select min(ref.historyId) from ("
+      + "select h.releaseId as releaseId, min(h.id) as historyId from ReleaseHistory h "
+      + "where h.releaseId in :ids group by h.releaseId union all "
+      + "select h.previousReleaseId as releaseId, min(h.id) as historyId from ReleaseHistory h "
+      + "where h.previousReleaseId in :ids group by h.previousReleaseId"
+      + ") ref group by ref.releaseId")
+  Set<Long> findOldestReferenceIds(@Param("ids") Collection<Long> ids);
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   List<ReleaseHistory> findFirst100ByAppIdAndClusterNameAndNamespaceNameAndBranchNameAndIdLessThanEqualOrderByIdAsc(
       String appId, String clusterName, String namespaceName, String branchName, long maxId);

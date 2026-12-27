@@ -112,7 +112,6 @@ public class ReleaseController {
     return BeanUtils.transform(ReleaseDTO.class, release);
   }
 
-  @Transactional
   @PostMapping("/apps/{appId}/clusters/{clusterName}/namespaces/{namespaceName}/releases")
   public ReleaseDTO publish(@PathVariable("appId") String appId,
       @PathVariable("clusterName") String clusterName,
@@ -122,20 +121,8 @@ public class ReleaseController {
           defaultValue = "false") boolean isEmergencyPublish) {
     // Let the service lock the namespace before the transaction's first consistent read.
     Namespace namespace = new Namespace(appId, clusterName, namespaceName);
-    Release release = releaseService.publish(namespace, releaseName, releaseComment, operator,
-        isEmergencyPublish);
-
-    // send release message
-    Namespace parentNamespace = namespaceService.findParentNamespace(namespace);
-    String messageCluster;
-    if (parentNamespace != null) {
-      messageCluster = parentNamespace.getClusterName();
-    } else {
-      messageCluster = clusterName;
-    }
-    messageSender.sendMessage(
-        ReleaseMessageKeyGenerator.generate(appId, messageCluster, namespaceName),
-        Topics.APOLLO_RELEASE_TOPIC);
+    Release release = releaseService.publishAndNotify(namespace, releaseName, releaseComment,
+        operator, isEmergencyPublish, () -> sendReleaseMessage(namespace));
     return BeanUtils.transform(ReleaseDTO.class, release);
   }
 
@@ -200,18 +187,15 @@ public class ReleaseController {
     Release release = releaseService.grayDeletionPublish(namespace, releaseName, releaseComment,
         operator, isEmergencyPublish, grayDelKeys);
 
-    // send release message
-    Namespace parentNamespace = namespaceService.findParentNamespace(namespace);
-    String messageCluster;
-    if (parentNamespace != null) {
-      messageCluster = parentNamespace.getClusterName();
-    } else {
-      messageCluster = clusterName;
-    }
-    messageSender.sendMessage(
-        ReleaseMessageKeyGenerator.generate(appId, messageCluster, namespaceName),
-        Topics.APOLLO_RELEASE_TOPIC);
+    sendReleaseMessage(namespace);
     return BeanUtils.transform(ReleaseDTO.class, release);
+  }
+
+  private void sendReleaseMessage(Namespace namespace) {
+    Namespace parent = namespaceService.findParentNamespace(namespace);
+    String cluster = parent == null ? namespace.getClusterName() : parent.getClusterName();
+    messageSender.sendMessage(ReleaseMessageKeyGenerator.generate(namespace.getAppId(), cluster,
+        namespace.getNamespaceName()), Topics.APOLLO_RELEASE_TOPIC);
   }
 
 }

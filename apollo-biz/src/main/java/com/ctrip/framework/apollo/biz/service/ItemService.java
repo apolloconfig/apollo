@@ -169,6 +169,27 @@ public class ItemService {
     return itemInfoDTOs;
   }
 
+  private void assignLineNumber(Item entity) {
+    if (entity.getLineNum() != 0) {
+      return;
+    }
+    long namespaceId = entity.getNamespaceId();
+    Namespace namespace = namespaceService.findOne(namespaceId);
+    if (namespace != null && namespaceService.isPropertiesNamespace(namespace)) {
+      Namespace locked = namespaceService.findOneForUpdate(namespace.getAppId(),
+          namespace.getClusterName(), namespace.getNamespaceName());
+      if (locked.getId() != namespaceId) {
+        throw NotFoundException.namespaceNotFound(namespace.getAppId(), namespace.getClusterName(),
+            namespace.getNamespaceName());
+      }
+      Integer last = itemRepository.findLastLineForUpdate(namespaceId);
+      entity.setLineNum(last == null ? 1 : last + 1);
+    } else {
+      Item last = findLastOne(namespaceId);
+      entity.setLineNum(last == null ? 1 : last.getLineNum() + 1);
+    }
+  }
+
   @Transactional
   public Item save(Item entity) {
     checkItemKeyLength(entity.getKey());
@@ -178,11 +199,7 @@ public class ItemService {
 
     entity.setId(0);// protection
 
-    if (entity.getLineNum() == 0) {
-      Item lastItem = findLastOne(entity.getNamespaceId());
-      int lineNum = lastItem == null ? 1 : lastItem.getLineNum() + 1;
-      entity.setLineNum(lineNum);
-    }
+    assignLineNumber(entity);
 
     Item item = itemRepository.save(entity);
 
@@ -198,11 +215,7 @@ public class ItemService {
     entity.setValue("");
     entity.setId(0);// protection
 
-    if (entity.getLineNum() == 0) {
-      Item lastItem = findLastOne(entity.getNamespaceId());
-      int lineNum = lastItem == null ? 1 : lastItem.getLineNum() + 1;
-      entity.setLineNum(lineNum);
-    }
+    assignLineNumber(entity);
 
     Item item = itemRepository.save(entity);
 

@@ -45,7 +45,6 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.CollectionUtils;
 
@@ -63,8 +62,6 @@ import java.util.stream.Collectors;
 public class NamespaceService {
 
   private static final Gson GSON = new Gson();
-  private static final TransactionSynchronization NAMESPACE_LOCK_HELD =
-      new TransactionSynchronization() {};
 
   private final NamespaceRepository namespaceRepository;
   private final AuditService auditService;
@@ -105,31 +102,25 @@ public class NamespaceService {
 
 
   Namespace findOneForUpdate(String appId, String clusterName, String namespaceName) {
-    Namespace namespace = namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(appId,
-        clusterName, namespaceName);
+    Namespace namespace = findOneForUpdateIfPresent(appId, clusterName, namespaceName);
     if (namespace == null) {
       throw NotFoundException.namespaceNotFound(appId, clusterName, namespaceName);
-    }
-    return rememberLock(namespace);
-  }
-
-  private Namespace rememberLock(Namespace namespace) {
-    if (TransactionSynchronizationManager.isSynchronizationActive()) {
-      TransactionSynchronizationManager.registerSynchronization(NAMESPACE_LOCK_HELD);
     }
     return namespace;
   }
 
-  record ReleaseRoute(Namespace namespace, List<String> childClusters) {}
-
-  private boolean holdsNamespaceLock() {
-    return TransactionSynchronizationManager.isSynchronizationActive()
-        && TransactionSynchronizationManager.getSynchronizations().contains(NAMESPACE_LOCK_HELD);
+  Namespace findOneForUpdateIfPresent(String appId, String clusterName, String namespaceName) {
+    return namespaceRepository.findLockedByAppIdAndClusterNameAndNamespaceName(appId, clusterName,
+        namespaceName);
   }
 
+  record ReleaseRoute(Namespace namespace, List<String> childClusters) {}
+
+  record ReleaseChild(Namespace namespace, boolean requiresCurrentRead) {}
+
   ReleaseRoute rollbackRoute(long releaseId) {
-    // A nested operation must not suspend a lock holder to borrow a second connection.
-    if (holdsNamespaceLock()) {
+    // An existing transaction may already own a connection or see uncommitted releases.
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
       return null;
     }
     Namespace key = namespaceRepository.findReleaseNamespace(releaseId);
@@ -137,7 +128,7 @@ public class NamespaceService {
   }
 
   ReleaseRoute releaseRoute(Namespace key) {
-    if (holdsNamespaceLock()) {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
       return null;
     }
     return new ReleaseRoute(key, namespaceRepository.findPropertiesChildClusterNames(key.getAppId(),
@@ -153,15 +144,19 @@ public class NamespaceService {
     if (parent == null) {
       throw NotFoundException.releaseNotFound(releaseId);
     }
-    return rememberLock(parent);
+    return parent;
   }
 
-  Namespace findChildForRelease(Namespace parent, ReleaseRoute route) {
+  ReleaseChild findChildForRelease(Namespace parent, ReleaseRoute route) {
     if (route == null) {
       // The enclosing transaction may own locks or a release not visible to another connection.
       Namespace child = namespaceRepository.findLockedPropertiesChild(parent.getAppId(),
           parent.getClusterName(), parent.getNamespaceName());
-      return child != null || isPropertiesNamespace(parent) ? child : findChildNamespace(parent);
+      if (child != null) {
+        return new ReleaseChild(child, true);
+      }
+      Namespace other = isPropertiesNamespace(parent) ? null : findChildNamespace(parent);
+      return other == null ? null : new ReleaseChild(other, false);
     }
 
     // The parent is locked. Use only single-table locking reads until all candidates are locked.
@@ -176,10 +171,15 @@ public class NamespaceService {
 
     // Routing hints can go stale, e.g. a branch was created or removed since the lookup.
     Namespace child = findChildNamespace(parent);
-    if (child != null && !lockedIds.contains(child.getId()) && isPropertiesNamespace(parent)) {
-      return findOneForUpdate(child.getAppId(), child.getClusterName(), child.getNamespaceName());
+    if (child == null) {
+      return null;
     }
-    return child;
+    if (!lockedIds.contains(child.getId()) && isPropertiesNamespace(parent)) {
+      Namespace locked =
+          findOneForUpdate(child.getAppId(), child.getClusterName(), child.getNamespaceName());
+      return new ReleaseChild(locked, true);
+    }
+    return new ReleaseChild(child, false);
   }
 
   public Namespace findOne(Long namespaceId) {

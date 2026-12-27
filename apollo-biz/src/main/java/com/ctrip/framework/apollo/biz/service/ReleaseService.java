@@ -24,6 +24,7 @@ import com.ctrip.framework.apollo.biz.entity.NamespaceLock;
 import com.ctrip.framework.apollo.biz.entity.Release;
 import com.ctrip.framework.apollo.biz.entity.ReleaseHistory;
 import com.ctrip.framework.apollo.biz.repository.ReleaseRepository;
+import com.ctrip.framework.apollo.biz.service.NamespaceService.ReleaseChild;
 import com.ctrip.framework.apollo.biz.service.NamespaceService.ReleaseRoute;
 import com.ctrip.framework.apollo.biz.utils.ReleaseKeyGenerator;
 import com.ctrip.framework.apollo.common.constants.GsonType;
@@ -196,14 +197,29 @@ public class ReleaseService {
 
   }
 
-  @Transactional
   public Release publish(Namespace namespace, String releaseName, String releaseComment,
       String operator, boolean isEmergencyPublish) {
+    return publishAndNotify(namespace, releaseName, releaseComment, operator, isEmergencyPublish,
+        () -> {
+        });
+  }
 
+  public Release publishAndNotify(Namespace namespace, String releaseName, String releaseComment,
+      String operator, boolean isEmergencyPublish, Runnable notify) {
     ReleaseRoute route = namespaceService.releaseRoute(namespace);
+    return transactions.execute(status -> {
+      Release release =
+          publish(namespace, releaseName, releaseComment, operator, isEmergencyPublish, route);
+      notify.run();
+      return release;
+    });
+  }
+
+  private Release publish(Namespace namespace, String releaseName, String releaseComment,
+      String operator, boolean isEmergencyPublish, ReleaseRoute route) {
     namespace = namespaceService.findOneForUpdate(namespace.getAppId(), namespace.getClusterName(),
         namespace.getNamespaceName());
-    Namespace childNamespace = namespaceService.findChildForRelease(namespace, route);
+    ReleaseChild childNamespace = namespaceService.findChildForRelease(namespace, route);
     checkLock(namespace, isEmergencyPublish, operator);
 
     Namespace parentNamespace = namespaceService.findParentNamespace(namespace);
@@ -256,7 +272,8 @@ public class ReleaseService {
 
     return branchRelease(parentNamespace, childNamespace, releaseName, releaseComment,
         configsToPublish, baseReleaseId, operator, ReleaseOperation.GRAY_RELEASE,
-        isEmergencyPublish, childNamespaceItems.keySet(), readBranchBase(childNamespace));
+        isEmergencyPublish, childNamespaceItems.keySet(),
+        new BranchBase(findLatestActiveRelease(childNamespace), false));
 
   }
 
@@ -289,11 +306,12 @@ public class ReleaseService {
     }
   }
 
-  private void mergeFromMasterAndPublishBranch(Namespace parentNamespace, Namespace childNamespace,
+  private void mergeFromMasterAndPublishBranch(Namespace parentNamespace, ReleaseChild child,
       Map<String, String> parentNamespaceItems, String releaseName, String releaseComment,
       String operator, Release masterPreviousRelease, Release parentRelease,
       boolean isEmergencyPublish) {
-    BranchBase previous = readBranchBase(childNamespace);
+    Namespace childNamespace = child.namespace();
+    BranchBase previous = readBranchBase(child);
     Map<String, String> childReleaseConfiguration = previous.configurations();
     Collection<String> branchReleaseKeys = getBranchReleaseKeys(previous);
 
@@ -314,7 +332,7 @@ public class ReleaseService {
 
   }
 
-  private record BranchBase(Release release, boolean properties) {
+  private record BranchBase(Release release, boolean currentRead) {
     long id() {
       return release == null ? 0 : release.getId();
     }
@@ -325,10 +343,11 @@ public class ReleaseService {
     }
   }
 
-  private BranchBase readBranchBase(Namespace child) {
-    // Discovering a new branch can establish an InnoDB snapshot before its namespace lock.
-    // Read the committed release and its override keys under that lock, even in repeatable read.
-    if (!namespaceService.isPropertiesNamespace(child)) {
+  private BranchBase readBranchBase(ReleaseChild branch) {
+    // Only a late or nested lock can follow an earlier snapshot. With a prelocked branch,
+    // a locking read on an empty release range would needlessly lock the insertion gap.
+    Namespace child = branch.namespace();
+    if (!branch.requiresCurrentRead()) {
       return new BranchBase(findLatestActiveRelease(child), false);
     }
     Release latest = releaseRepository
@@ -342,7 +361,7 @@ public class ReleaseService {
       return null;
     }
 
-    ReleaseHistory history = previous.properties()
+    ReleaseHistory history = previous.currentRead()
         ? releaseHistoryService.findLatestLockedBranchHistory(previous.id(),
             BRANCH_RELEASE_OPERATIONS)
         : releaseHistoryService.findByReleaseIdAndOperationInOrderByIdDesc(previous.id(),
@@ -507,14 +526,14 @@ public class ReleaseService {
     });
   }
 
-  @Transactional
   public Release rollback(long releaseId, String operator) {
-    return rollback(releaseId, operator, namespaceService.rollbackRoute(releaseId));
+    ReleaseRoute route = namespaceService.rollbackRoute(releaseId);
+    return transactions.execute(status -> rollback(releaseId, operator, route));
   }
 
   private Release rollback(long releaseId, String operator, ReleaseRoute route) {
     Namespace parent = namespaceService.lockForRollback(releaseId, route);
-    Namespace child = namespaceService.findChildForRelease(parent, route);
+    ReleaseChild child = namespaceService.findChildForRelease(parent, route);
     Release release = findOne(releaseId);
     if (release == null) {
       throw NotFoundException.releaseNotFound(releaseId);
@@ -551,9 +570,9 @@ public class ReleaseService {
     return release;
   }
 
-  @Transactional
   public Release rollbackTo(long releaseId, long toReleaseId, String operator) {
-    return rollbackTo(releaseId, toReleaseId, operator, namespaceService.rollbackRoute(releaseId));
+    ReleaseRoute route = namespaceService.rollbackRoute(releaseId);
+    return transactions.execute(status -> rollbackTo(releaseId, toReleaseId, operator, route));
   }
 
   private Release rollbackTo(long releaseId, long toReleaseId, String operator,
@@ -563,7 +582,7 @@ public class ReleaseService {
     }
 
     Namespace parent = namespaceService.lockForRollback(releaseId, route);
-    Namespace child = namespaceService.findChildForRelease(parent, route);
+    ReleaseChild child = namespaceService.findChildForRelease(parent, route);
     Release release = findOne(releaseId);
     Release toRelease = findOne(toReleaseId);
 
@@ -619,13 +638,14 @@ public class ReleaseService {
     }
   }
 
-  private void rollbackChildNamespace(Namespace parentNamespace, Namespace childNamespace,
+  private void rollbackChildNamespace(Namespace parentNamespace, ReleaseChild child,
       List<Release> parentNamespaceTwoLatestActiveRelease, String operator) {
-    if (parentNamespace == null || childNamespace == null) {
+    if (parentNamespace == null || child == null) {
       return;
     }
 
-    BranchBase previous = readBranchBase(childNamespace);
+    Namespace childNamespace = child.namespace();
+    BranchBase previous = readBranchBase(child);
     Map<String, String> childReleaseConfiguration = previous.configurations();
     Collection<String> branchReleaseKeys = getBranchReleaseKeys(previous);
 

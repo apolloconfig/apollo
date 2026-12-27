@@ -36,6 +36,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -307,8 +308,13 @@ public class ReleaseHistoryService {
   // A release may outlive its publication as either side of a later publish or rollback.
   // Move its snapshot once, to the oldest surviving reference, in the deletion transaction.
   private void retainReferencedLayouts(Map<Long, StoredLayout> layouts) {
-    List<ReleaseHistory> references =
-        releaseHistoryRepository.findReferencingReleases(layouts.keySet(), Pageable.unpaged());
+    Set<Long> destinations = releaseHistoryRepository.findOldestReferenceIds(layouts.keySet());
+    if (destinations.isEmpty()) {
+      return;
+    }
+    List<ReleaseHistory> references = releaseHistoryRepository.findAllById(destinations);
+    // One destination may also mention a release whose layout belongs on an earlier row.
+    references.sort(Comparator.comparingLong(ReleaseHistory::getId));
     for (ReleaseHistory history : references) {
       StoredLayout current = layouts.remove(history.getReleaseId());
       StoredLayout previous = layouts.remove(history.getPreviousReleaseId());

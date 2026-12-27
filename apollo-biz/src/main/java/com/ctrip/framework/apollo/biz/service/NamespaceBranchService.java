@@ -183,6 +183,8 @@ public class NamespaceBranchService {
       throw BadRequestException.clusterNotExists(branchName);
     }
 
+    // Match publication's namespace-before-rule order, even when the branch row is missing.
+    namespaceService.findOneForUpdateIfPresent(appId, branchName, namespaceName);
     Release latestBranchRelease =
         releaseService.findLatestActiveRelease(appId, branchName, namespaceName);
 

@@ -16,12 +16,8 @@
  */
 package com.ctrip.framework.apollo.adminservice.controller;
 
-import com.ctrip.framework.apollo.biz.entity.Namespace;
 import com.ctrip.framework.apollo.biz.message.MessageSender;
 import com.ctrip.framework.apollo.biz.message.Topics;
-import com.ctrip.framework.apollo.biz.repository.ReleaseRepository;
-import com.ctrip.framework.apollo.biz.service.NamespaceService;
-import com.ctrip.framework.apollo.biz.service.ReleaseService;
 import com.ctrip.framework.apollo.common.dto.AppDTO;
 import com.ctrip.framework.apollo.common.dto.ClusterDTO;
 import com.ctrip.framework.apollo.common.dto.ItemDTO;
@@ -38,6 +34,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.context.jdbc.Sql.ExecutionPhase;
 import org.springframework.util.LinkedMultiValueMap;
@@ -48,15 +45,17 @@ import java.util.Map;
 
 import static org.mockito.Mockito.*;
 
+@Sql(scripts = "/controller/test-release.sql", executionPhase = ExecutionPhase.BEFORE_TEST_METHOD)
+@Sql(scripts = "/controller/cleanup.sql", executionPhase = ExecutionPhase.AFTER_TEST_METHOD)
 public class ReleaseControllerTest extends AbstractControllerTest {
 
   private static final Gson GSON = new Gson();
   @Autowired
-  ReleaseRepository releaseRepository;
+  private ReleaseController releaseController;
+  @MockitoBean
+  private MessageSender messageSender;
 
   @Test
-  @Sql(scripts = "/controller/test-release.sql", executionPhase = ExecutionPhase.BEFORE_TEST_METHOD)
-  @Sql(scripts = "/controller/cleanup.sql", executionPhase = ExecutionPhase.AFTER_TEST_METHOD)
   public void testReleaseBuild() {
     String appId = "someAppId";
     AppDTO app = restTemplate.getForObject(appBaseUrl(), AppDTO.class, appId);
@@ -109,28 +108,16 @@ public class ReleaseControllerTest extends AbstractControllerTest {
   @Test
   public void testMessageSendAfterBuildRelease() throws Exception {
     String someAppId = "someAppId";
-    String someNamespaceName = "someNamespace";
-    String someCluster = "someCluster";
+    String someNamespaceName = "application";
+    String someCluster = "default";
     String someName = "someName";
     String someComment = "someComment";
-
-    NamespaceService someNamespaceService = mock(NamespaceService.class);
-    ReleaseService someReleaseService = mock(ReleaseService.class);
-    MessageSender someMessageSender = mock(MessageSender.class);
-    Namespace someNamespace = mock(Namespace.class);
-
-    ReleaseController releaseController =
-        new ReleaseController(someReleaseService, someNamespaceService, someMessageSender, null);
-
-    when(someNamespaceService.findOne(someAppId, someCluster, someNamespaceName))
-        .thenReturn(someNamespace);
 
     releaseController.publish(someAppId, someCluster, someNamespaceName, someName, someComment,
         "test", false);
 
-    verify(someMessageSender, times(1))
-        .sendMessage(Joiner.on(ConfigConsts.CLUSTER_NAMESPACE_SEPARATOR).join(someAppId,
-            someCluster, someNamespaceName), Topics.APOLLO_RELEASE_TOPIC);
+    verify(messageSender, times(1)).sendMessage(Joiner.on(ConfigConsts.CLUSTER_NAMESPACE_SEPARATOR)
+        .join(someAppId, someCluster, someNamespaceName), Topics.APOLLO_RELEASE_TOPIC);
 
   }
 }
