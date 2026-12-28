@@ -190,6 +190,7 @@ export const zhCN = {
     createClusterTitle: '创建集群',
     clusterName: '集群名称',
     clusterNamePlaceholder: '例如 prod-bj 或 canary',
+    clusterNameLengthError: '集群名称长度（{{total}}/32）超过 32 字符上限。',
     clusterCreated: '集群创建成功',
     createNamespaceTitle: '创建命名空间',
     namespaceName: '命名空间名称',
@@ -229,7 +230,9 @@ export const zhCN = {
     exportNamespace: '导出当前命名空间',
     importNamespace: '导入当前命名空间',
     importNamespaceTitle: '导入配置到 {{namespace}}',
-    importNamespaceHint: '上传与 {{format}} 格式匹配的配置文件。',
+    importNamespaceUploadTitle: '点击或拖拽 .{{format}} 配置文件到此区域上传',
+    importNamespaceHint: '上传与 .{{format}} 格式匹配的单个配置文件。',
+    importNamespaceSelectFileFirst: '请先选择要导入的配置文件。',
     importNamespaceSuccess: '已导入为未发布草稿，请检查后发布',
     deleteNamespace: '删除命名空间',
     unlinkNamespace: '取消关联公共空间',
@@ -311,6 +314,11 @@ export const zhCN = {
     envDegradedWarning: '环境 {{env}} 加载异常：{{message}}',
     permissionCheckErrorTitle: '命名空间权限校验失败',
     permissionCheckErrorDesc: '在权限校验成功前，已暂时禁用编辑与发布操作，请点击重试。',
+    resolvingTargetTitle: '正在加载目标配置空间（{{target}}）...',
+    targetNotFoundTitle: '未找到 URL 指定的目标（{{target}}）',
+    targetNotFoundDesc:
+      'URL 指定的环境、集群或命名空间不存在或尚未就绪。为防止误写到默认集群，已禁用编辑操作。',
+    switchToDefaultTarget: '切换到默认目标',
   },
   configTable: {
     filterPlaceholder: '按 Key、Value 或注释过滤...',
@@ -399,6 +407,7 @@ export const zhCN = {
     draftChangedTitle: '待发布草稿已发生变化',
     draftChangedDesc:
       '打开弹窗后该命名空间产生了新的草稿变更，已为您刷新最新差异预览，请复核后再次确认发布。',
+    pendingChangesActorsTitle: '待发布变更明细（{{count}}）',
   },
   history: {
     searchPlaceholder: '按发布名称、说明或操作人筛选...',
@@ -456,6 +465,7 @@ export const zhCN = {
     emptyOutdated: '所有在线客户端均已使用最新生效版本。',
     outdatedReleaseGroupTitle: '版本 {{name}} (ID #{{id}})',
     outdatedClientCount: '{{count}} 个非最新实例',
+    unknownFetchTime: '未知',
   },
   errors: {
     requestFailed: '请求失败',
@@ -470,6 +480,9 @@ export const zhCN = {
     loadDataFailed: '加载数据失败',
     lookupNamespaceFailedTitle: '查询 AppNamespace 失败',
     clusterNamespacesReadError: '读取 {{env}} / {{cluster}} 命名空间列表失败，请重试后再管理权限。',
+    portalPermCheckFailedTitle: '账号权限校验失败',
+    portalPermCheckFailedDesc:
+      '在权限校验成功前，部分管理员或创建应用入口可能暂不可见，请点击重试。',
   },
   grayscale: {
     emptyTitle: '暂无进行中的灰度分支',
@@ -519,6 +532,9 @@ export const zhCN = {
     ruleRequiredTarget: '请至少填写一个 IP 或 Label，或勾选「应用于全部实例」。',
     ruleDuplicateApp: '应用 "{{appId}}" 的灰度规则已存在。',
     ruleSaved: '灰度规则已保存',
+    ruleConflictTitle: '灰度规则已被其他会话修改',
+    ruleConflictDesc:
+      '提交前检测到线上灰度规则发生并发变更，已中止本次覆盖保存以避免丢失其他应用的规则。已为您刷新最新规则列表，请复核后重新提交。',
     ruleEmpty: '暂未配置灰度规则，请点击「新增规则」指定灰度客户端 IP 或 Label。',
     noGrayItems: '暂无灰度配置项，新增或修改配置后仅对命中灰度规则的实例生效。',
     branchDiffSubtitle: '左侧为主版本基线，右侧为当前灰度分支配置',
@@ -642,6 +658,7 @@ export const zhCN = {
     modified: '修改',
     deleted: '删除',
     noItemChanges: '配置元数据更新',
+    commentLabel: '注释',
   },
   ...governanceZhCN,
   ...tokensAuditZhCN,

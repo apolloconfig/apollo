@@ -54,11 +54,12 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fetchAllApps, fetchOrganizations } from '@/api/apps';
 import { checkRootPermission, searchUsers } from '@/api/auth';
 import { fetchEnvs } from '@/api/config';
+import { queryKeys } from '@/api/queryKeys';
 import {
   assignConsumerRole,
   type ConsumerInfo,
@@ -124,8 +125,8 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-function maskToken(token: string): string {
-  if (!token) return '-';
+function maskToken(token?: string): string {
+  if (!token) return '••••••••••••';
   if (token.length <= 10) return '••••••••';
   return `${token.slice(0, 6)}••••••••${token.slice(-4)}`;
 }
@@ -139,12 +140,18 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
   const [searchText, setSearchText] = useState('');
   const [pageSize, setPageSize] = useState(100);
   const [revealedTokens, setRevealedTokens] = useState<Record<number, boolean>>({});
+  const [resolvedTokens, setResolvedTokens] = useState<Record<string, string>>({});
+  const [loadingTokenAppId, setLoadingTokenAppId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
   const [createdConsumer, setCreatedConsumer] = useState<ConsumerInfo | null>(null);
   const [assignOpen, setAssignOpen] = useState(false);
+  const [assignTargetConsumer, setAssignTargetConsumer] = useState<ConsumerInfo | null>(null);
+  const [assignTokenLoading, setAssignTokenLoading] = useState(false);
+  const [assignTokenError, setAssignTokenError] = useState<string | null>(null);
+  const assignLookupSeqRef = useRef(0);
   const [rolesConsumer, setRolesConsumer] = useState<ConsumerInfo | null>(null);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupAppId, setLookupAppId] = useState('');
@@ -160,7 +167,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
   const assignRoleType = Form.useWatch('type', assignForm) ?? 'AppRole';
 
   const { data: rootPerm, isLoading: permLoading } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });
@@ -178,7 +185,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
   });
 
   const { data: organizations = [] } = useQuery({
-    queryKey: ['organizations'],
+    queryKey: queryKeys.organizations(),
     queryFn: fetchOrganizations,
     enabled: isSuperAdmin && createOpen,
   });
@@ -190,13 +197,13 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
   });
 
   const { data: allApps = [] } = useQuery({
-    queryKey: ['apps', 'all'],
+    queryKey: queryKeys.appsAll(),
     queryFn: fetchAllApps,
     enabled: isSuperAdmin && assignOpen,
   });
 
   const { data: allEnvs = [] } = useQuery({
-    queryKey: ['envs'],
+    queryKey: queryKeys.envs(),
     queryFn: fetchEnvs,
     enabled: isSuperAdmin && assignOpen,
   });
@@ -233,6 +240,9 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
       message.success(t('tokensAudit.consumers.createSuccess'));
       setCreateOpen(false);
       createForm.resetFields();
+      if (created.token) {
+        setResolvedTokens((prev) => ({ ...prev, [created.appId]: created.token! }));
+      }
       setCreatedConsumer(created);
       void queryClient.invalidateQueries({ queryKey: ['openapi-consumers'] });
     },
@@ -241,9 +251,34 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
     },
   });
 
+  const resolveConsumerTokenOnDemand = async (appId: string): Promise<string> => {
+    const existing =
+      consumers.find((c) => c.appId === appId)?.token?.trim() || resolvedTokens[appId]?.trim();
+    if (existing) return existing;
+    const tokenRes = await fetchConsumerTokenByAppId(appId);
+    const tokenValue = tokenRes?.token?.trim() ?? '';
+    if (!tokenValue) {
+      throw new Error(t('tokensAudit.consumers.lookupNotFound'));
+    }
+    setResolvedTokens((prev) => ({ ...prev, [appId]: tokenValue }));
+    return tokenValue;
+  };
+
   const assignRoleMutation = useMutation({
-    mutationFn: (values: AssignRoleFormValues) =>
-      assignConsumerRole(values.token.trim(), {
+    mutationFn: async (values: AssignRoleFormValues) => {
+      let tokenValue = values.token?.trim() ?? '';
+      if (!tokenValue && assignTargetConsumer?.appId) {
+        tokenValue = await resolveConsumerTokenOnDemand(assignTargetConsumer.appId);
+      } else if (tokenValue) {
+        const matchedConsumer = consumers.find((c) => c.appId === tokenValue);
+        if (matchedConsumer && matchedConsumer.token !== tokenValue) {
+          tokenValue = await resolveConsumerTokenOnDemand(matchedConsumer.appId);
+        }
+      }
+      if (!tokenValue) {
+        throw new Error(t('tokensAudit.consumers.lookupNotFound'));
+      }
+      return assignConsumerRole(tokenValue, {
         type: values.type,
         appId: values.appId.trim(),
         namespaceName: values.type === 'NamespaceRole' ? values.namespaceName?.trim() : undefined,
@@ -251,10 +286,13 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
           values.type === 'NamespaceRole' && values.envs && values.envs.length > 0
             ? values.envs
             : undefined,
-      }),
+      });
+    },
     onSuccess: () => {
       message.success(t('tokensAudit.consumers.assignSuccess'));
       setAssignOpen(false);
+      setAssignTargetConsumer(null);
+      setAssignTokenError(null);
       assignForm.resetFields();
       if (rolesConsumer) {
         void refetchRoles();
@@ -286,6 +324,13 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
     mutationFn: (appId: string) => deleteConsumerByAppId(appId),
     onSuccess: (_, appId) => {
       message.success(t('tokensAudit.consumers.deleteSuccess', { appId }));
+      setResolvedTokens((prev) => {
+        if (!(appId in prev)) return prev;
+        const next = { ...prev };
+        delete next[appId];
+        return next;
+      });
+      setRolesConsumer((prev) => (prev?.appId === appId ? null : prev));
       void queryClient.invalidateQueries({ queryKey: ['openapi-consumers'] });
     },
     onError: (err: Error) => {
@@ -295,8 +340,19 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
 
   const lookupMutation = useMutation({
     mutationFn: (appId: string) => fetchConsumerTokenByAppId(appId.trim()),
-    onSuccess: (res) => {
+    onSuccess: (res, appId) => {
+      const key = appId.trim();
       setLookupResult(res ?? null);
+      if (res?.token) {
+        setResolvedTokens((prev) => ({ ...prev, [key]: res.token }));
+      } else if (res === null) {
+        setResolvedTokens((prev) => {
+          if (!(key in prev)) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
     },
     onError: (err: Error) => {
       setLookupResult(null);
@@ -330,16 +386,47 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
     setCreateOpen(true);
   };
 
-  const openAssignModal = (prefillToken?: string) => {
+  const loadTokenForAssignTarget = async (appId: string) => {
+    const seq = ++assignLookupSeqRef.current;
+    setAssignTokenLoading(true);
+    setAssignTokenError(null);
+    try {
+      const tokenValue = await resolveConsumerTokenOnDemand(appId);
+      if (seq !== assignLookupSeqRef.current) return;
+      assignForm.setFieldValue('token', tokenValue);
+    } catch (err) {
+      if (seq !== assignLookupSeqRef.current) return;
+      setAssignTokenError(err instanceof Error ? err.message : t('errors.requestFailed'));
+    } finally {
+      if (seq === assignLookupSeqRef.current) {
+        setAssignTokenLoading(false);
+      }
+    }
+  };
+
+  const openAssignModal = (consumer?: ConsumerInfo | null) => {
+    assignLookupSeqRef.current += 1;
     assignForm.resetFields();
+    setAssignTokenError(null);
+    setAssignTokenLoading(false);
+    setAssignTargetConsumer(consumer ?? null);
+
+    const knownToken = consumer
+      ? consumer.token?.trim() || resolvedTokens[consumer.appId]?.trim() || ''
+      : '';
+
     assignForm.setFieldsValue({
-      token: prefillToken ?? '',
+      token: knownToken,
       type: 'AppRole',
       appId: '',
       namespaceName: '',
       envs: [],
     });
     setAssignOpen(true);
+
+    if (consumer && !knownToken) {
+      void loadTokenForAssignTarget(consumer.appId);
+    }
   };
 
   const filteredConsumers = useMemo(() => {
@@ -382,11 +469,16 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
 
   const consumerTokenOptions = useMemo(
     () =>
-      consumers.map((c) => ({
-        value: c.token,
-        label: `${c.appId} — ${c.name} (${maskToken(c.token)})`,
-      })),
-    [consumers],
+      consumers.map((c) => {
+        const knownToken = c.token?.trim() || resolvedTokens[c.appId]?.trim() || '';
+        return {
+          value: knownToken || c.appId,
+          label: knownToken
+            ? `${c.appId} — ${c.name} (${maskToken(knownToken)})`
+            : `${c.appId} — ${c.name}`,
+        };
+      }),
+    [consumers, resolvedTokens],
   );
 
   const appIdOptions = useMemo(
@@ -461,9 +553,48 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
       dataIndex: 'token',
       key: 'token',
       width: 260,
-      render: (consumerToken: string, record) => {
-        const revealed = Boolean(revealedTokens[record.consumerId]);
+      render: (consumerToken: string | undefined, record) => {
+        const effectiveToken = consumerToken?.trim() || resolvedTokens[record.appId]?.trim() || '';
+        const revealed = Boolean(revealedTokens[record.consumerId] && effectiveToken);
         const copyKey = `row-${record.consumerId}`;
+        const isResolving = loadingTokenAppId === record.appId;
+
+        const handleRevealClick = async () => {
+          if (revealed) {
+            setRevealedTokens((prev) => ({ ...prev, [record.consumerId]: false }));
+            return;
+          }
+          if (effectiveToken) {
+            setRevealedTokens((prev) => ({ ...prev, [record.consumerId]: true }));
+            return;
+          }
+          setLoadingTokenAppId(record.appId);
+          try {
+            await resolveConsumerTokenOnDemand(record.appId);
+            setRevealedTokens((prev) => ({ ...prev, [record.consumerId]: true }));
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : t('errors.requestFailed'));
+          } finally {
+            setLoadingTokenAppId((curr) => (curr === record.appId ? null : curr));
+          }
+        };
+
+        const handleCopyClick = async () => {
+          if (effectiveToken) {
+            await handleCopy(effectiveToken, copyKey);
+            return;
+          }
+          setLoadingTokenAppId(record.appId);
+          try {
+            const fetched = await resolveConsumerTokenOnDemand(record.appId);
+            await handleCopy(fetched, copyKey);
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : t('errors.requestFailed'));
+          } finally {
+            setLoadingTokenAppId((curr) => (curr === record.appId ? null : curr));
+          }
+        };
+
         return (
           <div className="flex items-center gap-1.5">
             <code
@@ -475,7 +606,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
               }}
               data-testid={`consumer-token-${record.appId}`}
             >
-              {revealed ? consumerToken : maskToken(consumerToken)}
+              {revealed ? effectiveToken : maskToken(effectiveToken)}
             </code>
             <Tooltip
               title={revealed ? t('tokensAudit.common.hide') : t('tokensAudit.common.reveal')}
@@ -483,13 +614,9 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
               <Button
                 type="text"
                 size="small"
+                loading={isResolving}
                 icon={revealed ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-                onClick={() =>
-                  setRevealedTokens((prev) => ({
-                    ...prev,
-                    [record.consumerId]: !prev[record.consumerId],
-                  }))
-                }
+                onClick={() => void handleRevealClick()}
                 data-testid={`consumer-toggle-token-${record.appId}`}
               />
             </Tooltip>
@@ -497,8 +624,9 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
               <Button
                 type="text"
                 size="small"
+                loading={isResolving}
                 icon={copiedId === copyKey ? <CheckOutlined /> : <CopyOutlined />}
-                onClick={() => void handleCopy(consumerToken, copyKey)}
+                onClick={() => void handleCopyClick()}
                 data-testid={`consumer-copy-token-${record.appId}`}
               />
             </Tooltip>
@@ -550,7 +678,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
           <Button
             size="small"
             icon={<KeyOutlined />}
-            onClick={() => openAssignModal(record.token)}
+            onClick={() => openAssignModal(record)}
             data-testid={`consumer-assign-btn-${record.appId}`}
           >
             {t('tokensAudit.consumers.assignRoleBtn')}
@@ -627,29 +755,67 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
       title: t('common.actions'),
       key: 'actions',
       width: 100,
-      render: (_, role) => (
-        <Popconfirm
-          title={t('tokensAudit.consumers.revokeRoleConfirmTitle')}
-          description={t('tokensAudit.consumers.revokeRoleConfirmDesc')}
-          okText={t('tokensAudit.consumers.revokeRoleBtn')}
-          okButtonProps={{ danger: true }}
-          cancelText={t('common.cancel')}
-          onConfirm={() => {
-            if (rolesConsumer) {
-              revokeRoleMutation.mutate({ consumerId: rolesConsumer.consumerId, role });
+      render: (_, role) => {
+        const envLabel =
+          role.type === 'AppRole'
+            ? t('tokensAudit.common.allEnvs')
+            : role.env || t('tokensAudit.common.allEnvs');
+        const namespaceLabel =
+          role.type === 'NamespaceRole'
+            ? role.namespaceName || t('tokensAudit.common.none')
+            : t('tokensAudit.consumers.roleTypeApp');
+        return (
+          <Popconfirm
+            title={t('tokensAudit.consumers.revokeRoleConfirmTitle')}
+            description={
+              <div
+                className="flex flex-col gap-1 text-xs mt-1"
+                data-testid="revoke-consumer-role-confirm-desc"
+              >
+                <div>{t('tokensAudit.consumers.revokeRoleConfirmDesc')}</div>
+                <div>
+                  <strong>{t('tokensAudit.consumers.colAppId')}:</strong>{' '}
+                  <span className="apollo-mono">{rolesConsumer?.appId ?? '—'}</span>
+                  {rolesConsumer?.name ? ` (${rolesConsumer.name})` : ''}
+                </div>
+                <div>
+                  <strong>{t('tokensAudit.consumers.colRoleType')}:</strong>{' '}
+                  <span className="apollo-mono">{role.type}</span>
+                </div>
+                <div>
+                  <strong>{t('tokensAudit.consumers.colTargetApp')}:</strong>{' '}
+                  <span className="apollo-mono">{role.appId}</span>
+                </div>
+                <div>
+                  <strong>{t('tokensAudit.consumers.colEnv')}:</strong>{' '}
+                  <span className="apollo-mono">{envLabel}</span>
+                </div>
+                <div>
+                  <strong>{t('tokensAudit.consumers.colNamespace')}:</strong>{' '}
+                  <span className="apollo-mono">{namespaceLabel}</span>
+                </div>
+              </div>
             }
-          }}
-        >
-          <Button
-            size="small"
-            danger
-            loading={revokeRoleMutation.isPending}
-            data-testid={`revoke-consumer-role-${role.type}-${role.appId}-${role.namespaceName ?? 'all'}-${role.env ?? 'all'}`}
+            okText={t('tokensAudit.consumers.revokeRoleBtn')}
+            okButtonProps={{ danger: true }}
+            cancelText={t('common.cancel')}
+            onConfirm={() => {
+              if (rolesConsumer) {
+                revokeRoleMutation.mutate({ consumerId: rolesConsumer.consumerId, role });
+              }
+            }}
           >
-            {t('tokensAudit.consumers.revokeRoleBtn')}
-          </Button>
-        </Popconfirm>
-      ),
+            <Button
+              size="small"
+              danger
+              loading={revokeRoleMutation.isPending}
+              data-testid={`revoke-consumer-role-${role.type}-${role.appId}-${role.namespaceName ?? 'all'}-${role.env ?? 'all'}`}
+            >
+              {t('tokensAudit.consumers.revokeRoleBtn')}
+            </Button>
+          </Popconfirm>
+        );
+      },
     },
   ];
 
@@ -742,7 +908,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
           size="middle"
           scroll={{ x: 1020 }}
           pagination={{
-            pageSize: 20,
+            defaultPageSize: 20,
             showSizeChanger: true,
             pageSizeOptions: ['10', '20', '50', '100'],
           }}
@@ -934,9 +1100,9 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
             key="assign"
             icon={<KeyOutlined />}
             onClick={() => {
-              const tokenStr = createdConsumer?.token;
+              const target = createdConsumer;
               setCreatedConsumer(null);
-              openAssignModal(tokenStr);
+              openAssignModal(target);
             }}
             data-testid="consumer-created-assign-btn"
           >
@@ -975,7 +1141,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
                     type="primary"
                     size="small"
                     icon={copiedId === 'created' ? <CheckOutlined /> : <CopyOutlined />}
-                    onClick={() => void handleCopy(createdConsumer.token, 'created')}
+                    onClick={() => void handleCopy(createdConsumer.token ?? '', 'created')}
                     data-testid="consumer-created-copy-btn"
                   >
                     {copiedId === 'created' ? t('common.copied') : t('common.copy')}
@@ -993,13 +1159,49 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
         title={t('tokensAudit.consumers.assignModalTitle')}
         okText={t('common.confirm')}
         cancelText={t('common.cancel')}
-        confirmLoading={assignRoleMutation.isPending}
+        confirmLoading={assignRoleMutation.isPending || assignTokenLoading}
+        okButtonProps={{ disabled: assignTokenLoading || Boolean(assignTokenError) }}
         onOk={() => void handleAssignSubmit()}
-        onCancel={() => setAssignOpen(false)}
+        onCancel={() => {
+          assignLookupSeqRef.current += 1;
+          setAssignOpen(false);
+          setAssignTargetConsumer(null);
+          setAssignTokenError(null);
+          setAssignTokenLoading(false);
+        }}
         destroyOnHidden
         width={560}
         data-testid="assign-consumer-role-modal"
       >
+        {assignTargetConsumer && (
+          <Alert
+            type="info"
+            showIcon
+            className="mt-3"
+            title={`${assignTargetConsumer.appId}${assignTargetConsumer.name ? ` — ${assignTargetConsumer.name}` : ''}`}
+            data-testid="assign-role-consumer-banner"
+          />
+        )}
+        {assignTokenError && assignTargetConsumer && (
+          <Alert
+            type="error"
+            showIcon
+            className="mt-3"
+            title={t('errors.loadDataFailed')}
+            description={assignTokenError}
+            action={
+              <Button
+                size="small"
+                loading={assignTokenLoading}
+                onClick={() => void loadTokenForAssignTarget(assignTargetConsumer.appId)}
+                data-testid="assign-role-token-retry-btn"
+              >
+                {t('errors.retryBtn')}
+              </Button>
+            }
+            data-testid="assign-role-token-error-alert"
+          />
+        )}
         <Form<AssignRoleFormValues>
           form={assignForm}
           layout="vertical"
@@ -1009,15 +1211,20 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
           <Form.Item
             name="token"
             label={t('tokensAudit.consumers.fieldConsumerToken')}
-            rules={[{ required: true }]}
+            rules={[{ required: !assignTargetConsumer }]}
           >
             <AutoComplete
               options={consumerTokenOptions}
+              disabled={assignTokenLoading}
               filterOption={(input, option) =>
                 (option?.label ?? '').toLowerCase().includes(input.toLowerCase()) ||
                 (option?.value ?? '').toLowerCase().includes(input.toLowerCase())
               }
-              placeholder={t('tokensAudit.consumers.fieldConsumerTokenPlaceholder')}
+              placeholder={
+                assignTokenLoading
+                  ? t('common.loading')
+                  : t('tokensAudit.consumers.fieldConsumerTokenPlaceholder')
+              }
               data-testid="assign-role-token-input"
             />
           </Form.Item>
@@ -1099,8 +1306,7 @@ export function OpenApiConsumersPage({ currentUser }: OpenApiConsumersPageProps)
             type="primary"
             icon={<KeyOutlined />}
             onClick={() => {
-              const tokenStr = rolesConsumer?.token;
-              openAssignModal(tokenStr);
+              openAssignModal(rolesConsumer);
             }}
             data-testid="roles-modal-assign-btn"
           >

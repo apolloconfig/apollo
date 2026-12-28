@@ -162,6 +162,19 @@ export function PublishDiffModal({
   const previewLock = preview.snapshot?.lock ?? null;
 
   const diffData = useMemo(() => buildPrePublishDiffTexts(previewNamespace), [previewNamespace]);
+  const pendingChangedItems = useMemo(
+    () =>
+      (previewNamespace?.items ?? [])
+        .filter(
+          (i) =>
+            i.key !== '' &&
+            Boolean(
+              i.extendInfo?.isNewlyAdded || i.extendInfo?.isModified || i.extendInfo?.isDeleted,
+            ),
+        )
+        .sort((a, b) => a.key.localeCompare(b.key)),
+    [previewNamespace?.items],
+  );
   const hasPendingDrafts =
     (previewNamespace?.extendInfo?.itemModifiedCnt ?? 0) > 0 ||
     diffData.added > 0 ||
@@ -284,6 +297,76 @@ export function PublishDiffModal({
                   )}
                 </Space>
               </div>
+
+              {!hasPendingDrafts && (
+                <Alert
+                  type="info"
+                  showIcon
+                  data-testid="publish-no-diff-alert"
+                  title={t('publish.noDiffDetected')}
+                />
+              )}
+
+              {pendingChangedItems.length > 0 && (
+                <div
+                  className="rounded-lg px-3 py-2 max-h-32 overflow-y-auto flex flex-col gap-1"
+                  style={{
+                    background: 'var(--apollo-bg-subtle)',
+                    border: '1px solid var(--apollo-border)',
+                  }}
+                  data-testid="publish-change-actors"
+                >
+                  <Typography.Text type="secondary" className="text-[11px] font-medium">
+                    {t('publish.pendingChangesActorsTitle', { count: pendingChangedItems.length })}
+                  </Typography.Text>
+                  {pendingChangedItems.map((item) => {
+                    const ext = item.extendInfo;
+                    const statusTag = ext?.isDeleted ? (
+                      <Tag color="error" className="m-0 text-[10px]">
+                        {t('configTable.statusDeleted')}
+                      </Tag>
+                    ) : ext?.isNewlyAdded ? (
+                      <Tag color="success" className="m-0 text-[10px]">
+                        {t('configTable.statusNew')}
+                      </Tag>
+                    ) : (
+                      <Tag color="warning" className="m-0 text-[10px]">
+                        {t('configTable.statusModified')}
+                      </Tag>
+                    );
+                    const username =
+                      item.dataChangeLastModifiedBy || item.dataChangeCreatedBy || '';
+                    const displayName =
+                      item.dataChangeLastModifiedByDisplayName ||
+                      item.dataChangeCreatedByDisplayName ||
+                      '';
+                    const actor =
+                      displayName && username && displayName !== username
+                        ? `${displayName} (${username})`
+                        : displayName || username || '—';
+                    const ts = item.dataChangeLastModifiedTime || item.dataChangeCreatedTime;
+                    return (
+                      <div
+                        key={`${item.key}::${item.lineNum ?? ''}`}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <Space size={6} className="min-w-0">
+                          {statusTag}
+                          <span className="apollo-mono font-medium truncate">{item.key}</span>
+                        </Space>
+                        <Space size={8} className="shrink-0 text-[11px] opacity-75">
+                          <span>{actor}</span>
+                          {ts && (
+                            <span className="apollo-mono">
+                              {dayjs(ts).format('YYYY-MM-DD HH:mm:ss')}
+                            </span>
+                          )}
+                        </Space>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               <div
                 className="rounded-lg overflow-hidden"

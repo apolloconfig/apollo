@@ -286,6 +286,11 @@ export function CommitHistoryTab({
                         <pre className="m-0 whitespace-pre-wrap break-words opacity-90">
                           {item.value === '' ? t('configTable.emptyValue') : item.value}
                         </pre>
+                        {item.comment && (
+                          <div className="text-[11px] opacity-75">
+                            {t('commits.commentLabel')}: {item.comment}
+                          </div>
+                        )}
                       </div>
                     ))}
 
@@ -293,6 +298,8 @@ export function CommitHistoryTab({
                       const k = pair.newItem?.key ?? pair.oldItem?.key ?? '';
                       const oldVal = pair.oldItem?.value ?? '';
                       const newVal = pair.newItem?.value ?? '';
+                      const oldComment = pair.oldItem?.comment ?? '';
+                      const newComment = pair.newItem?.comment ?? '';
                       return (
                         <div
                           key={`u-${k}-${pair.newItem?.lineNum ?? ''}`}
@@ -318,6 +325,20 @@ export function CommitHistoryTab({
                           >
                             + {newVal === '' ? t('configTable.emptyValue') : newVal}
                           </div>
+                          {(oldComment || newComment) && (
+                            <div className="text-[11px] opacity-75 flex flex-col gap-0.5 pt-0.5">
+                              {oldComment && (
+                                <span className="line-through">
+                                  − {t('commits.commentLabel')}: {oldComment}
+                                </span>
+                              )}
+                              {newComment && (
+                                <span>
+                                  + {t('commits.commentLabel')}: {newComment}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -335,6 +356,11 @@ export function CommitHistoryTab({
                         <pre className="m-0 whitespace-pre-wrap break-words opacity-90 line-through">
                           {item.value === '' ? t('configTable.emptyValue') : item.value}
                         </pre>
+                        {item.comment && (
+                          <div className="text-[11px] opacity-75 line-through">
+                            {t('commits.commentLabel')}: {item.comment}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

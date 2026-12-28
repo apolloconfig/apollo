@@ -28,7 +28,7 @@ export interface ConsumerInfo {
   orgName: string;
   ownerName: string;
   ownerEmail?: string;
-  token: string;
+  token?: string;
   allowCreateApplication: boolean;
   allowManageUsers: boolean;
   rateLimit?: number | null;

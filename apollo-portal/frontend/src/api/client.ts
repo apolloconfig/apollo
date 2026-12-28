@@ -131,11 +131,29 @@ export function getLogoutUrl(): string {
   return buildUrl('/v2/logout');
 }
 
-export function getLegacyUiUrl(): string {
-  if (import.meta.env.DEV) {
-    return `${getDevPortalBase()}/`;
+export interface LegacyUiContext {
+  appId?: string;
+  env?: string;
+  cluster?: string;
+  namespace?: string;
+}
+
+export function getLegacyUiUrl(context?: LegacyUiContext): string {
+  const base = import.meta.env.DEV ? `${getDevPortalBase()}/` : buildUrl('/');
+  if (context?.appId) {
+    const parts: string[] = [`appid=${encodeURIComponent(context.appId)}`];
+    if (context.env) {
+      parts.push(`env=${encodeURIComponent(context.env)}`);
+    }
+    if (context.cluster) {
+      parts.push(`cluster=${encodeURIComponent(context.cluster)}`);
+    }
+    if (context.namespace) {
+      parts.push(`namespace=${encodeURIComponent(context.namespace)}`);
+    }
+    return `${base}config.html?#/${parts.join('&')}`;
   }
-  return buildUrl('/');
+  return base;
 }
 
 export function encodeBase64UrlKey(key: string): string {

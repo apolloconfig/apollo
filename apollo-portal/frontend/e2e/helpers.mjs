@@ -291,7 +291,7 @@ export class AgentBrowser {
       intervalMs: 150,
       label: 'page reload committed',
     });
-    this.exec(['wait', '--load', 'networkidle'], { timeoutMs: 20_000, allowFailure: true });
+    this.exec(['wait', '--load', 'load'], { timeoutMs: 10_000, allowFailure: true });
     await sleep(250);
   }
 

@@ -497,7 +497,7 @@ function UsersTab({
           dataSource={filteredUsers}
           size="middle"
           pagination={{
-            pageSize: 15,
+            defaultPageSize: 15,
             showSizeChanger: true,
             pageSizeOptions: ['10', '15', '30', '50'],
           }}
@@ -1564,7 +1564,7 @@ function ServerConfigTab() {
           dataSource={filteredRows}
           size="middle"
           pagination={{
-            pageSize: 15,
+            defaultPageSize: 15,
             showSizeChanger: true,
             pageSizeOptions: ['10', '15', '30', '50'],
           }}

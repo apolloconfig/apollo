@@ -127,6 +127,7 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
     data: envs = [],
     isLoading: envsLoading,
     isPending: envsPending,
+    isFetching: envsFetching,
     isError: envsError,
     error: envsErrObj,
     refetch: refetchEnvs,
@@ -136,11 +137,11 @@ export function AccessKeysPage({ currentUser: currentUserProp }: AccessKeysPageP
   });
 
   useEffect(() => {
-    if (envsPending || envsError || envs.length === 0) return;
+    if (envsPending || envsFetching || envsError || envs.length === 0) return;
     if (!selectedEnv || !envs.includes(selectedEnv)) {
       setSelectedEnv(envs[0]);
     }
-  }, [envs, envsPending, envsError, selectedEnv]);
+  }, [envs, envsPending, envsFetching, envsError, selectedEnv]);
 
   const handleEnvChange = (nextEnv: string) => {
     setSelectedEnv(nextEnv);

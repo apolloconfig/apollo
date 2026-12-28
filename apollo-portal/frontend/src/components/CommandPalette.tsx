@@ -312,7 +312,18 @@ export function CommandPalette({
         icon: <ExportOutlined />,
         action: () => {
           onClose();
-          window.open(getLegacyUiUrl(), '_blank', 'noopener,noreferrer');
+          const params = new URLSearchParams(location.search);
+          const url = getLegacyUiUrl(
+            currentAppId
+              ? {
+                  appId: currentAppId,
+                  env: params.get('env') ?? undefined,
+                  cluster: params.get('cluster') ?? undefined,
+                  namespace: params.get('namespace') ?? undefined,
+                }
+              : undefined,
+          );
+          window.open(url, '_blank', 'noopener,noreferrer');
         },
       },
     );
@@ -321,6 +332,7 @@ export function CommandPalette({
   }, [
     t,
     currentAppId,
+    location.search,
     isSuperAdmin,
     canCreateApp,
     auditEnabled,

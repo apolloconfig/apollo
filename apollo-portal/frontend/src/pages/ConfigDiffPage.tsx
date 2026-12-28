@@ -119,6 +119,7 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
   const {
     data: envClusters = EMPTY_ENV_CLUSTERS,
     isLoading: envLoading,
+    isFetching: envFetching,
     isError: envError,
     error: envErrObj,
     refetch: refetchEnvClusters,
@@ -150,8 +151,9 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
     [unhealthyEnvs],
   );
 
-  // Populate sensible defaults once cluster list loads (never clobber an env currently in outage)
+  // Populate sensible defaults once cluster list loads (never clobber while fetching or during outage)
   useEffect(() => {
+    if (envLoading || envFetching || envError) return;
     if (clusterPairs.length === 0) return;
     setLeft((prev) => {
       if (prev.env && (prev.cluster || unhealthyEnvSet.has(prev.env))) return prev;
@@ -172,7 +174,15 @@ export function ConfigDiffPage({ themePreset }: ConfigDiffPageProps) {
         ) ?? clusterPairs[0];
       return { ...prev, env: second.env, cluster: second.cluster };
     });
-  }, [clusterPairs, unhealthyEnvSet, initialEnv, initialCluster]);
+  }, [
+    clusterPairs,
+    unhealthyEnvSet,
+    initialEnv,
+    initialCluster,
+    envLoading,
+    envFetching,
+    envError,
+  ]);
 
   const leftNamespacesQuery = useQuery({
     queryKey: queryKeys.nsMeta(left.env, appId, left.cluster),

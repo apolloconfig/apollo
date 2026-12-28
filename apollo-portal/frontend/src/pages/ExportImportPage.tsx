@@ -113,6 +113,7 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
   const {
     data: envClusters = [],
     isLoading: clustersLoading,
+    isFetching: clustersFetching,
     isError: clustersError,
     error: clustersErrObj,
     refetch: refetchClusters,
@@ -133,7 +134,7 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
   );
 
   useEffect(() => {
-    if (selectedAppEnvOutage) return;
+    if (clustersLoading || clustersFetching || clustersError || selectedAppEnvOutage) return;
     if (healthyAppEnvs.length === 0) return;
     const matchedEnv = healthyAppEnvs.find((e) => e.env === appEnv) ?? healthyAppEnvs[0];
     if (matchedEnv.env !== appEnv) {
@@ -144,7 +145,15 @@ export function ExportImportPage({ currentUser }: ExportImportPageProps) {
       const def = clusters.find((c) => c.name === 'default') ?? clusters[0];
       setAppCluster(def?.name ?? '');
     }
-  }, [healthyAppEnvs, selectedAppEnvOutage, appEnv, appCluster]);
+  }, [
+    healthyAppEnvs,
+    selectedAppEnvOutage,
+    appEnv,
+    appCluster,
+    clustersLoading,
+    clustersFetching,
+    clustersError,
+  ]);
 
   const clustersInAppEnv = useMemo(
     () => healthyAppEnvs.find((e) => e.env === appEnv)?.clusters ?? [],

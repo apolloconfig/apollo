@@ -86,12 +86,15 @@ export function ConfigTextTab({
       : rawServerText;
 
   const [draftText, setDraftText] = useState(serverText);
+  const [acceptedServerText, setAcceptedServerText] = useState(serverText);
   const [syntaxFeedback, setSyntaxFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const draftRevisionRef = useRef(0);
-  const lastSyncedRevisionRef = useRef(0);
+  const inFlightSaveRef = useRef<{ submittedText: string } | null>(null);
+  const pendingSavedTextRef = useRef<string | null>(null);
+  const prevServerTextRef = useRef(serverText);
   const lastScopeKeyRef = useRef(namespaceScopeKey);
 
   const parentAppId = namespace.extendInfo?.parentAppId;
@@ -115,25 +118,47 @@ export function ConfigTextTab({
   );
 
   // Sync draftText when switching namespaces, OR when serverText refreshes on the SAME
-  // namespace and no newer local edits have been typed since the last synced revision.
+  // namespace and the editor is semantically clean against the last accepted server baseline
+  // (including after Edit -> Undo back to baseline!). Never clobber genuinely dirty edits,
+  // edits typed while a save request is in flight, or a just-saved value waiting for `onSaved()`
+  // refetch to deliver the updated `serverText` prop.
   useEffect(() => {
     const scopeChanged = lastScopeKeyRef.current !== namespaceScopeKey;
     if (scopeChanged) {
       lastScopeKeyRef.current = namespaceScopeKey;
+      prevServerTextRef.current = serverText;
       draftRevisionRef.current += 1;
-      lastSyncedRevisionRef.current = draftRevisionRef.current;
+      inFlightSaveRef.current = null;
+      pendingSavedTextRef.current = null;
+      setAcceptedServerText(serverText);
       setDraftText(serverText);
       setSyntaxFeedback(null);
       return;
     }
 
-    if (draftRevisionRef.current <= lastSyncedRevisionRef.current) {
+    const serverChanged = prevServerTextRef.current !== serverText;
+    prevServerTextRef.current = serverText;
+
+    if (inFlightSaveRef.current) {
+      return;
+    }
+
+    if (pendingSavedTextRef.current !== null) {
+      if (serverText === pendingSavedTextRef.current || serverChanged) {
+        pendingSavedTextRef.current = null;
+      } else {
+        return;
+      }
+    }
+
+    if (draftText === acceptedServerText && serverText !== acceptedServerText) {
+      setAcceptedServerText(serverText);
       setDraftText(serverText);
       setSyntaxFeedback(null);
     }
-  }, [namespaceScopeKey, serverText]);
+  }, [namespaceScopeKey, serverText, draftText, acceptedServerText]);
 
-  const isDirty = draftText !== serverText;
+  const isDirty = draftText !== acceptedServerText;
   const lineCount = draftText ? draftText.split('\n').length : 0;
   const normalizedFormat = normalizeFormat(namespace.format);
 
@@ -185,6 +210,7 @@ export function ConfigTextTab({
 
   const saveMutation = useMutation({
     mutationFn: async (vars: { text: string; submittedRevision: number }) => {
+      inFlightSaveRef.current = { submittedText: vars.text };
       // Apollo's FileTextResolver treats `updateItemsByText("")` as a silent no-op when
       // a non-properties namespace/branch has no active `content` item yet. Persist an
       // explicit empty `content` item via createItem so clearing inherited master text
@@ -210,20 +236,23 @@ export function ConfigTextTab({
           format: normalizedFormat,
         });
       }
-      return vars.submittedRevision;
+      return vars;
     },
-    onSuccess: (submittedRevision) => {
-      // Only mark revisions up to `submittedRevision` as synced; if the user kept typing
-      // while the save request was in flight, `draftRevisionRef.current > submittedRevision`
-      // preserves their newer edits across the subsequent refetch.
-      lastSyncedRevisionRef.current = Math.max(lastSyncedRevisionRef.current, submittedRevision);
-      if (draftRevisionRef.current === submittedRevision) {
+    onSuccess: (vars) => {
+      inFlightSaveRef.current = null;
+      pendingSavedTextRef.current = vars.text;
+      // Advance acceptedServerText ONLY to the exact text that was persisted; if the user
+      // typed newer edits while the save was in flight, `draftText !== vars.text` keeps
+      // those newer edits intact and Save enabled.
+      setAcceptedServerText(vars.text);
+      if (draftRevisionRef.current === vars.submittedRevision) {
         setSyntaxFeedback(null);
       }
       message.success(t('configText.saveSuccess'));
       onSaved();
     },
     onError: (err: Error) => {
+      inFlightSaveRef.current = null;
       setSyntaxFeedback({
         type: 'error',
         text: err.message || t('errors.requestFailed'),
@@ -256,7 +285,8 @@ export function ConfigTextTab({
               icon={<UndoOutlined />}
               onClick={() => {
                 draftRevisionRef.current += 1;
-                lastSyncedRevisionRef.current = draftRevisionRef.current;
+                pendingSavedTextRef.current = null;
+                setAcceptedServerText(serverText);
                 setDraftText(serverText);
                 setSyntaxFeedback(null);
               }}

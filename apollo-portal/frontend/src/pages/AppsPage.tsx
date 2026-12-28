@@ -489,7 +489,7 @@ export function AppsPage({ currentUser, canCreateApp = true, onOpenCreateApp }: 
               dataSource={filteredPublicNamespaces}
               size="middle"
               pagination={{
-                pageSize: 30,
+                defaultPageSize: 30,
                 showSizeChanger: true,
                 hideOnSinglePage: filteredPublicNamespaces.length <= 30,
               }}

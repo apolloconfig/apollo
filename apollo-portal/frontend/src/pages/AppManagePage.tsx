@@ -431,11 +431,13 @@ function AppSettingsTab({
           <Form.Item
             name="name"
             label={t('governance.settings.appNameLabel')}
-            rules={[{ required: true, message: t('governance.settings.appNameRequired') }]}
+            rules={[
+              { required: true, message: t('governance.settings.appNameRequired') },
+              { max: 64 },
+            ]}
           >
             <Input
               placeholder={t('governance.settings.appNamePlaceholder')}
-              maxLength={64}
               data-testid="app-settings-name-input"
             />
           </Form.Item>
@@ -1162,6 +1164,7 @@ function NamespaceClusterPermissionsTab({
     data: envClusters = [],
     isLoading: envClustersLoading,
     isPending: envClustersPending,
+    isFetching: envClustersFetching,
     isError: envClustersError,
     error: envClustersErrObj,
     refetch: refetchEnvClusters,
@@ -1181,6 +1184,7 @@ function NamespaceClusterPermissionsTab({
     data: appNamespaces = [],
     isLoading: appNamespacesLoading,
     isPending: appNamespacesPending,
+    isFetching: appNamespacesFetching,
     isError: appNamespacesError,
     error: appNamespacesErrObj,
     refetch: refetchAppNamespaces,
@@ -1228,6 +1232,7 @@ function NamespaceClusterPermissionsTab({
   }, [activeEnvEntries, unhealthyEnvEntries, allEnvs, selectedEnv]);
 
   useEffect(() => {
+    if (envClustersPending || envClustersFetching || envClustersError) return;
     if (selectedClusterEnvOutage) return;
     if (activeEnvEntries.length === 0) return;
     if (!selectedClusterEnv || !activeEnvEntries.some((e) => e.env === selectedClusterEnv)) {
@@ -1239,7 +1244,14 @@ function NamespaceClusterPermissionsTab({
         '';
       setSelectedCluster(defCluster);
     }
-  }, [activeEnvEntries, selectedClusterEnv, selectedClusterEnvOutage]);
+  }, [
+    activeEnvEntries,
+    selectedClusterEnv,
+    selectedClusterEnvOutage,
+    envClustersPending,
+    envClustersFetching,
+    envClustersError,
+  ]);
 
   const clustersInSelectedEnv = useMemo(() => {
     const entry = activeEnvEntries.find((e) => e.env === selectedClusterEnv);
@@ -1247,6 +1259,8 @@ function NamespaceClusterPermissionsTab({
   }, [activeEnvEntries, selectedClusterEnv]);
 
   useEffect(() => {
+    if (envClustersPending || envClustersFetching || envClustersError) return;
+    if (selectedClusterEnvOutage) return;
     if (clustersInSelectedEnv.length === 0) return;
     if (!clustersInSelectedEnv.some((c) => c.name === selectedCluster)) {
       const defCluster =
@@ -1254,7 +1268,14 @@ function NamespaceClusterPermissionsTab({
         clustersInSelectedEnv[0].name;
       setSelectedCluster(defCluster);
     }
-  }, [clustersInSelectedEnv, selectedCluster]);
+  }, [
+    clustersInSelectedEnv,
+    selectedCluster,
+    selectedClusterEnvOutage,
+    envClustersPending,
+    envClustersFetching,
+    envClustersError,
+  ]);
 
   const targetClusterPairs = useMemo(() => {
     const pairs: Array<{ env: string; cluster: string }> = [];
@@ -1312,8 +1333,10 @@ function NamespaceClusterPermissionsTab({
     permLoading ||
     !hasAssignRolePermission ||
     envClustersPending ||
+    envClustersFetching ||
     appNamespacesPending ||
-    clusterNamespaceQueries.some((q) => q.isPending);
+    appNamespacesFetching ||
+    clusterNamespaceQueries.some((q) => q.isPending || q.isFetching);
 
   const namespacesLoading =
     envClustersLoading || appNamespacesLoading || clusterNamespaceQueries.some((q) => q.isLoading);

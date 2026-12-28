@@ -799,7 +799,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
             expandedRowRender: renderExpandedTokenRow,
           }}
           pagination={{
-            pageSize: 20,
+            defaultPageSize: 20,
             showSizeChanger: true,
             pageSizeOptions: ['10', '20', '50'],
           }}
@@ -911,7 +911,7 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
             expandedRowRender: renderExpandedTokenRow,
           }}
           pagination={{
-            pageSize: 20,
+            defaultPageSize: 20,
             showSizeChanger: true,
             pageSizeOptions: ['10', '20', '50'],
           }}
@@ -1037,11 +1037,10 @@ export function UserTokensPage({ currentUser, adminMode = false }: UserTokensPag
             <Form.Item
               name="name"
               label={t('tokensAudit.userTokens.fieldName')}
-              rules={[{ required: true }]}
+              rules={[{ required: true }, { max: 64 }]}
             >
               <Input
                 placeholder={t('tokensAudit.userTokens.fieldNamePlaceholder')}
-                maxLength={64}
                 data-testid="token-name-input"
               />
             </Form.Item>

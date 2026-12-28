@@ -33,6 +33,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { checkRootPermission } from '@/api/auth';
 import { globalSearchItems } from '@/api/phase2';
+import { queryKeys } from '@/api/queryKeys';
 import type { ItemInfo, OpenUserInfoDTO } from '@/api/types';
 
 interface GlobalSearchPageProps {
@@ -95,9 +96,11 @@ export function GlobalSearchPage({ currentUser }: GlobalSearchPageProps) {
   const [hasSearched, setHasSearched] = useState(false);
   const [results, setResults] = useState<ItemInfo[]>([]);
   const [hasMoreData, setHasMoreData] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
   const { data: rootPerm, isLoading: permLoading } = useQuery({
-    queryKey: ['perm-root', currentUser?.userId],
+    queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
   });
@@ -126,6 +129,7 @@ export function GlobalSearchPage({ currentUser }: GlobalSearchPageProps) {
     }
     setSubmittedKey(k);
     setSubmittedValue(v);
+    setCurrentPage(1);
     searchMutation.mutate({ key: k, value: v });
   };
 
@@ -276,9 +280,18 @@ export function GlobalSearchPage({ currentUser }: GlobalSearchPageProps) {
           dataSource={results}
           size="middle"
           pagination={{
-            pageSize: 20,
+            current: currentPage,
+            pageSize,
             showSizeChanger: true,
             pageSizeOptions: ['10', '20', '50', '100'],
+            onChange: (nextPage, nextPageSize) => {
+              if (nextPageSize !== pageSize) {
+                setPageSize(nextPageSize);
+                setCurrentPage(1);
+              } else {
+                setCurrentPage(nextPage);
+              }
+            },
           }}
           locale={{
             emptyText: (

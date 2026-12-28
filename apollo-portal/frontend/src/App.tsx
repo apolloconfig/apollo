@@ -15,7 +15,7 @@
  */
 import { StyleProvider } from '@ant-design/cssinjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, Button, ConfigProvider, Result, Spin, theme } from 'antd';
+import { Alert, App as AntdApp, Button, ConfigProvider, Result, Spin, theme } from 'antd';
 import enUS from 'antd/locale/en_US';
 import zhCNLocale from 'antd/locale/zh_CN';
 import {
@@ -44,6 +44,7 @@ import {
   checkRootPermission,
   fetchCurrentUser,
   fetchPageSettings,
+  isForbiddenError,
 } from '@/api/auth';
 import {
   consumePostLoginHash,
@@ -257,19 +258,34 @@ function AuthenticatedPortal({
     retry: false,
   });
 
-  const { data: rootPerm } = useQuery({
+  const {
+    data: rootPerm,
+    isError: rootPermError,
+    error: rootPermErrorObj,
+    refetch: refetchRootPerm,
+  } = useQuery({
     queryKey: queryKeys.permRoot(currentUser?.userId),
     queryFn: () => checkRootPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
+    retry: false,
   });
   const isSuperAdmin = Boolean(rootPerm?.hasPermission);
 
-  const { data: createAppPerm } = useQuery({
+  const {
+    data: createAppPerm,
+    isError: createAppPermError,
+    error: createAppPermErrorObj,
+    refetch: refetchCreateAppPerm,
+  } = useQuery({
     queryKey: queryKeys.permCreateApp(currentUser?.userId),
     queryFn: () => checkCreateApplicationPermission(currentUser!.userId),
     enabled: Boolean(currentUser?.userId),
+    retry: false,
   });
   const canCreateApp = isSuperAdmin || Boolean(createAppPerm?.hasCreateApplicationPermission);
+  const hasTransientPermError =
+    (rootPermError && !isForbiddenError(rootPermErrorObj)) ||
+    (createAppPermError && !isForbiddenError(createAppPermErrorObj));
 
   // Restore any deep #hash saved before login/401 redirect once authenticated
   useEffect(() => {
@@ -367,6 +383,29 @@ function AuthenticatedPortal({
       onOpenShortcuts={() => setShortcutsOpen(true)}
       onCloseShortcuts={() => setShortcutsOpen(false)}
     >
+      {hasTransientPermError && (
+        <div className="px-4 pt-3">
+          <Alert
+            type="error"
+            showIcon
+            data-testid="portal-perm-error-alert"
+            title={t('errors.portalPermCheckFailedTitle')}
+            description={t('errors.portalPermCheckFailedDesc')}
+            action={
+              <Button
+                size="small"
+                data-testid="portal-perm-retry-btn"
+                onClick={() => {
+                  if (rootPermError) void refetchRootPerm();
+                  if (createAppPermError) void refetchCreateAppPerm();
+                }}
+              >
+                {t('errors.retryBtn')}
+              </Button>
+            }
+          />
+        </div>
+      )}
       <Outlet context={outletContext} />
 
       <CommandPalette

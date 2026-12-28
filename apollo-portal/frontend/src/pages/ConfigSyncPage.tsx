@@ -136,6 +136,7 @@ export function ConfigSyncPage() {
   const {
     data: envClusters = EMPTY_ENV_CLUSTERS,
     isLoading: envLoading,
+    isFetching: envFetching,
     isError: envError,
     error: envErrObj,
     refetch: refetchEnvClusters,
@@ -168,6 +169,7 @@ export function ConfigSyncPage() {
   );
 
   useEffect(() => {
+    if (envLoading || envFetching || envError) return;
     if (selectedSourceEnvOutage) return;
     if (clusterPairs.length === 0) return;
     if (!sourceEnv || !sourceCluster) {
@@ -175,7 +177,15 @@ export function ConfigSyncPage() {
       setSourceEnv(def.env);
       setSourceCluster(def.cluster);
     }
-  }, [clusterPairs, selectedSourceEnvOutage, sourceEnv, sourceCluster]);
+  }, [
+    clusterPairs,
+    selectedSourceEnvOutage,
+    sourceEnv,
+    sourceCluster,
+    envLoading,
+    envFetching,
+    envError,
+  ]);
 
   const {
     data: namespacesMeta = EMPTY_NAMESPACES,

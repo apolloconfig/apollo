@@ -73,6 +73,7 @@ import { invalidateNamespaceData, queryKeys } from '@/api/queryKeys';
 import { fetchActiveReleases } from '@/api/releases';
 import type {
   ItemType,
+  OpenGrayReleaseRuleDTO,
   OpenGrayReleaseRuleItemDTO,
   OpenInstanceDTO,
   OpenItemDTO,
@@ -146,6 +147,40 @@ interface GrayMergeSnapshot {
   masterNamespace: OpenNamespaceDTO;
   masterConfig: Record<string, string>;
   masterLock: OpenNamespaceLockDTO | null;
+}
+
+type GrayRuleMutationIntent =
+  | {
+      mode: 'upsert';
+      originalAppId: string | null;
+      nextItem: OpenGrayReleaseRuleItemDTO;
+      expectedBaseline: OpenGrayReleaseRuleItemDTO[];
+    }
+  | {
+      mode: 'delete';
+      targetAppId: string;
+      expectedBaseline: OpenGrayReleaseRuleItemDTO[];
+    };
+
+class GrayRulesConflictError extends Error {
+  readonly liveRules: OpenGrayReleaseRuleDTO | null;
+
+  constructor(liveRules: OpenGrayReleaseRuleDTO | null) {
+    super('Grayscale rules changed concurrently');
+    this.name = 'GrayRulesConflictError';
+    this.liveRules = liveRules;
+  }
+}
+
+function canonicalizeGrayRules(items: readonly OpenGrayReleaseRuleItemDTO[] | undefined): string {
+  const normalized = (items ?? [])
+    .map((item) => ({
+      clientAppId: item.clientAppId.toLowerCase(),
+      clientIpList: [...item.clientIpList].sort(),
+      clientLabelList: [...item.clientLabelList].sort(),
+    }))
+    .sort((a, b) => a.clientAppId.localeCompare(b.clientAppId));
+  return JSON.stringify(normalized);
 }
 
 const EMPTY_RELEASES: OpenReleaseDTO[] = [];
@@ -282,7 +317,12 @@ export function GrayscaleTab({
   const [editingItem, setEditingItem] = useState<OpenItemDTO | null>(null);
   const [overrideMasterKey, setOverrideMasterKey] = useState<string | null>(null);
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
-  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
+  const [editingOriginalAppId, setEditingOriginalAppId] = useState<string | null>(null);
+  const [ruleModalBaseline, setRuleModalBaseline] = useState<OpenGrayReleaseRuleItemDTO[] | null>(
+    null,
+  );
+  const [ruleConflictDetected, setRuleConflictDetected] = useState(false);
+  const [refreshingBranch, setRefreshingBranch] = useState(false);
   const [publishModalOpen, setPublishModalOpen] = useState(false);
   const [grayTextDirty, setGrayTextDirty] = useState(false);
   const [grayTextDiscardSeq, setGrayTextDiscardSeq] = useState(0);
@@ -361,33 +401,71 @@ export function GrayscaleTab({
   const releasesLoading = masterReleaseQuery.isFetching || branchReleaseQuery.isFetching;
   const releasesError = masterReleaseQuery.isError || branchReleaseQuery.isError;
 
-  const latestBranchReleaseId = branchActiveReleases[0]?.id;
-  const { data: branchInstancesPage, isLoading: branchInstancesLoading } = useQuery({
+  const latestBranchRelease = branchActiveReleases[0];
+  const latestBranchReleaseId = latestBranchRelease?.id;
+  const {
+    data: branchInstancesPage,
+    isLoading: branchInstancesLoading,
+    isError: branchInstancesError,
+    error: branchInstancesErrorObj,
+    refetch: refetchBranchInstances,
+  } = useQuery({
     queryKey: queryKeys.instancesByRelease(env, latestBranchReleaseId, 0, 200),
     queryFn: () =>
       fetchInstancesByRelease({ env, releaseId: latestBranchReleaseId!, page: 0, size: 200 }),
     enabled: hasBranch && subTab === 'instances' && Boolean(latestBranchReleaseId),
+    retry: false,
   });
 
-  const refreshAllBranchData = useCallback(() => {
-    void refetchBranch();
-    void refetchRules();
-    void refetchBranchLock();
-    void masterReleaseQuery.refetch();
-    void branchReleaseQuery.refetch();
-    void invalidateNamespaceData(queryClient, {
-      env,
-      appId,
-      clusterName,
-      namespaceName,
-      branchName: branchName || undefined,
-    });
+  const refreshAllBranchData = useCallback(async () => {
+    setRefreshingBranch(true);
+    try {
+      const [, , , , branchRelRes] = await Promise.all([
+        refetchBranch(),
+        refetchRules(),
+        refetchBranchLock(),
+        masterReleaseQuery.refetch(),
+        branchReleaseQuery.refetch(),
+      ]);
+      const freshBranchReleaseId = branchRelRes.data?.[0]?.id ?? latestBranchReleaseId;
+      await Promise.all([
+        invalidateNamespaceData(queryClient, {
+          env,
+          appId,
+          clusterName,
+          namespaceName,
+          branchName: branchName || undefined,
+        }),
+        freshBranchReleaseId
+          ? freshBranchReleaseId === latestBranchReleaseId && subTab === 'instances'
+            ? refetchBranchInstances()
+            : queryClient
+                .fetchQuery({
+                  queryKey: queryKeys.instancesByRelease(env, freshBranchReleaseId, 0, 200),
+                  queryFn: () =>
+                    fetchInstancesByRelease({
+                      env,
+                      releaseId: freshBranchReleaseId,
+                      page: 0,
+                      size: 200,
+                    }),
+                  staleTime: 0,
+                })
+                .catch(() => undefined)
+          : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshingBranch(false);
+    }
   }, [
     refetchBranch,
     refetchRules,
     refetchBranchLock,
     masterReleaseQuery,
     branchReleaseQuery,
+    refetchBranchInstances,
+    latestBranchReleaseId,
+    subTab,
     queryClient,
     env,
     appId,
@@ -624,10 +702,45 @@ export function GrayscaleTab({
   });
 
   const saveRulesMutation = useMutation({
-    mutationFn: async (nextRuleItems: OpenGrayReleaseRuleItemDTO[]) => {
+    mutationFn: async (intent: GrayRuleMutationIntent) => {
       if (!rulesReady) {
         throw new Error(t('errors.loadDataFailed'));
       }
+      // Re-read live server rules before every full-list PUT so concurrent changes
+      // (e.g. another session adding another application's rule) are never silently overwritten.
+      const liveRules = await fetchGrayRules({
+        env,
+        appId,
+        clusterName,
+        namespaceName,
+        branchName,
+      });
+      const liveItems = liveRules?.ruleItems ?? EMPTY_RULES;
+      if (canonicalizeGrayRules(liveItems) !== canonicalizeGrayRules(intent.expectedBaseline)) {
+        throw new GrayRulesConflictError(liveRules);
+      }
+
+      let nextRuleItems: OpenGrayReleaseRuleItemDTO[];
+      if (intent.mode === 'delete') {
+        const targetLower = intent.targetAppId.toLowerCase();
+        nextRuleItems = liveItems.filter((r) => r.clientAppId.toLowerCase() !== targetLower);
+      } else {
+        const origLower = intent.originalAppId?.toLowerCase() ?? null;
+        const targetLower = intent.nextItem.clientAppId.toLowerCase();
+        const duplicate = liveItems.some((r) => {
+          const rLower = r.clientAppId.toLowerCase();
+          return rLower === targetLower && rLower !== origLower;
+        });
+        if (duplicate) {
+          throw new Error(t('grayscale.ruleDuplicateApp', { appId: intent.nextItem.clientAppId }));
+        }
+        const hasOriginalInLive =
+          origLower !== null && liveItems.some((r) => r.clientAppId.toLowerCase() === origLower);
+        nextRuleItems = hasOriginalInLive
+          ? liveItems.map((r) => (r.clientAppId.toLowerCase() === origLower ? intent.nextItem : r))
+          : [...liveItems, intent.nextItem];
+      }
+
       return updateGrayRules({
         env,
         appId,
@@ -646,11 +759,24 @@ export function GrayscaleTab({
     onSuccess: () => {
       message.success(t('grayscale.ruleSaved'));
       setRuleModalOpen(false);
-      setEditingRuleIdx(null);
+      setEditingOriginalAppId(null);
+      setRuleModalBaseline(null);
+      setRuleConflictDetected(false);
       setShowNoRulesHint(false);
       void refetchRules();
     },
-    onError: (err: Error) => message.error(err.message || t('errors.requestFailed')),
+    onError: (err: Error) => {
+      if (err instanceof GrayRulesConflictError) {
+        queryClient.setQueryData(
+          queryKeys.branchRules(env, appId, clusterName, namespaceName, branchName),
+          err.liveRules,
+        );
+        setRuleModalBaseline(err.liveRules?.ruleItems ?? EMPTY_RULES);
+        setRuleConflictDetected(true);
+        return;
+      }
+      message.error(err.message || t('errors.requestFailed'));
+    },
   });
 
   const fetchFreshGrayPublishSnapshot = useCallback(async (): Promise<GrayPublishSnapshot> => {
@@ -826,7 +952,9 @@ export function GrayscaleTab({
     grayMergePreview.snapshot?.masterNamespace.extendInfo?.itemModifiedCnt ?? 0;
 
   const openAddRuleModal = () => {
-    setEditingRuleIdx(null);
+    setEditingOriginalAppId(null);
+    setRuleModalBaseline(ruleItems);
+    setRuleConflictDetected(false);
     ruleForm.resetFields();
     ruleForm.setFieldsValue({
       clientAppId: appId,
@@ -839,8 +967,10 @@ export function GrayscaleTab({
     setRuleModalOpen(true);
   };
 
-  const openEditRuleModal = (idx: number, rule: OpenGrayReleaseRuleItemDTO) => {
-    setEditingRuleIdx(idx);
+  const openEditRuleModal = (rule: OpenGrayReleaseRuleItemDTO) => {
+    setEditingOriginalAppId(rule.clientAppId);
+    setRuleModalBaseline(ruleItems);
+    setRuleConflictDetected(false);
     const hasAllIps = rule.clientIpList.includes('*');
     const hasAllLabels = rule.clientLabelList.includes('*');
     const isBothAll = hasAllIps && hasAllLabels;
@@ -872,9 +1002,13 @@ export function GrayscaleTab({
       return;
     }
 
-    const duplicate = ruleItems.some(
-      (r, idx) => idx !== editingRuleIdx && r.clientAppId === targetAppId,
-    );
+    const expectedBaseline = ruleModalBaseline ?? ruleItems;
+    const origLower = editingOriginalAppId?.toLowerCase() ?? null;
+    const targetLower = targetAppId.toLowerCase();
+    const duplicate = expectedBaseline.some((r) => {
+      const rLower = r.clientAppId.toLowerCase();
+      return rLower === targetLower && rLower !== origLower;
+    });
     if (duplicate) {
       message.error(t('grayscale.ruleDuplicateApp', { appId: targetAppId }));
       return;
@@ -885,12 +1019,13 @@ export function GrayscaleTab({
       clientIpList: ips,
       clientLabelList: labels,
     };
-    const nextList =
-      editingRuleIdx !== null
-        ? ruleItems.map((r, idx) => (idx === editingRuleIdx ? nextItem : r))
-        : [...ruleItems, nextItem];
 
-    saveRulesMutation.mutate(nextList);
+    saveRulesMutation.mutate({
+      mode: 'upsert',
+      originalAppId: editingOriginalAppId,
+      nextItem,
+      expectedBaseline,
+    });
   };
 
   if (branchLoading) {
@@ -1232,14 +1367,14 @@ export function GrayscaleTab({
       title: t('common.actions'),
       key: 'actions',
       width: 110,
-      render: (_, rule, idx) => (
+      render: (_, rule) => (
         <Space size={4}>
           <Button
             type="text"
             size="small"
             icon={<EditOutlined />}
             disabled={!canMutateGrayRules}
-            onClick={() => openEditRuleModal(idx, rule)}
+            onClick={() => openEditRuleModal(rule)}
             data-testid={`edit-rule-${rule.clientAppId}`}
           />
           <Popconfirm
@@ -1248,8 +1383,12 @@ export function GrayscaleTab({
             disabled={!canMutateGrayRules}
             onConfirm={() => {
               if (!rulesReady) return;
-              const next = ruleItems.filter((_, i) => i !== idx);
-              saveRulesMutation.mutate(next);
+              setRuleConflictDetected(false);
+              saveRulesMutation.mutate({
+                mode: 'delete',
+                targetAppId: rule.clientAppId,
+                expectedBaseline: ruleItems,
+              });
             }}
           >
             <Button
@@ -1286,14 +1425,42 @@ export function GrayscaleTab({
       render: (c: string) => <Tag className="apollo-mono m-0 text-xs">{c}</Tag>,
     },
     {
+      title: t('instances.release'),
+      key: 'release',
+      render: (_, inst) => {
+        const matchedRel =
+          inst.configs?.find((c) => Boolean(c.release?.name))?.release ??
+          inst.configs?.[0]?.release;
+        const releaseName = matchedRel?.name || latestBranchRelease?.name;
+        return releaseName ? (
+          <Tag
+            color="blue"
+            className="apollo-mono m-0 text-xs"
+            data-testid="gray-instance-release-name"
+          >
+            {releaseName}
+          </Tag>
+        ) : (
+          <span className="text-xs opacity-50">—</span>
+        );
+      },
+    },
+    {
       title: t('instances.heartbeat'),
-      dataIndex: 'dataChangeCreatedTime',
       key: 'time',
-      render: (ts?: string) => (
-        <span className="apollo-mono text-xs opacity-75">
-          {ts ? dayjs(ts).format('YYYY-MM-DD HH:mm:ss') : '—'}
-        </span>
-      ),
+      render: (_, inst) => {
+        // Never display `inst.dataChangeCreatedTime` (first client registration time) as Config Fetch Time.
+        const deliveryTime = inst.configs?.find((c) =>
+          Boolean(c.releaseDeliveryTime),
+        )?.releaseDeliveryTime;
+        return (
+          <span className="apollo-mono text-xs opacity-75" data-testid="gray-instance-fetch-time">
+            {deliveryTime
+              ? dayjs(deliveryTime).format('YYYY-MM-DD HH:mm:ss')
+              : t('instances.unknownFetchTime')}
+          </span>
+        );
+      },
     },
   ];
 
@@ -1328,7 +1495,13 @@ export function GrayscaleTab({
         </Space>
 
         <Space wrap size={8}>
-          <Button size="small" icon={<ReloadOutlined />} onClick={refreshAllBranchData}>
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={refreshingBranch}
+            onClick={() => void refreshAllBranchData()}
+            data-testid="gray-refresh-btn"
+          >
             {t('common.refresh')}
           </Button>
 
@@ -1616,6 +1789,18 @@ export function GrayscaleTab({
             ),
             children: (
               <div className="flex flex-col gap-3">
+                {ruleConflictDetected && !ruleModalOpen && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    closable
+                    onClose={() => setRuleConflictDetected(false)}
+                    data-testid="gray-rule-conflict-alert"
+                    title={t('grayscale.ruleConflictTitle')}
+                    description={t('grayscale.ruleConflictDesc')}
+                  />
+                )}
+
                 {grayRulesQuery.isError && (
                   <Alert
                     type="error"
@@ -1710,22 +1895,60 @@ export function GrayscaleTab({
               </span>
             ),
             children: (
-              <Table<OpenInstanceDTO>
-                rowKey={(r) => `${r.id}-${r.ip}`}
-                loading={branchInstancesLoading}
-                columns={instanceColumns}
-                dataSource={branchInstancesPage?.instances ?? EMPTY_INSTANCES}
-                size="small"
-                pagination={{ pageSize: 20, hideOnSinglePage: true }}
-                locale={{
-                  emptyText: (
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description={t('instances.empty')}
-                    />
-                  ),
-                }}
-              />
+              <div className="flex flex-col gap-3">
+                {branchInstancesError && (
+                  <Alert
+                    type="error"
+                    showIcon
+                    data-testid="gray-instances-error-alert"
+                    title={t('errors.loadDataFailed')}
+                    description={
+                      branchInstancesErrorObj instanceof Error
+                        ? branchInstancesErrorObj.message
+                        : undefined
+                    }
+                    action={
+                      <Button
+                        size="small"
+                        loading={refreshingBranch || branchInstancesLoading}
+                        onClick={() => void refreshAllBranchData()}
+                        data-testid="gray-instances-retry-btn"
+                      >
+                        {t('errors.retryBtn')}
+                      </Button>
+                    }
+                  />
+                )}
+                <div className="flex items-center justify-end">
+                  <Button
+                    size="small"
+                    icon={<ReloadOutlined />}
+                    loading={refreshingBranch || branchInstancesLoading}
+                    onClick={() => void refreshAllBranchData()}
+                    data-testid="gray-instances-refresh-btn"
+                  >
+                    {t('common.refresh')}
+                  </Button>
+                </div>
+                <Table<OpenInstanceDTO>
+                  rowKey={(r) => `${r.id}-${r.ip}`}
+                  loading={branchInstancesLoading || refreshingBranch}
+                  columns={instanceColumns}
+                  dataSource={branchInstancesPage?.instances ?? EMPTY_INSTANCES}
+                  size="small"
+                  pagination={{ defaultPageSize: 20, hideOnSinglePage: true }}
+                  locale={{
+                    emptyText: branchInstancesError ? (
+                      <span className="text-xs opacity-60">{t('errors.loadDataFailed')}</span>
+                    ) : (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={t('instances.empty')}
+                      />
+                    ),
+                  }}
+                />
+              </div>
             ),
           },
         ]}
@@ -1801,7 +2024,7 @@ export function GrayscaleTab({
       {/* Add / Edit Gray Rule Modal */}
       <Modal
         open={ruleModalOpen}
-        title={editingRuleIdx !== null ? t('grayscale.editRule') : t('grayscale.addRule')}
+        title={editingOriginalAppId !== null ? t('grayscale.editRule') : t('grayscale.addRule')}
         okText={t('common.save')}
         okButtonProps={{
           disabled: !canMutateGrayRules,
@@ -1809,10 +2032,25 @@ export function GrayscaleTab({
         }}
         cancelText={t('common.cancel')}
         confirmLoading={saveRulesMutation.isPending}
-        onCancel={() => setRuleModalOpen(false)}
+        onCancel={() => {
+          setRuleModalOpen(false);
+          setEditingOriginalAppId(null);
+          setRuleModalBaseline(null);
+          setRuleConflictDetected(false);
+        }}
         onOk={() => ruleForm.submit()}
         destroyOnHidden
       >
+        {ruleConflictDetected && (
+          <Alert
+            type="warning"
+            showIcon
+            className="mt-3"
+            data-testid="gray-rule-conflict-alert"
+            title={t('grayscale.ruleConflictTitle')}
+            description={t('grayscale.ruleConflictDesc')}
+          />
+        )}
         <Form form={ruleForm} layout="vertical" className="mt-4" onFinish={handleRuleFormFinish}>
           <Form.Item
             name="clientAppId"

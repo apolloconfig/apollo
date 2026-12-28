@@ -149,17 +149,18 @@ export function CreateAppModal({ open, onClose, currentUser, onCreated }: Create
           label={t('apps.appId')}
           rules={[
             { required: true },
+            { max: 64 },
             {
               pattern: APOLLO_ID_REGEX,
               message: t('apps.appIdPlaceholder'),
             },
           ]}
         >
-          <Input className="apollo-mono" placeholder={t('apps.appIdPlaceholder')} maxLength={64} />
+          <Input className="apollo-mono" placeholder={t('apps.appIdPlaceholder')} />
         </Form.Item>
 
-        <Form.Item name="name" label={t('apps.appName')} rules={[{ required: true }]}>
-          <Input placeholder={t('apps.appNamePlaceholder')} maxLength={64} />
+        <Form.Item name="name" label={t('apps.appName')} rules={[{ required: true }, { max: 64 }]}>
+          <Input placeholder={t('apps.appNamePlaceholder')} />
         </Form.Item>
 
         <Form.Item name="ownerName" label={t('apps.owner')} rules={[{ required: true }]}>

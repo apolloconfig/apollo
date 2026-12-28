@@ -491,13 +491,27 @@ export function NamespaceTreePanel({
             label={t('workbench.clusterName')}
             rules={[
               { required: true },
-              { pattern: APOLLO_ID_REGEX, message: t('workbench.clusterNamePlaceholder') },
+              {
+                validator: (_, val: string) => {
+                  const trimmed = (val ?? '').trim();
+                  if (!trimmed) return Promise.resolve();
+                  if (!APOLLO_ID_REGEX.test(trimmed)) {
+                    return Promise.reject(new Error(t('workbench.clusterNamePlaceholder')));
+                  }
+                  if (trimmed.length > 32) {
+                    return Promise.reject(
+                      new Error(t('workbench.clusterNameLengthError', { total: trimmed.length })),
+                    );
+                  }
+                  return Promise.resolve();
+                },
+              },
             ]}
           >
             <Input
               className="apollo-mono"
               placeholder={t('workbench.clusterNamePlaceholder')}
-              maxLength={32}
+              data-testid="create-cluster-name-input"
             />
           </Form.Item>
           <Form.Item name="comment" label={t('workbench.namespaceComment')}>
@@ -572,6 +586,7 @@ export function NamespaceTreePanel({
           <Form.Item
             name="name"
             label={t('workbench.namespaceName')}
+            dependencies={['format', 'isPublic', 'appendNamespacePrefix']}
             extra={
               <div className="flex items-center justify-between gap-2 mt-1">
                 <span className="text-xs opacity-65 truncate">
@@ -584,6 +599,7 @@ export function NamespaceTreePanel({
                 </span>
                 <span
                   className="text-xs shrink-0 apollo-mono"
+                  data-testid="create-ns-length-counter"
                   style={{ color: lenCheck.valid ? 'var(--apollo-text-muted)' : '#ff4d4f' }}
                 >
                   {lenCheck.totalLen}/32
@@ -630,7 +646,7 @@ export function NamespaceTreePanel({
             <Input
               className="apollo-mono"
               placeholder={t('workbench.namespaceNamePlaceholder')}
-              maxLength={32}
+              data-testid="create-ns-name-input"
             />
           </Form.Item>
 

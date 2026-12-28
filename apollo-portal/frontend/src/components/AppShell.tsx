@@ -414,9 +414,21 @@ export function AppShell({
     );
   };
 
+  const searchParams = new URLSearchParams(location.search);
+  const legacyUiUrl = getLegacyUiUrl(
+    isAppScoped && currentAppId
+      ? {
+          appId: currentAppId,
+          env: searchParams.get('env') ?? undefined,
+          cluster: searchParams.get('cluster') ?? undefined,
+          namespace: searchParams.get('namespace') ?? undefined,
+        }
+      : undefined,
+  );
+
   const legacyFooterLink = (
     <a
-      href={getLegacyUiUrl()}
+      href={legacyUiUrl}
       target="_blank"
       rel="noreferrer"
       data-testid="legacy-ui-link"

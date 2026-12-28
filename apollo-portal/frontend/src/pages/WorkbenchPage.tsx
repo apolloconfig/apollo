@@ -136,6 +136,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const [publishOpen, setPublishOpen] = useState(false);
   const [importNsModalOpen, setImportNsModalOpen] = useState(false);
   const [importNsFileList, setImportNsFileList] = useState<UploadFile[]>([]);
+  const [importNsError, setImportNsError] = useState<string | null>(null);
   const [deleteNsModalOpen, setDeleteNsModalOpen] = useState(false);
   const [textEditorDirty, setTextEditorDirty] = useState(false);
   const [textDiscardSeq, setTextDiscardSeq] = useState(0);
@@ -249,10 +250,10 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
 
   const healthyEnvs = useMemo(() => envClusters.filter((ec) => ec.code === 200), [envClusters]);
 
-  // Keep the requested env selected even when `/envclusters` reports a per-env HTTP 200
-  // outage (`ec.code !== 200`), so we never jump to another env or wipe an open dirty editor.
+  // Never silently fall back an explicitly URL-requested env/cluster/namespace to `default`
+  // or `application` while topology is loading/fetching or missing, preventing wrong-target writes.
   const selectedEnv = useMemo(() => {
-    if (paramEnv && envClusters.some((e) => e.env === paramEnv)) {
+    if (paramEnv) {
       return paramEnv;
     }
     return healthyEnvs[0]?.env ?? envClusters[0]?.env ?? '';
@@ -263,21 +264,26 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     [envClusters, selectedEnv],
   );
   const selectedEnvOutage = Boolean(selectedEnvEntry && selectedEnvEntry.code !== 200);
+  const requestedEnvMissing = Boolean(paramEnv && !selectedEnvEntry);
 
   const clustersInEnv = useMemo(() => {
     return healthyEnvs.find((e) => e.env === selectedEnv)?.clusters ?? [];
   }, [healthyEnvs, selectedEnv]);
 
   const selectedCluster = useMemo(() => {
-    if (selectedEnvOutage) {
-      return paramCluster;
-    }
-    if (paramCluster && clustersInEnv.some((c) => c.name === paramCluster)) {
+    if (paramCluster) {
       return paramCluster;
     }
     const defaultCluster = clustersInEnv.find((c) => c.name === 'default');
     return defaultCluster?.name ?? clustersInEnv[0]?.name ?? '';
-  }, [selectedEnvOutage, paramCluster, clustersInEnv]);
+  }, [paramCluster, clustersInEnv]);
+
+  const requestedClusterMissing = Boolean(
+    paramCluster &&
+      !selectedEnvOutage &&
+      !requestedEnvMissing &&
+      !clustersInEnv.some((c) => c.name === paramCluster),
+  );
 
   const {
     data: namespaces = EMPTY_NAMESPACES,
@@ -290,7 +296,14 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   } = useQuery({
     queryKey: queryKeys.namespaces(selectedEnv, appId, selectedCluster),
     queryFn: () => fetchNamespaces(selectedEnv, appId, selectedCluster),
-    enabled: Boolean(appId && selectedEnv && selectedCluster && !selectedEnvOutage),
+    enabled: Boolean(
+      appId &&
+        selectedEnv &&
+        selectedCluster &&
+        !selectedEnvOutage &&
+        !requestedEnvMissing &&
+        !requestedClusterMissing,
+    ),
   });
 
   const { data: missingNamespaces = EMPTY_MISSING_NAMESPACES, refetch: refetchMissingNamespaces } =
@@ -299,7 +312,14 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
       queryFn: async () =>
         (await fetchMissingNamespaces(appId, selectedEnv, selectedCluster)) ??
         EMPTY_MISSING_NAMESPACES,
-      enabled: Boolean(appId && selectedEnv && selectedCluster && !selectedEnvOutage),
+      enabled: Boolean(
+        appId &&
+          selectedEnv &&
+          selectedCluster &&
+          !selectedEnvOutage &&
+          !requestedEnvMissing &&
+          !requestedClusterMissing,
+      ),
       retry: false,
     });
 
@@ -324,19 +344,32 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   });
 
   const selectedNamespaceObj = useMemo(() => {
+    if (requestedEnvMissing || requestedClusterMissing) {
+      return undefined;
+    }
     if (paramNamespace) {
-      const found = namespaces.find((n) => n.namespaceName === paramNamespace);
-      if (found) return found;
+      return namespaces.find((n) => n.namespaceName === paramNamespace);
     }
     const defaultNs = namespaces.find((n) => n.namespaceName === 'application');
     return defaultNs ?? namespaces[0];
-  }, [paramNamespace, namespaces]);
+  }, [requestedEnvMissing, requestedClusterMissing, paramNamespace, namespaces]);
+
+  const requestedNamespaceMissing = Boolean(
+    paramNamespace && !requestedEnvMissing && !requestedClusterMissing && !selectedNamespaceObj,
+  );
+  const hasUnresolvedRequestedTarget =
+    requestedEnvMissing || requestedClusterMissing || requestedNamespaceMissing;
+  const isRequestedTargetResolving =
+    (requestedEnvMissing && (envLoading || envFetching || (!envSuccess && !envError))) ||
+    (requestedClusterMissing && (envLoading || envFetching || (!envSuccess && !envError))) ||
+    (requestedNamespaceMissing &&
+      (namespacesLoading || namespacesFetching || (!namespacesSuccess && !namespacesError)));
 
   const selectedNamespace = selectedNamespaceObj?.namespaceName ?? '';
   const prevResolvedNsRef = useRef('');
 
   // Sync resolved defaults into URL strictly after topology & namespace queries succeed,
-  // so transient network/5xx errors never clobber valid deep-link URL query parameters.
+  // and NEVER overwrite an explicitly requested target that is still resolving or missing.
   // Also auto-switch from `table` to `text` whenever selecting a non-properties namespace
   // (e.g., right after creating `routing.yaml` while `tab=table` was active on `application`).
   useEffect(() => {
@@ -344,6 +377,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
       !envSuccess ||
       envFetching ||
       selectedEnvOutage ||
+      hasUnresolvedRequestedTarget ||
       !selectedEnv ||
       !selectedCluster ||
       !namespacesSuccess ||
@@ -384,6 +418,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     envSuccess,
     envFetching,
     selectedEnvOutage,
+    hasUnresolvedRequestedTarget,
     selectedEnv,
     selectedCluster,
     namespacesSuccess,
@@ -480,7 +515,8 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
   const importNsMutation = useMutation({
     mutationFn: (target: { env: string; clusterName: string; namespaceName: string }) => {
       const file = importNsFileList[0]?.originFileObj;
-      if (!file) throw new Error(t('exportImport.selectFileFirst'));
+      if (!file) throw new Error(t('workbench.importNamespaceSelectFileFirst'));
+      setImportNsError(null);
       return importNamespaceItemsFile({
         appId,
         env: target.env,
@@ -491,11 +527,23 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
     },
     onSuccess: () => {
       message.success(t('workbench.importNamespaceSuccess'));
+      setImportNsError(null);
       setImportNsModalOpen(false);
       setImportNsFileList([]);
     },
     onError: (err: Error) => {
-      message.error(err.message || t('errors.requestFailed'));
+      const rawMsg = err.message || t('errors.requestFailed');
+      const dedupedMsg = Array.from(
+        new Set(
+          rawMsg
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean),
+        ),
+      ).join('\n');
+      const finalMsg = dedupedMsg || t('errors.requestFailed');
+      setImportNsError(finalMsg);
+      message.error(finalMsg);
     },
     onSettled: (_data, _err, target) => {
       void invalidateNamespaceData(queryClient, {
@@ -656,6 +704,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         disabled: isConfigHidden || lockedByOther || !canModifyNamespace,
         onClick: () => {
           setImportNsFileList([]);
+          setImportNsError(null);
           setImportNsModalOpen(true);
         },
       },
@@ -690,9 +739,18 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         selectedNamespace={selectedNamespace}
         namespaces={namespaces}
         namespacesLoading={envLoading || namespacesLoading}
-        canCreateCluster={canCreateCluster}
-        canCreateNamespace={canCreateNamespace}
-        canCreatePrivateNamespace={canCreatePrivateNamespace}
+        canCreateCluster={
+          canCreateCluster && !hasUnresolvedRequestedTarget && !selectedEnvOutage && !envError
+        }
+        canCreateNamespace={
+          canCreateNamespace && !hasUnresolvedRequestedTarget && !selectedEnvOutage && !envError
+        }
+        canCreatePrivateNamespace={
+          canCreatePrivateNamespace &&
+          !hasUnresolvedRequestedTarget &&
+          !selectedEnvOutage &&
+          !envError
+        }
         onSelectEnv={(env) => {
           if (env === selectedEnv) return;
           const envInfo = healthyEnvs.find((e) => e.env === env);
@@ -977,7 +1035,63 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
           </div>
         )}
 
-        {!selectedNamespaceObj ? (
+        {isRequestedTargetResolving ? (
+          <div className="p-8 flex flex-col gap-3" data-testid="workbench-target-resolving">
+            <Typography.Text type="secondary" className="text-xs apollo-mono">
+              {t('workbench.resolvingTargetTitle', {
+                target: [selectedEnv, selectedCluster, paramNamespace].filter(Boolean).join(' / '),
+              })}
+            </Typography.Text>
+            <Skeleton active paragraph={{ rows: 6 }} />
+          </div>
+        ) : hasUnresolvedRequestedTarget && !envError && !selectedEnvOutage && !namespacesError ? (
+          <div className="p-6">
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="workbench-target-not-found"
+              title={t('workbench.targetNotFoundTitle', {
+                target: [selectedEnv, selectedCluster, paramNamespace].filter(Boolean).join(' / '),
+              })}
+              description={t('workbench.targetNotFoundDesc')}
+              action={
+                <Space size={6}>
+                  <Button
+                    size="small"
+                    loading={envFetching || namespacesFetching}
+                    onClick={() => {
+                      void refetchEnvClusters();
+                      void refetchNamespaces();
+                    }}
+                  >
+                    {t('errors.retryBtn')}
+                  </Button>
+                  <Button
+                    size="small"
+                    type="primary"
+                    data-testid="workbench-fallback-default-btn"
+                    onClick={() => {
+                      const fallbackEnv = healthyEnvs[0]?.env ?? '';
+                      const fallbackClusters =
+                        healthyEnvs.find((e) => e.env === fallbackEnv)?.clusters ?? [];
+                      const fallbackCluster =
+                        fallbackClusters.find((c) => c.name === 'default')?.name ??
+                        fallbackClusters[0]?.name ??
+                        '';
+                      updateUrlParams({
+                        env: fallbackEnv,
+                        cluster: fallbackCluster,
+                        namespace: '',
+                      });
+                    }}
+                  >
+                    {t('workbench.switchToDefaultTarget')}
+                  </Button>
+                </Space>
+              }
+            />
+          </div>
+        ) : !selectedNamespaceObj ? (
           envError || selectedEnvOutage || namespacesError ? null : (
             <div className="p-10">
               {envLoading || namespacesLoading ? (
@@ -1398,6 +1512,7 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         onCancel={() => {
           setImportNsModalOpen(false);
           setImportNsFileList([]);
+          setImportNsError(null);
         }}
         onOk={() =>
           importNsMutation.mutate({
@@ -1408,11 +1523,21 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
         }
         destroyOnHidden
       >
-        <div className="mt-4">
+        <div className="mt-4 flex flex-col gap-3">
+          {importNsError && (
+            <Alert
+              type="error"
+              showIcon
+              data-testid="import-ns-error-alert"
+              title={t('errors.requestFailed')}
+              description={<pre className="m-0 text-xs whitespace-pre-wrap">{importNsError}</pre>}
+            />
+          )}
           <Upload.Dragger
             maxCount={1}
             fileList={importNsFileList}
             beforeUpload={(file) => {
+              setImportNsError(null);
               setImportNsFileList([
                 {
                   uid: file.uid,
@@ -1423,12 +1548,19 @@ export function WorkbenchPage({ currentUser, themePreset }: WorkbenchPageProps) 
               ]);
               return false;
             }}
-            onRemove={() => setImportNsFileList([])}
+            onRemove={() => {
+              setImportNsFileList([]);
+              setImportNsError(null);
+            }}
           >
             <p className="ant-upload-drag-icon">
               <InboxOutlined />
             </p>
-            <p className="ant-upload-text text-sm">{t('exportImport.uploadTitle')}</p>
+            <p className="ant-upload-text text-sm">
+              {t('workbench.importNamespaceUploadTitle', {
+                format: selectedNamespaceObj?.format || 'properties',
+              })}
+            </p>
             <p className="ant-upload-hint text-xs">
               {t('workbench.importNamespaceHint', {
                 format: selectedNamespaceObj?.format || 'properties',

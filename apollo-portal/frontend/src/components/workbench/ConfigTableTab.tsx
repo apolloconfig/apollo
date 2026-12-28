@@ -599,19 +599,32 @@ export function ConfigTableTab({
     {
       title: t('common.updatedAt'),
       key: 'updated',
-      width: 114,
-      render: (_, item) => (
-        <div className="text-xs opacity-70">
-          <div className="truncate">
-            {item.dataChangeLastModifiedByDisplayName || item.dataChangeLastModifiedBy || '—'}
-          </div>
-          {item.dataChangeLastModifiedTime && (
-            <div className="text-[11px] opacity-75 apollo-mono">
-              {dayjs(item.dataChangeLastModifiedTime).format('MM-DD HH:mm')}
+      width: 148,
+      render: (_, item) => {
+        const username = item.dataChangeLastModifiedBy || item.dataChangeCreatedBy || '';
+        const displayName =
+          item.dataChangeLastModifiedByDisplayName || item.dataChangeCreatedByDisplayName || '';
+        const actorLabel =
+          displayName && username && displayName !== username
+            ? `${displayName} (${username})`
+            : displayName || username || '—';
+        const modifiedTime = item.dataChangeLastModifiedTime || item.dataChangeCreatedTime;
+        return (
+          <div className="text-xs opacity-75">
+            <div className="truncate" title={actorLabel}>
+              {actorLabel}
             </div>
-          )}
-        </div>
-      ),
+            {modifiedTime && (
+              <div
+                className="text-[11px] opacity-75 apollo-mono"
+                title={dayjs(modifiedTime).format('YYYY-MM-DD HH:mm:ss')}
+              >
+                {dayjs(modifiedTime).format('YYYY-MM-DD HH:mm:ss')}
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: t('common.actions'),
@@ -784,7 +797,7 @@ export function ConfigTableTab({
         dataSource={filteredItems}
         size="middle"
         pagination={{
-          pageSize: 50,
+          defaultPageSize: 50,
           showSizeChanger: true,
           hideOnSinglePage: filteredItems.length <= 50,
         }}
@@ -948,6 +961,7 @@ export function ConfigTableTab({
               className="sm:col-span-2"
               rules={[
                 { required: true, whitespace: true },
+                { max: 128 },
                 {
                   validator: (_, val: string) => {
                     if (editingItem) return Promise.resolve();
@@ -969,7 +983,6 @@ export function ConfigTableTab({
                 className="apollo-mono"
                 disabled={Boolean(editingItem || overrideCreateKey)}
                 placeholder={t('configTable.keyPlaceholder')}
-                maxLength={128}
                 data-testid="item-key-input"
               />
             </Form.Item>

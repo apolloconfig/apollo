@@ -218,10 +218,14 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
       title: t('instances.release'),
       key: 'release',
       render: (_, inst) => {
-        const rel = inst.configs?.[0]?.release;
-        return rel ? (
-          <Tag color="blue" className="m-0 apollo-mono text-xs">
-            {rel.name}
+        const matchedRel =
+          inst.configs?.find((c) => Boolean(c.release?.name))?.release ??
+          inst.configs?.[0]?.release;
+        const releaseName =
+          matchedRel?.name || (scope === 'latest' ? latestRelease?.name : undefined);
+        return releaseName ? (
+          <Tag color="blue" className="m-0 apollo-mono text-xs" data-testid="instance-release-name">
+            {releaseName}
           </Tag>
         ) : (
           <span className="text-xs opacity-50">—</span>
@@ -233,13 +237,16 @@ export function InstancesTab({ env, appId, clusterName, namespaceName }: Instanc
       key: 'heartbeat',
       width: 180,
       render: (_, inst) => {
-        const ts =
-          inst.configs?.[0]?.releaseDeliveryTime ||
-          inst.configs?.[0]?.dataChangeLastModifiedTime ||
-          inst.dataChangeCreatedTime;
+        // Never fall back to `inst.dataChangeCreatedTime` (instance first-registration time).
+        // Show `releaseDeliveryTime` only when returned by the backend; otherwise explicit Unknown.
+        const deliveryTime = inst.configs?.find((c) =>
+          Boolean(c.releaseDeliveryTime),
+        )?.releaseDeliveryTime;
         return (
-          <span className="apollo-mono text-xs opacity-75">
-            {ts ? dayjs(ts).format('YYYY-MM-DD HH:mm:ss') : '—'}
+          <span className="apollo-mono text-xs opacity-75" data-testid="instance-fetch-time">
+            {deliveryTime
+              ? dayjs(deliveryTime).format('YYYY-MM-DD HH:mm:ss')
+              : t('instances.unknownFetchTime')}
           </span>
         );
       },

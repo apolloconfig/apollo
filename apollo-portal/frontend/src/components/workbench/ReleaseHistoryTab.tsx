@@ -593,7 +593,7 @@ export function ReleaseHistoryTab({
         dataSource={filteredHistories}
         size="middle"
         pagination={{
-          pageSize: 20,
+          defaultPageSize: 20,
           showSizeChanger: true,
           hideOnSinglePage: filteredHistories.length <= 20,
         }}

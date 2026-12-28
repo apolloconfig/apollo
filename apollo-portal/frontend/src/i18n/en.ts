@@ -192,6 +192,7 @@ export const en = {
     createClusterTitle: 'Create Cluster',
     clusterName: 'Cluster Name',
     clusterNamePlaceholder: 'e.g. us-east-1 or canary',
+    clusterNameLengthError: 'Cluster name length ({{total}}/32) exceeds 32 characters.',
     clusterCreated: 'Cluster created successfully',
     createNamespaceTitle: 'Create Namespace',
     namespaceName: 'Namespace Name',
@@ -231,7 +232,9 @@ export const en = {
     exportNamespace: 'Export Namespace',
     importNamespace: 'Import Namespace',
     importNamespaceTitle: 'Import Configuration into {{namespace}}',
-    importNamespaceHint: 'Upload a configuration file matching the {{format}} format.',
+    importNamespaceUploadTitle: 'Click or drag a .{{format}} file here to upload',
+    importNamespaceHint: 'Upload a configuration file matching the .{{format}} format.',
+    importNamespaceSelectFileFirst: 'Please select a configuration file first.',
     importNamespaceSuccess: 'Namespace imported as unpublished draft',
     deleteNamespace: 'Delete Namespace',
     unlinkNamespace: 'Unlink Public Namespace',
@@ -326,6 +329,11 @@ export const en = {
     permissionCheckErrorTitle: 'Failed to verify namespace permissions',
     permissionCheckErrorDesc:
       'Editing and publishing controls are temporarily disabled until permission verification succeeds.',
+    resolvingTargetTitle: 'Loading target workspace ({{target}})...',
+    targetNotFoundTitle: 'Requested target not found ({{target}})',
+    targetNotFoundDesc:
+      'The cluster or namespace in the URL does not exist or is not yet available. Writes are disabled to avoid modifying the wrong target.',
+    switchToDefaultTarget: 'Switch to Default',
   },
   configTable: {
     filterPlaceholder: 'Filter by key, value, or comment...',
@@ -417,6 +425,7 @@ export const en = {
     draftChangedTitle: 'Draft changed since this preview was opened',
     draftChangedDesc:
       'Another change was saved to this namespace before publishing. Review the refreshed diff below and confirm again to publish.',
+    pendingChangesActorsTitle: 'Pending changes ({{count}})',
   },
   history: {
     searchPlaceholder: 'Filter by release name, comment, or operator...',
@@ -475,6 +484,7 @@ export const en = {
     emptyOutdated: 'All reporting clients are already on the latest release.',
     outdatedReleaseGroupTitle: 'Release {{name}} (ID #{{id}})',
     outdatedClientCount: '{{count}} outdated client(s)',
+    unknownFetchTime: 'Unknown',
   },
   errors: {
     requestFailed: 'Request failed',
@@ -490,6 +500,9 @@ export const en = {
     lookupNamespaceFailedTitle: 'Failed to look up AppNamespace',
     clusterNamespacesReadError:
       'Failed to load namespaces for cluster {{cluster}} in {{env}}. Retry before modifying roles.',
+    portalPermCheckFailedTitle: 'Failed to verify account permissions',
+    portalPermCheckFailedDesc:
+      'Some administrator or app-creation controls may be hidden until permission verification succeeds.',
   },
   grayscale: {
     emptyTitle: 'No Active Grayscale Branch',
@@ -541,6 +554,9 @@ export const en = {
       'Provide at least one Client IP or Label, or enable Apply to all instances.',
     ruleDuplicateApp: 'A rule for App ID "{{appId}}" already exists.',
     ruleSaved: 'Grayscale rules saved',
+    ruleConflictTitle: 'Grayscale rules were modified by another session',
+    ruleConflictDesc:
+      'Live gray rules changed before your update was sent, so your save was aborted to avoid overwriting another application’s rule. Review the refreshed rules and submit again.',
     ruleEmpty: 'No grayscale rules configured yet. Add a rule to target specific IPs or labels.',
     noGrayItems: 'No grayscale overrides yet. Add or modify items to override master config.',
     branchDiffSubtitle: 'Comparing master baseline (left) against grayscale branch (right)',
@@ -679,6 +695,7 @@ export const en = {
     modified: 'Modified',
     deleted: 'Deleted',
     noItemChanges: 'Metadata update',
+    commentLabel: 'Comment',
   },
   ...governanceEn,
   ...tokensAuditEn,

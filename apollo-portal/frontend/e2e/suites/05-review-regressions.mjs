@@ -2549,6 +2549,33 @@ export async function runReviewRegressionsSuite(browser, cfg) {
           },
         );
 
+        // Round-2 #5 (InstancesTab): verify Latest scope shows queried active release name (`inst-rel-2`)
+        // and valid fetch time (from releaseDeliveryTime), while All scope never shows creation time as fetch time!
+        await browser.waitForTestId('instance-release-name', 10_000);
+        assert(
+          browser.getText(testid('instance-release-name')).includes('inst-rel-2'),
+          `Expected Latest scope instance-release-name to show inst-rel-2, got "${browser.getText(testid('instance-release-name'))}"`,
+        );
+        await browser.waitForTestId('instance-fetch-time', 10_000);
+        assert(
+          !/unknown|未知/i.test(browser.getText(testid('instance-fetch-time'))),
+          `Expected Latest scope instance-fetch-time to show real delivery time, got "${browser.getText(testid('instance-fetch-time'))}"`,
+        );
+
+        browser.clickTestId('instances-scope-all');
+        await browser.waitForBodyText('10.77.1.1', 15_000);
+        const allScopeFetchTexts = browser.eval(`(() => {
+          return Array.from(document.querySelectorAll('[data-testid="instance-fetch-time"]')).map((el) =>
+            (el.textContent || '').trim(),
+          );
+        })()`);
+        for (const t of allScopeFetchTexts ?? []) {
+          assert(
+            /unknown|未知|—|-/i.test(t),
+            `All-scope instance-fetch-time must show Unknown when releaseDeliveryTime is absent (never dataChangeCreatedTime), got "${t}"`,
+          );
+        }
+
         // Switch to Outdated Releases view -> verify stale client 10.77.1.1 appears under outdated group
         browser.clickTestId('instances-scope-outdated');
         await browser.waitForTestId('instances-outdated-view', 15_000);
@@ -2574,6 +2601,701 @@ export async function runReviewRegressionsSuite(browser, cfg) {
         browser.screenshot(
           '05-p2-instances-outdated-clients.png',
           'P2 #7 InstancesTab Outdated Releases view listing stale client 10.77.1.1',
+        );
+      },
+    );
+
+    await step(
+      'nobodyiam Round-2 #1 & #5: Concurrent gray rule conflict guard + Gray Refresh live instances',
+      async () => {
+        // Create public namespace `r2gray` on appId and link into consumerAppId so ConfigService routes consumerAppId to gray!
+        const r2PubShort = `r2g${cfg.runId}`;
+        const r2NsRes = portalApi(browser, `/openapi/v1/apps/${appId}/appnamespaces`, {
+          method: 'POST',
+          body: {
+            appId,
+            name: r2PubShort,
+            format: 'properties',
+            isPublic: true,
+            appendNamespacePrefix: true,
+            comment: 'Round-2 #1 & #5 gray rules + instances test',
+            dataChangeCreatedBy: owner,
+          },
+        });
+        assert(
+          r2NsRes?.ok && r2NsRes.data?.name,
+          `Create r2gray failed: ${JSON.stringify(r2NsRes)}`,
+        );
+        const r2GrayNs = r2NsRes.data.name;
+
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/${encodeURIComponent(r2GrayNs)}/items`,
+            {
+              method: 'POST',
+              body: {
+                key: 'mode',
+                value: 'master',
+                type: 0,
+                comment: '',
+                dataChangeCreatedBy: owner,
+              },
+            },
+          )?.ok,
+          'Seed r2gray master item failed',
+        );
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/${encodeURIComponent(r2GrayNs)}/releases`,
+            {
+              method: 'POST',
+              body: { releaseTitle: 'r2gray-m1', releaseComment: '', releasedBy: owner },
+            },
+          )?.ok,
+          'Publish r2gray master failed',
+        );
+        assert(
+          portalApi(browser, '/openapi/v1/namespaces', {
+            method: 'POST',
+            body: [
+              {
+                appId: consumerAppId,
+                env: 'LOCAL',
+                clusterName: 'default',
+                appNamespaceName: r2GrayNs,
+              },
+            ],
+          })?.ok,
+          'Associate r2gray into consumerAppId failed',
+        );
+
+        // Create gray branch, seed mode=canary, gray publish, and seed initial rule for `appId` (acting as order-api)
+        const brCreate = portalApi(
+          browser,
+          `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/${encodeURIComponent(r2GrayNs)}/branches`,
+          { method: 'POST', body: {} },
+        );
+        const r2Branch = brCreate?.data?.clusterName;
+        assert(r2Branch, `Create r2gray branch failed: ${JSON.stringify(brCreate)}`);
+
+        const modeKeyB64 = Buffer.from('mode', 'utf8').toString('base64url');
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/${encodeURIComponent(r2Branch)}/namespaces/${encodeURIComponent(r2GrayNs)}/encodedItems/${modeKeyB64}?createIfNotExists=true`,
+            {
+              method: 'PUT',
+              body: {
+                key: 'mode',
+                value: 'canary',
+                type: 0,
+                comment: '',
+                dataChangeCreatedBy: owner,
+                dataChangeLastModifiedBy: owner,
+              },
+            },
+          )?.ok,
+          'Seed r2gray branch canary failed',
+        );
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/${encodeURIComponent(r2GrayNs)}/branches/${encodeURIComponent(r2Branch)}/releases`,
+            {
+              method: 'POST',
+              body: { releaseTitle: 'r2gray-g1', releaseComment: '', releasedBy: owner },
+            },
+          )?.ok,
+          'Publish r2gray branch failed',
+        );
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/${encodeURIComponent(r2GrayNs)}/branches/${encodeURIComponent(r2Branch)}/rules`,
+            {
+              method: 'PUT',
+              body: {
+                appId,
+                clusterName: 'default',
+                namespaceName: r2GrayNs,
+                branchName: r2Branch,
+                ruleItems: [
+                  { clientAppId: appId, clientIpList: ['10.10.1.1'], clientLabelList: [] },
+                ],
+                dataChangeCreatedBy: owner,
+                dataChangeLastModifiedBy: owner,
+              },
+            },
+          )?.ok,
+          'Seed initial gray rule failed',
+        );
+
+        browser.open(
+          `${cfg.portalBaseUrl}#/apps/${appId}?env=LOCAL&cluster=default&namespace=${encodeURIComponent(r2GrayNs)}`,
+        );
+        await browser.reload();
+        await browser.waitForTestId(`namespace-item-${r2GrayNs}`, 15_000);
+        browser.clickTestId(`namespace-item-${r2GrayNs}`);
+        await browser.waitForTestId('tab-grayscale', 15_000);
+        browser.clickTestId('tab-grayscale');
+        await browser.waitForTestId('gray-subtab-rules', 15_000);
+        browser.clickTestId('gray-subtab-rules');
+        await browser.waitForTestId(`edit-rule-${appId}`, 15_000);
+
+        // Session A opens Edit modal for appId (order-api)
+        browser.clickTestId(`edit-rule-${appId}`);
+        await browser.waitForTestId('gray-rule-ips-input', 10_000);
+
+        // Session B concurrently adds consumerAppId (payment-api, 10.20.2.2) rule while Session A's modal is open!
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/${encodeURIComponent(r2GrayNs)}/branches/${encodeURIComponent(r2Branch)}/rules`,
+            {
+              method: 'PUT',
+              body: {
+                appId,
+                clusterName: 'default',
+                namespaceName: r2GrayNs,
+                branchName: r2Branch,
+                ruleItems: [
+                  { clientAppId: appId, clientIpList: ['10.10.1.1'], clientLabelList: [] },
+                  { clientAppId: consumerAppId, clientIpList: ['10.20.2.2'], clientLabelList: [] },
+                ],
+                dataChangeCreatedBy: owner,
+                dataChangeLastModifiedBy: owner,
+              },
+            },
+          )?.ok,
+          'Session B concurrent gray rule add failed',
+        );
+
+        // Session A edits appId IP to 10.10.1.9 and clicks Save -> conflict alert MUST abort stale overwrite!
+        browser.fillTestId('gray-rule-ips-input', '10.10.1.9');
+        browser.clickTestId('gray-rule-save-btn');
+        await browser.waitForTestId('gray-rule-conflict-alert', 15_000);
+        await closeTopModal(browser);
+
+        // Live rules refreshed -> consumerAppId rule MUST be present! Re-open appId and save merged update cleanly.
+        await browser.waitForTestId(`edit-rule-${consumerAppId}`, 15_000);
+        browser.clickTestId(`edit-rule-${appId}`);
+        await browser.waitForTestId('gray-rule-ips-input', 10_000);
+        browser.fillTestId('gray-rule-ips-input', '10.10.1.9');
+        browser.clickTestId('gray-rule-save-btn');
+        await browser.waitModalClosed();
+
+        // Verify ConfigService STILL serves mode=canary to consumerAppId (10.20.2.2) — Session B's rule was preserved!
+        await pollConfigService(
+          cfg.configServiceUrl,
+          { appId: consumerAppId, cluster: 'default', namespace: r2GrayNs, ip: '10.20.2.2' },
+          (d) => d.configurations?.mode === 'canary',
+          'ConfigService serves canary to consumerAppId (10.20.2.2) after Session A conflict merge',
+        );
+
+        // Round-2 #5 (GrayscaleTab Instances): click Gray Instances tab + Refresh WITHOUT reloading page!
+        browser.clickTestId('gray-subtab-instances');
+        await browser.waitForTestId('gray-instances-refresh-btn', 15_000);
+        await pollUntil(
+          async () => {
+            browser.clickTestId('gray-instances-refresh-btn');
+            await sleep(500);
+            const body = browser.eval('document.body.innerText');
+            return body.includes('10.20.2.2');
+          },
+          {
+            timeoutMs: 20_000,
+            intervalMs: 1_200,
+            label: 'Gray Instances Refresh populates 10.20.2.2 without page reload',
+          },
+        );
+        await browser.waitForTestId('gray-instance-release-name', 10_000);
+        assert(
+          browser.getText(testid('gray-instance-release-name')).includes('r2gray-g1'),
+          `Expected gray-instance-release-name to show r2gray-g1, got "${browser.getText(testid('gray-instance-release-name'))}"`,
+        );
+        await browser.waitForTestId('gray-instance-fetch-time', 10_000);
+        assert(
+          !/unknown|未知/i.test(browser.getText(testid('gray-instance-fetch-time'))),
+          `Expected gray-instance-fetch-time to show real delivery time, got "${browser.getText(testid('gray-instance-fetch-time'))}"`,
+        );
+      },
+    );
+
+    await step(
+      'nobodyiam Round-2 #2: Delayed /env-cluster-info blocks writes to default until new cluster resolves',
+      async () => {
+        const delayedCluster = 'r2delayed';
+        browser.open(
+          `${cfg.portalBaseUrl}#/apps/${appId}?env=LOCAL&cluster=default&namespace=application`,
+        );
+        await browser.waitForTestId('create-cluster-btn', 15_000);
+
+        // Delay GET /env-cluster-info by 2000ms after POST /clusters succeeds
+        browser.eval(`(() => {
+          if (!window.__e2eOrigFetch) window.__e2eOrigFetch = window.fetch.bind(window);
+          window.__e2eDelayClusterCreated = false;
+          window.__e2eDelayEnvFetchDone = false;
+          window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            if (method === 'POST' && url.includes('/clusters')) {
+              const res = await window.__e2eOrigFetch(input, init);
+              window.__e2eDelayClusterCreated = true;
+              return res;
+            }
+            if (
+              window.__e2eDelayClusterCreated &&
+              !window.__e2eDelayEnvFetchDone &&
+              method === 'GET' &&
+              url.includes('/env-cluster-info')
+            ) {
+              await new Promise((resolve) => setTimeout(resolve, 2000));
+              try {
+                return await window.__e2eOrigFetch(input, init);
+              } finally {
+                window.__e2eDelayEnvFetchDone = true;
+              }
+            }
+            return window.__e2eOrigFetch(input, init);
+          };
+        })()`);
+
+        try {
+          browser.clickTestId('create-cluster-btn');
+          await browser.waitForTestId('create-cluster-name-input', 10_000);
+          browser.fillTestId('create-cluster-name-input', delayedCluster);
+          await browser.clickModalPrimary();
+          await browser.waitModalClosed();
+
+          // While /env-cluster-info is delayed: workbench-target-resolving MUST appear and add-item-btn MUST NOT be actionable
+          await browser.waitForTestId('workbench-target-resolving', 8_000);
+          assertEqual(
+            browser.isVisible(testid('add-item-btn')) && browser.isEnabled(testid('add-item-btn')),
+            false,
+            'add-item-btn must NOT be actionable while requested new cluster is still resolving',
+          );
+
+          // Wait for delayed /env-cluster-info to finish -> r2delayed selected -> add item via UI!
+          await browser.waitForHidden(testid('workbench-target-resolving'), 15_000);
+          await browser.waitForTestId(`cluster-item-${delayedCluster}`, 15_000);
+          await pollUntil(
+            async () =>
+              browser.eval(
+                `document.querySelector(${JSON.stringify(testid(`cluster-item-${delayedCluster}`))})?.getAttribute('aria-current') === 'true'`,
+              ),
+            { timeoutMs: 12_000, label: `${delayedCluster} active after topology resolved` },
+          );
+
+          await browser.waitForTestId('add-item-btn', 15_000);
+          browser.clickTestId('add-item-btn');
+          await browser.waitForTestId('item-key-input', 10_000);
+          browser.fillTestId('item-key-input', 'delayed.target.key');
+          browser.fillTestId('item-value-input', 'on-new-cluster');
+          await browser.clickModalPrimary();
+          await browser.waitModalClosed();
+
+          // Verify item landed ONLY on r2delayed (default untouched!)
+          const newClusterItems = portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/${delayedCluster}/namespaces/application/items?page=0&size=50`,
+          );
+          const defClusterItems = portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/application/items?page=0&size=50`,
+          );
+          assert(
+            (newClusterItems?.data?.content ?? []).some(
+              (i) => i.key === 'delayed.target.key' && i.value === 'on-new-cluster',
+            ),
+            'Expected delayed.target.key written to r2delayed cluster',
+          );
+          assert(
+            !(defClusterItems?.data?.content ?? []).some((i) => i.key === 'delayed.target.key'),
+            'default cluster must remain untouched by write intended for r2delayed',
+          );
+        } finally {
+          browser.eval(`(() => {
+            if (window.__e2eOrigFetch) {
+              window.fetch = window.__e2eOrigFetch;
+              delete window.__e2eOrigFetch;
+            }
+          })()`);
+        }
+      },
+    );
+
+    await step(
+      'nobodyiam Round-2 #3: Undo back to baseline + Refresh adopts User B server value with Save disabled',
+      async () => {
+        browser.open(
+          `${cfg.portalBaseUrl}#/apps/${appId}?env=LOCAL&cluster=default&namespace=routing.yaml`,
+        );
+        await browser.reload();
+        await browser.waitForTestId('namespace-item-routing.yaml', 15_000);
+        browser.clickTestId('namespace-item-routing.yaml');
+        await browser.waitForTestId('tab-text', 15_000);
+        browser.clickTestId('tab-text');
+        await browser.waitForTestId('save-text-btn', 15_000);
+        await pollUntil(
+          async () =>
+            browser.eval(`(() => {
+              const editors = Array.from(document.querySelectorAll('[data-testid="monaco-source-editor"]'));
+              const active = editors.find((el) => el.getBoundingClientRect().height > 0);
+              const lines = active ? active.querySelector('.view-lines') : null;
+              return Boolean(lines && (lines.innerText || '').replace(/\\u00a0/g, ' ').includes('first: saved-line'));
+            })()`),
+          { timeoutMs: 15_000, label: 'routing.yaml loaded baseline first: saved-line' },
+        );
+        assertEqual(browser.isEnabled(testid('save-text-btn')), false, 'Save starts disabled');
+
+        // Session A edits then undoes back to exact baseline ('first: saved-line\n') -> Save returns to disabled!
+        await browser.setMonacoText(
+          testid('monaco-source-editor'),
+          'first: saved-line\ntemp: undo-me\n',
+        );
+        await pollUntil(async () => browser.isEnabled(testid('save-text-btn')), {
+          timeoutMs: 8_000,
+          label: 'Save enabled after edit',
+        });
+        await browser.setMonacoText(testid('monaco-source-editor'), 'first: saved-line\n');
+        await pollUntil(async () => !browser.isEnabled(testid('save-text-btn')), {
+          timeoutMs: 8_000,
+          label: 'Save returns to disabled after Undo back to baseline',
+        });
+
+        // Session B saves new value via API
+        const contentKeyB64 = Buffer.from('content', 'utf8').toString('base64url');
+        assert(
+          portalApi(
+            browser,
+            `/openapi/v1/envs/LOCAL/apps/${appId}/clusters/default/namespaces/routing.yaml/encodedItems/${contentKeyB64}?createIfNotExists=true`,
+            {
+              method: 'PUT',
+              body: {
+                key: 'content',
+                value: 'first: saved-line\nfromB: server-updated-v2\n',
+                type: 0,
+                comment: '',
+                dataChangeCreatedBy: owner,
+                dataChangeLastModifiedBy: owner,
+              },
+            },
+          )?.ok,
+          'Session B YAML update failed',
+        );
+
+        // Session A clicks Workbench Refresh -> editor MUST adopt User B's value and Save MUST stay disabled!
+        browser.eval(`(() => {
+          const pub = document.querySelector('[data-testid="publish-cta-btn"]');
+          const bar = pub?.closest('.flex, .ant-space');
+          const btns = Array.from((bar || document).querySelectorAll('button'));
+          const refresh = btns.find((b) => /refresh|刷新/i.test(b.textContent || ''));
+          if (refresh) refresh.click();
+        })()`);
+        await pollUntil(
+          async () =>
+            browser.eval(`(() => {
+              const editors = Array.from(document.querySelectorAll('[data-testid="monaco-source-editor"]'));
+              const active = editors.find((el) => el.getBoundingClientRect().height > 0);
+              const lines = active ? active.querySelector('.view-lines') : null;
+              return Boolean(lines && (lines.innerText || '').replace(/\\u00a0/g, ' ').includes('fromB: server-updated-v2'));
+            })()`),
+          { timeoutMs: 12_000, label: 'Session A editor adopted User B value after Refresh' },
+        );
+        assertEqual(
+          browser.isEnabled(testid('save-text-btn')),
+          false,
+          'Save button must remain disabled after adopting User B value on Refresh',
+        );
+      },
+    );
+
+    await step(
+      'nobodyiam Round-2 #4: Overlong 33-char namespace names stay untruncated, show error & send 0 POSTs; 32-char succeeds',
+      async () => {
+        browser.open(
+          `${cfg.portalBaseUrl}#/apps/${appId}?env=LOCAL&cluster=default&namespace=application`,
+        );
+        await browser.waitForTestId('create-namespace-btn', 15_000);
+        browser.eval(`(() => {
+          if (!window.__e2eOrigFetch) window.__e2eOrigFetch = window.fetch.bind(window);
+          window.__e2eNsCreatePosts = 0;
+          window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            if (method === 'POST' && url.includes('/appnamespaces')) {
+              window.__e2eNsCreatePosts += 1;
+            }
+            return window.__e2eOrigFetch(input, init);
+          };
+        })()`);
+
+        try {
+          browser.clickTestId('create-namespace-btn');
+          await browser.waitForTestId('create-ns-name-input', 10_000);
+
+          // 1. Private properties: 33 chars -> full 33 chars preserved, 33/32 counter, 0 POSTs
+          const over33 = 'a'.repeat(33);
+          browser.fillTestId('create-ns-name-input', over33);
+          assertEqual(
+            browser.getValue(testid('create-ns-name-input')).length,
+            33,
+            '33-char namespace input must NOT be silently truncated to 32',
+          );
+          await pollUntil(
+            async () => browser.getText(testid('create-ns-length-counter')).includes('33/32'),
+            { timeoutMs: 5_000, label: '33/32 counter for private properties' },
+          );
+          await browser.clickModalPrimary();
+          await sleep(250);
+          assertEqual(
+            browser.eval('window.__e2eNsCreatePosts'),
+            0,
+            '0 POSTs allowed for 33-char private properties name',
+          );
+
+          // 2. Private YAML: 28 + ".yaml"(5) = 33 chars -> blocked, 0 POSTs
+          await browser.selectAntOption('.ant-modal-wrap .ant-select', /^yaml$/);
+          browser.fillTestId('create-ns-name-input', '');
+          browser.fillTestId('create-ns-name-input', 'y'.repeat(28));
+          await pollUntil(
+            async () => browser.getText(testid('create-ns-length-counter')).includes('33/32'),
+            { timeoutMs: 5_000, label: '33/32 counter for 28-char .yaml' },
+          );
+          await browser.clickModalPrimary();
+          await sleep(250);
+          assertEqual(
+            browser.eval('window.__e2eNsCreatePosts'),
+            0,
+            '0 POSTs allowed for 33-char resolved .yaml name',
+          );
+
+          // 3. Public with org prefix (TEST1.): 6 + 27 = 33 chars -> blocked, 0 POSTs
+          await browser.selectAntOption('.ant-modal-wrap .ant-select', /^properties$/);
+          browser.eval(`(() => {
+            const radios = Array.from(document.querySelectorAll('.ant-modal-wrap .ant-radio-wrapper'));
+            const pub = radios.find((r) => /public|公共/i.test(r.textContent || ''));
+            if (pub) pub.click();
+          })()`);
+          browser.fillTestId('create-ns-name-input', '');
+          browser.fillTestId('create-ns-name-input', 'p'.repeat(27));
+          await pollUntil(
+            async () => browser.getText(testid('create-ns-length-counter')).includes('33/32'),
+            { timeoutMs: 5_000, label: '33/32 counter for public TEST1. + 27 chars' },
+          );
+          await browser.clickModalPrimary();
+          await sleep(250);
+          assertEqual(
+            browser.eval('window.__e2eNsCreatePosts'),
+            0,
+            '0 POSTs allowed for 33-char public prefixed name',
+          );
+
+          // 4. Valid 32-char final name succeeds!
+          browser.eval(`(() => {
+            const radios = Array.from(document.querySelectorAll('.ant-modal-wrap .ant-radio-wrapper'));
+            const priv = radios.find((r) => /private|私有/i.test(r.textContent || ''));
+            if (priv) priv.click();
+          })()`);
+          const exact32 = `ns${cfg.runId}${'z'.repeat(32 - 2 - cfg.runId.length)}`;
+          browser.fillTestId('create-ns-name-input', '');
+          browser.fillTestId('create-ns-name-input', exact32);
+          await pollUntil(
+            async () => browser.getText(testid('create-ns-length-counter')).includes('32/32'),
+            { timeoutMs: 5_000, label: '32/32 counter for exact 32-char name' },
+          );
+          await browser.clickModalPrimary();
+          await browser.waitModalClosed();
+          assertEqual(
+            browser.eval('window.__e2eNsCreatePosts'),
+            1,
+            'Exactly 1 POST sent for valid 32-char namespace name',
+          );
+          await browser.waitForTestId(`namespace-item-${exact32}`, 15_000);
+        } finally {
+          browser.eval(`(() => {
+            if (window.__e2eOrigFetch) {
+              window.fetch = window.__e2eOrigFetch;
+              delete window.__e2eOrigFetch;
+            }
+          })()`);
+        }
+      },
+    );
+
+    await step(
+      'nobodyiam Round-2 #6: OpenAPI Consumer Assign after reload (on-demand token) & Revoke confirmation context',
+      async () => {
+        const r2Consumer = `r2cons-${cfg.runId}`;
+        const orgsRes = portalApi(browser, '/openapi/v1/organizations');
+        const org = orgsRes?.data?.[0];
+        assert(org, 'Expected org for Round-2 consumer test');
+        assert(
+          portalApi(browser, '/openapi/v1/consumers', {
+            method: 'POST',
+            body: {
+              appId: r2Consumer,
+              name: 'Round-2 Reload Consumer',
+              orgId: org.orgId,
+              orgName: org.orgName,
+              ownerName: owner,
+              ownerEmail: `${owner}@apollo.dev`,
+            },
+          })?.ok,
+          'Create Round-2 consumer failed',
+        );
+
+        // Reload OpenApiConsumersPage so consumer list loads with token=null, then Assign NamespaceRole from row!
+        browser.open(`${cfg.portalBaseUrl}#/admin/open`);
+        await browser.reload();
+        await browser.waitForTestId('consumers-search-input', 15_000);
+        browser.fillTestId('consumers-search-input', r2Consumer);
+        await browser.waitForTestId(`consumer-assign-btn-${r2Consumer}`, 15_000);
+
+        browser.clickTestId(`consumer-assign-btn-${r2Consumer}`);
+        await browser.waitForTestId('assign-role-appid-input', 15_000);
+        // Wait until on-demand fetchConsumerTokenByAppId populates the token input
+        await pollUntil(
+          async () => {
+            const v = browser.eval(`(() => {
+              const el = document.querySelector('[data-testid="assign-role-token-input"] input, input[data-testid="assign-role-token-input"]');
+              return el ? el.value : '';
+            })()`);
+            return typeof v === 'string' && v.trim().length >= 16;
+          },
+          { timeoutMs: 12_000, label: 'on-demand consumer token populated after reload' },
+        );
+        browser.clickTestId('assign-role-type-namespace');
+        browser.fill(
+          '[data-testid="assign-role-appid-input"] input, input[data-testid="assign-role-appid-input"]',
+          appId,
+        );
+        await browser.waitForTestId('assign-role-namespace-input', 10_000);
+        browser.fill(
+          '[data-testid="assign-role-namespace-input"] input, input[data-testid="assign-role-namespace-input"]',
+          'application',
+        );
+        await browser.clickModalPrimary();
+        await browser.waitModalClosed();
+
+        // Open Roles modal -> click Revoke -> assert Popconfirm shows consumer, target app, env, and namespace!
+        browser.clickTestId(`consumer-roles-btn-${r2Consumer}`);
+        await browser.waitForTestId('roles-modal-assign-btn', 15_000);
+        const revokeBtnTestId = await pollUntil(
+          async () =>
+            browser.eval(`(() => {
+              const btn = document.querySelector('[data-testid^="revoke-consumer-role-"]');
+              return btn ? btn.getAttribute('data-testid') : null;
+            })()`),
+          { timeoutMs: 12_000, label: 'revoke-consumer-role button in roles modal' },
+        );
+        browser.clickTestId(revokeBtnTestId);
+        await browser.waitForTestId('revoke-consumer-role-confirm-desc', 10_000);
+        const revokeDesc = browser.getText(testid('revoke-consumer-role-confirm-desc'));
+        assert(
+          revokeDesc.includes(r2Consumer) &&
+            revokeDesc.includes(appId) &&
+            revokeDesc.includes('application') &&
+            /all|local|所有|环境/i.test(revokeDesc),
+          `Revoke Popconfirm must display consumer, app, env, and namespace, got "${revokeDesc}"`,
+        );
+        await browser.confirmPopconfirm();
+        await browser.waitForHidden(testid(revokeBtnTestId), 15_000);
+        await closeTopModal(browser);
+      },
+    );
+
+    await step(
+      'nobodyiam Round-2 #7: Global Search pageSize=10 paginates 25 matching items into 10, 10, 5',
+      async () => {
+        const searchPrefix = `r2srch.${cfg.runId}.`;
+        const seeded = browser.eval(`(async () => {
+          for (let i = 1; i <= 25; i += 1) {
+            const key = ${JSON.stringify(searchPrefix)} + 'k' + String(i).padStart(2, '0');
+            const keyB64 = btoa(key).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+            const r = await fetch(
+              '/openapi/v1/envs/LOCAL/apps/' + encodeURIComponent(${JSON.stringify(appId)}) +
+              '/clusters/default/namespaces/application/encodedItems/' + keyB64 + '?createIfNotExists=true',
+              {
+                method: 'PUT',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  key,
+                  value: 'search-val-' + i,
+                  type: 0,
+                  comment: '',
+                  dataChangeCreatedBy: ${JSON.stringify(owner)},
+                  dataChangeLastModifiedBy: ${JSON.stringify(owner)},
+                }),
+              },
+            );
+            if (!r.ok) return { ok: false, i, status: r.status };
+          }
+          return { ok: true };
+        })()`);
+        assert(seeded?.ok, `Seeding 25 Global Search items failed: ${JSON.stringify(seeded)}`);
+
+        browser.open(`${cfg.portalBaseUrl}#/search`);
+        await browser.waitForTestId('global-search-key-input', 15_000);
+        browser.fillTestId('global-search-key-input', searchPrefix);
+        browser.clickTestId('global-search-submit-btn');
+        await pollUntil(async () => browser.getText(testid('global-search-count')).includes('25'), {
+          timeoutMs: 15_000,
+          label: 'Global Search found 25 items',
+        });
+
+        // Switch pageSize dropdown to 10 / page -> assert 3 pages of 10, 10, 5!
+        await browser.selectAntOption('.ant-pagination-options-size-changer', /\b10\b/, {
+          closeAfter: true,
+        });
+        await pollUntil(async () => browser.getCount('tr.ant-table-row') === 10, {
+          timeoutMs: 10_000,
+          label: 'Global Search page 1 shows 10 rows',
+        });
+        await pollUntil(
+          async () => {
+            const active = browser.eval(
+              `document.querySelector('.ant-pagination-item-active')?.textContent?.trim()`,
+            );
+            if (active === '2' && browser.getCount('tr.ant-table-row') === 10) return true;
+            browser.eval(`(() => {
+              const a = document.querySelector('.ant-pagination-item-2 a') || document.querySelector('.ant-pagination-next button');
+              if (a) {
+                a.scrollIntoView({ block: 'center' });
+                a.click();
+              }
+            })()`);
+            return false;
+          },
+          {
+            timeoutMs: 10_000,
+            intervalMs: 300,
+            label: 'Global Search page 2 active and shows 10 rows',
+          },
+        );
+        await pollUntil(
+          async () => {
+            const active = browser.eval(
+              `document.querySelector('.ant-pagination-item-active')?.textContent?.trim()`,
+            );
+            if (active === '3' && browser.getCount('tr.ant-table-row') === 5) return true;
+            browser.eval(`(() => {
+              const a = document.querySelector('.ant-pagination-item-3 a') || document.querySelector('.ant-pagination-next button');
+              if (a) {
+                a.scrollIntoView({ block: 'center' });
+                a.click();
+              }
+            })()`);
+            return false;
+          },
+          {
+            timeoutMs: 10_000,
+            intervalMs: 300,
+            label: 'Global Search page 3 active and shows 5 rows',
+          },
         );
       },
     );
