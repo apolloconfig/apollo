@@ -349,6 +349,9 @@ public class PortalManagementController implements PortalManagementApi {
     setting.setWikiAddress(portalConfig.wikiAddress());
     setting.setCanAppAdminCreatePrivateNamespace(portalConfig.canAppAdminCreatePrivateNamespace());
     setting.setLocalUserManagementSupported(userService instanceof SpringSecurityUserService);
+    setting.setHomeRecentVisitedAppsEnabled(portalConfig.isHomeRecentVisitedAppsEnabled());
+    setting.setHomePublicNamespaceQuickEntryEnabled(
+        portalConfig.isHomePublicNamespaceQuickEntryEnabled());
     return ResponseEntity.ok(setting);
   }
 

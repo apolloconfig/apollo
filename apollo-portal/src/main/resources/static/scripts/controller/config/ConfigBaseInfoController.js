@@ -19,11 +19,13 @@ application_module.controller("ConfigBaseInfoController",
         'AppService',
         'FavoriteService',
         'PermissionService',
+        'CommonService',
         'AppUtil', ConfigBaseInfoController]);
 
 function ConfigBaseInfoController($rootScope, $scope, $window, $location, $translate, toastr, EventManager, UserService, AppService,
     FavoriteService,
     PermissionService,
+    CommonService,
     AppUtil) {
 
     var urlParams = AppUtil.parseParams($location.$$url);
@@ -151,41 +153,23 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
     };
 
     function recordVisitApp() {
-        //save user recent visited apps
-        var VISITED_APPS_STORAGE_KEY = "VisitedAppsV2";
-        var visitedAppsObject = JSON.parse(localStorage.getItem(VISITED_APPS_STORAGE_KEY));
-        var hasSaved = false;
-
-        if (!visitedAppsObject) {
-            visitedAppsObject = {};
+        var userId = $rootScope.pageContext.userId;
+        var currentAppId = $rootScope.pageContext.appId;
+        if (!userId || !currentAppId) {
+            return;
         }
-
-        if (!visitedAppsObject[$rootScope.pageContext.userId]) {
-            visitedAppsObject[$rootScope.pageContext.userId] = [];
+        var userPrefs = AppUtil.getUserPreferences(userId);
+        if (userPrefs && userPrefs.hideRecentVisitedApps === true) {
+            return;
         }
-
-        var visitedApps = visitedAppsObject[$rootScope.pageContext.userId];
-        if (visitedApps && visitedApps.length > 0) {
-            visitedApps.forEach(function (app) {
-                if (app == appId) {
-                    hasSaved = true;
-                    return;
-                }
-            });
-        }
-
-        var currentUserVisitedApps = visitedAppsObject[$rootScope.pageContext.userId];
-        if (!hasSaved) {
-            //if queue's length bigger than 6 will remove oldest app
-            if (currentUserVisitedApps.length >= 6) {
-                currentUserVisitedApps.splice(0, 1);
+        CommonService.getPageSetting().then(function (setting) {
+            if (setting && setting.homeRecentVisitedAppsEnabled === false) {
+                return;
             }
-            currentUserVisitedApps.push($rootScope.pageContext.appId);
-
-            localStorage.setItem(VISITED_APPS_STORAGE_KEY,
-                JSON.stringify(visitedAppsObject));
-        }
-
+            AppUtil.recordVisitedApp(userId, currentAppId);
+        }, function () {
+            // Skip recording if page settings cannot be loaded
+        });
     }
 
     function loadNavTree() {

@@ -41,6 +41,9 @@ public class PageSettingController {
 
     setting.setWikiAddress(portalConfig.wikiAddress());
     setting.setCanAppAdminCreatePrivateNamespace(portalConfig.canAppAdminCreatePrivateNamespace());
+    setting.setHomeRecentVisitedAppsEnabled(portalConfig.isHomeRecentVisitedAppsEnabled());
+    setting.setHomePublicNamespaceQuickEntryEnabled(
+        portalConfig.isHomePublicNamespaceQuickEntryEnabled());
 
     return setting;
   }
