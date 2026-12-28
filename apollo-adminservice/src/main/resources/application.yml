@@ -52,12 +52,3 @@ eureka:
     healthcheck:
       enabled: true
     eureka-service-url-poll-interval-seconds: 60
-
-management:
-  endpoint:
-    health:
-      group:
-        strict:
-          include: "*"
-          status:
-            order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP

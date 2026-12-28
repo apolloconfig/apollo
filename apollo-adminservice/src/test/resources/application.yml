@@ -34,12 +34,3 @@ eureka:
       defaultZone: http://${eureka.instance.hostname}:8090/eureka/
     healthcheck:
       enabled: true
-
-management:
-  endpoint:
-    health:
-      group:
-        strict:
-          include: "*"
-          status:
-            order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP

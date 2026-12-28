@@ -387,3 +387,24 @@ You can refer to the [apollo-skywalking-pro sample](https://github.com/hepyu/k8s
 ## 5.2 Metrics
 
 Since version 1.5.0, the Apollo server supports exposing metrics in prometheus format through `/prometheus`, such as `http://${someIp:somePort}/prometheus`
+
+## 5.3 Health
+
+Every Apollo service exposes `/health`. When one check reports `UNKNOWN` and another reports `UP`, `/health` as a whole reports `UP`.
+
+If you have added your own health checks and want your monitoring to see `UNKNOWN`, add a health group to `config/application-github.properties` of the service and restart it:
+
+```properties
+management.endpoint.health.group.strict.include=*
+management.endpoint.health.group.strict.status.order=DOWN,OUT_OF_SERVICE,UNKNOWN,UP
+```
+
+`/health/strict` then reports `UNKNOWN` in that case, while the status in `/health` stays `UP`. Please note:
+
+* `UNKNOWN` is returned with HTTP status 200, so the monitoring has to read `status.code` in the response body.
+* `strict` is only an example name. It must not be the name of an existing health check, otherwise the service does not start.
+* If you use custom statuses, add them to the order as well, because a status missing from the order is ignored.
+* In apollo-portal, `/health/strict` requires a login.
+* With Eureka, `/health/strict` of apollo-adminservice can be `UNKNOWN` for about 30 seconds shortly after startup.
+* `/health` then also lists `strict` under `groups`.
+* Do not set `management.endpoint.health.status.order` for this purpose. It changes `/health` itself, which Apollo uses for registering in Eureka, for the environment check in apollo-portal and in `startup.sh`.

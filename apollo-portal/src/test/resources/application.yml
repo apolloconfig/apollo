@@ -23,12 +23,3 @@ spring:
 apollo:
   portal:
     envs: local
-
-management:
-  endpoint:
-    health:
-      group:
-        strict:
-          include: "*"
-          status:
-            order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP 

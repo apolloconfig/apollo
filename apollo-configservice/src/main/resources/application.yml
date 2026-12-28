@@ -57,12 +57,3 @@ eureka:
     eureka-service-url-poll-interval-seconds: 60
     fetch-registry: false
     register-with-eureka: false
-
-management:
-  endpoint:
-    health:
-      group:
-        strict:
-          include: "*"
-          status:
-            order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP
