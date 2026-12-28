@@ -76,8 +76,9 @@
               <!-- Split button -->
               <div class="item-container">
                 <div class="btn-group item-info"
-                     ng-repeat="user in rolesAssignedUsers.modifyRoleUsers">
-                  <button type="button" class="btn btn-default" ng-bind="user.userId"></button>
+                     ng-repeat="user in rolesAssignedUsers.modifyRoleUsers"
+                     data-user-id="{{user.userId}}">
+                  <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                   <button type="button" class="btn btn-default dropdown-toggle"
                           data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"
                           ng-click="removeUserRole('ModifyNamespacesInCluster', user.userId)">
@@ -107,8 +108,9 @@
               <!-- Split button -->
               <div class="item-container">
                 <div class="btn-group item-info"
-                     ng-repeat="user in rolesAssignedUsers.releaseRoleUsers">
-                  <button type="button" class="btn btn-default" ng-bind="user.userId"></button>
+                     ng-repeat="user in rolesAssignedUsers.releaseRoleUsers"
+                     data-user-id="{{user.userId}}">
+                  <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                   <button type="button" class="btn btn-default dropdown-toggle"
                           data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"
                           ng-click="removeUserRole('ReleaseNamespacesInCluster', user.userId)">

@@ -48,6 +48,7 @@ async function expectAssignedUser(page, roleUsers, selectedUserId, previousCount
   // Clearing the role via API can leave the owner's old row on screen. Verify a new row was appended.
   const members = page.locator(`[ng-repeat="user in rolesAssignedUsers.${roleUsers}"]`);
   await expect(members).toHaveCount(previousCount + 1);
+  await expect(members.last()).toHaveAttribute('data-user-id', selectedUserId);
   await expect(members.last().getByRole('button', { name: label, exact: true })).toBeVisible();
 }
 

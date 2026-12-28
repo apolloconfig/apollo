@@ -228,3 +228,277 @@ for (const [roleType, widgetProp, envProp, listProp, serviceMethod] of [
         assert.equal(selectors[widgetKey].value, null);
     });
 }
+
+for (const [roleType, widgetProp, listProp, serviceMethod] of [
+    ['ReleaseNamespacesInCluster', 'releaseRoleWidgetId', 'releaseRoleUsers', 'assign_release_cluster_ns_role'],
+    ['ModifyNamespacesInCluster', 'modifyRoleWidgetId', 'modifyRoleUsers', 'assign_modify_cluster_ns_role']
+]) {
+    test(`ClusterNamespaceRoleController preserves selected name and clears cached Select2 options for ${roleType}`, () => {
+        const selectors = {};
+        const $ = createSelect2Mock(selectors);
+        const $scope = {
+            rolesAssignedUsers: { releaseRoleUsers: [], modifyRoleUsers: [] }
+        };
+        const factory = loadController(
+            '../../../../main/resources/static/scripts/controller/role/ClusterNamespaceRoleController.js',
+            'role_module',
+            { $, toastr: { success() {}, warning() {}, error() {} } }
+        );
+        factory(
+            $scope,
+            { $$url: '?appid=demo-app&env=DEV&clusterName=default' },
+            {},
+            { instant: key => key },
+            { success() {}, warning() {}, error() {} },
+            {},
+            {},
+            { parseParams: () => ({ appid: 'demo-app', env: 'DEV', clusterName: 'default' }), errorMsg: () => 'err' },
+            {},
+            {
+                has_assign_user_permission: () => noopPromise(),
+                init_cluster_ns_permission: () => noopPromise(),
+                get_cluster_ns_role_users: () => noopPromise(),
+                [serviceMethod]: () => resolvedPromise({})
+            }
+        );
+
+        const widgetKey = '.' + $scope[widgetProp];
+        $(widgetKey);
+        selectAjaxUser(selectors[widgetKey], { id: 'u-3', name: 'Cluster User' });
+        $scope.assignRoleToUser(roleType);
+
+        assert.deepEqual(Array.from($scope.rolesAssignedUsers[listProp], u => ({ userId: u.userId, name: u.name })), [
+            { userId: 'u-3', name: 'Cluster User' }
+        ]);
+        assert.equal(selectors[widgetKey].options.length, 0);
+        assert.equal(selectors[widgetKey].value, null);
+        assert.deepEqual(selectors[widgetKey].calls.slice(-3), [
+            ['empty'],
+            ['val', null],
+            ['trigger', 'change']
+        ]);
+
+        selectAjaxUser(selectors[widgetKey], { id: 'u-3', name: 'Cluster User Renamed' });
+        $scope.assignRoleToUser(roleType);
+        assert.deepEqual(Array.from($scope.rolesAssignedUsers[listProp], u => ({ userId: u.userId, name: u.name })), [
+            { userId: 'u-3', name: 'Cluster User' },
+            { userId: 'u-3', name: 'Cluster User Renamed' }
+        ]);
+        assert.equal(selectors[widgetKey].options.length, 0);
+        assert.equal(selectors[widgetKey].value, null);
+    });
+}
+
+test('role membership templates render name with ID and expose data-user-id on every row', () => {
+    const labelExpr = "ng-bind=\"user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId\"";
+    const expectedCounts = [
+        ['../../../../main/resources/static/app/setting.html', 1],
+        ['../../../../main/resources/static/namespace/role.html', 4],
+        ['../../../../main/resources/static/cluster/ns_role.html', 2]
+    ];
+
+    for (const [relativePath, expectedRowCount] of expectedCounts) {
+        const html = fs.readFileSync(path.resolve(__dirname, relativePath), 'utf8');
+        const labelMatches = html.split(labelExpr).length - 1;
+        const dataUserIdMatches = html.split('data-user-id="{{user.userId}}"').length - 1;
+        assert.equal(labelMatches, expectedRowCount, `${relativePath} should render name-and-ID label on all role rows`);
+        assert.equal(dataUserIdMatches, expectedRowCount, `${relativePath} should expose data-user-id on all role rows`);
+    }
+});
+
+function loadPortalHelpers() {
+    const helperPath = path.resolve(__dirname, '../../../../../../e2e/portal-e2e/tests/helpers/portal-helpers.js');
+    const source = fs.readFileSync(helperPath, 'utf8');
+    const moduleObj = { exports: {} };
+    const expectStub = (actual) => ({
+        toBeTruthy() {
+            assert.ok(actual);
+        },
+        toContain(item) {
+            assert.ok(actual.includes(item), `Expected ${JSON.stringify(actual)} to contain ${item}`);
+        },
+        toBeVisible() {
+            return Promise.resolve();
+        }
+    });
+    const context = {
+        module: moduleObj,
+        exports: moduleObj.exports,
+        require: (id) => {
+            if (id === '@playwright/test') {
+                return { expect: expectStub };
+            }
+            return require(id);
+        },
+        process,
+        URL,
+        RegExp,
+        Array,
+        Object,
+        Promise,
+        Set,
+        Map,
+        Date,
+        Math,
+        Error,
+        encodeURIComponent,
+        setTimeout
+    };
+    vm.runInNewContext(source, context, { filename: helperPath });
+    return moduleObj.exports;
+}
+
+test('assignNamespaceRoleViaUiBySearch waits for initial role list rendering before capturing count', async () => {
+    const { assignNamespaceRoleViaUiBySearch } = loadPortalHelpers();
+    let initialListLoaded = false;
+    let renderedRows = [];
+    let countReadAfterInitialRender = false;
+    const scope = {
+        hasAssignUserPermission: true,
+        rolesAssignedUsers: undefined
+    };
+
+    const fakeSection = {
+        querySelector(sel) {
+            if (sel.includes('ModifyNamespace')) {
+                return { closest: () => fakeRoleSection };
+            }
+            return null;
+        }
+    };
+    const fakeRoleSection = {
+        querySelectorAll(sel) {
+            if (sel.includes('rolesAssignedUsers.modifyRoleUsers')) {
+                return renderedRows.map((user) => ({
+                    getAttribute(name) {
+                        return name === 'data-user-id' ? user.userId : null;
+                    }
+                }));
+            }
+            return [];
+        }
+    };
+
+    const makeLocator = (selector) => ({
+        first() { return this; },
+        filter() { return this; },
+        locator(sub) { return makeLocator(`${selector} >> ${sub}`); },
+        async waitFor() {},
+        async click() {},
+        async fill() {},
+        async innerText() { return 'alice | Alice Smith | alice@example.com'; },
+        async count() {
+            countReadAfterInitialRender = initialListLoaded;
+            return renderedRows.length;
+        }
+    });
+
+    const page = {
+        async goto() {},
+        locator: makeLocator,
+        context() {
+            return {
+                request: {
+                    async delete() {
+                        return { status: () => 200 };
+                    }
+                }
+            };
+        },
+        async waitForResponse() {
+            return { status: () => 200 };
+        },
+        async waitForFunction(fn, arg) {
+            const browserContext = {
+                arg,
+                document: {
+                    querySelector(sel) {
+                        return sel === 'section.panel[ng-controller="NamespaceRoleController"]' ? fakeSection : null;
+                    }
+                },
+                window: {
+                    angular: {
+                        element(el) {
+                            assert.equal(el, fakeSection);
+                            return { scope: () => scope };
+                        }
+                    }
+                }
+            };
+            const evalPredicate = () => vm.runInNewContext(`(${fn.toString()})(arg)`, browserContext);
+            // Before initial role-users finishes loading, waitForFunction must remain false.
+            assert.equal(evalPredicate(), false);
+            // Scope updated but DOM not yet digested: must still remain false.
+            scope.rolesAssignedUsers = { modifyRoleUsers: [{ userId: 'owner-1', name: 'Owner' }] };
+            assert.equal(evalPredicate(), false);
+            // DOM row created before data-user-id interpolation settles: must still remain false.
+            renderedRows = [{ userId: '{{user.userId}}', name: 'Owner' }];
+            assert.equal(evalPredicate(), false);
+            // Once Angular renders the row with data-user-id, predicate turns true.
+            renderedRows = [{ userId: 'owner-1', name: 'Owner' }];
+            initialListLoaded = true;
+            assert.equal(evalPredicate(), true);
+        }
+    };
+
+    const result = await assignNamespaceRoleViaUiBySearch(page, 'demo-app', 'application', {
+        roleType: 'ModifyNamespace',
+        userKeyword: 'alice'
+    });
+    assert.equal(countReadAfterInitialRender, true);
+    assert.equal(result.memberCountBeforeGrant, 1);
+    assert.equal(result.selectedUserId, 'alice');
+});
+
+test('revokeNamespaceRoleViaUi matches exact data-user-id within requested role and environment', async () => {
+    const { revokeNamespaceRoleViaUi } = loadPortalHelpers();
+
+    async function runRevoke(options) {
+        const locatorCalls = [];
+        const makeLocator = (chain) => ({
+            first() { return makeLocator([...chain, 'first()']); },
+            filter(filterOpts) {
+                return makeLocator([...chain, `filter(${filterOpts.has ? 'has' : JSON.stringify(filterOpts)})`]);
+            },
+            locator(sel) {
+                const next = [...chain, sel];
+                locatorCalls.push(next.join(' >> '));
+                return makeLocator(next);
+            },
+            async waitFor() {},
+            async click() {}
+        });
+
+        const page = {
+            async goto() {},
+            locator(sel) {
+                locatorCalls.push(sel);
+                return makeLocator([sel]);
+            },
+            async waitForResponse() {
+                return { status: () => 200 };
+            }
+        };
+
+        await revokeNamespaceRoleViaUi(page, 'demo-app', 'application', options);
+        return locatorCalls;
+    }
+
+    const allEnvCalls = await runRevoke({ roleType: 'ModifyNamespace', userId: 'alice', env: '' });
+    assert.ok(
+        allEnvCalls.some((c) =>
+            c.includes('.item-container:not([ng-repeat="env in envs"])')
+            && c.includes('.btn-group.item-info[ng-repeat="user in rolesAssignedUsers.modifyRoleUsers"][data-user-id="alice"]')
+        ),
+        `Expected AllEnv exact data-user-id selector, got: ${JSON.stringify(allEnvCalls)}`
+    );
+
+    const specificEnvCalls = await runRevoke({ roleType: 'ReleaseNamespace', userId: 'corp\\alice"1', env: 'LOCAL' });
+    assert.ok(
+        specificEnvCalls.some((c) =>
+            c.includes('.item-container[ng-repeat="env in envs"]')
+            && c.includes('.btn-group.item-info[ng-repeat="user in envRolesAssignedUsers[env].releaseRoleUsers"][data-user-id="corp\\\\alice\\"1"]')
+        ),
+        `Expected env-scoped escaped data-user-id selector, got: ${JSON.stringify(specificEnvCalls)}`
+    );
+});

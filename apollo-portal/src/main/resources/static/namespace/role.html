@@ -73,7 +73,8 @@
                                 <div class="item-container">
                                     <h5>{{'Namespace.Role.AllEnv' | translate }}</h5>
                                     <div class="btn-group item-info"
-                                        ng-repeat="user in rolesAssignedUsers.modifyRoleUsers">
+                                        ng-repeat="user in rolesAssignedUsers.modifyRoleUsers"
+                                        data-user-id="{{user.userId}}">
                                         <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                                         <button type="button" class="btn btn-default dropdown-toggle"
                                             data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"
@@ -85,7 +86,8 @@
                                 <div class="item-container" ng-repeat="env in envs">
                                     <h5>{{env}}</h5>
                                     <div class="btn-group item-info"
-                                        ng-repeat="user in envRolesAssignedUsers[env].modifyRoleUsers">
+                                        ng-repeat="user in envRolesAssignedUsers[env].modifyRoleUsers"
+                                        data-user-id="{{user.userId}}">
                                         <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                                         <button type="button" class="btn btn-default dropdown-toggle"
                                             data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"
@@ -122,7 +124,8 @@
                                 <div class="item-container">
                                     <h5>{{'Namespace.Role.AllEnv' | translate }}</h5>
                                     <div class="btn-group item-info"
-                                        ng-repeat="user in rolesAssignedUsers.releaseRoleUsers">
+                                        ng-repeat="user in rolesAssignedUsers.releaseRoleUsers"
+                                        data-user-id="{{user.userId}}">
                                         <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                                         <button type="button" class="btn btn-default dropdown-toggle"
                                             data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"
@@ -135,7 +138,8 @@
                                 <div class="item-container" ng-repeat="env in envs">
                                     <h5>{{env}}</h5>
                                     <div class="btn-group item-info"
-                                        ng-repeat="user in envRolesAssignedUsers[env].releaseRoleUsers">
+                                        ng-repeat="user in envRolesAssignedUsers[env].releaseRoleUsers"
+                                        data-user-id="{{user.userId}}">
                                         <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                                         <button type="button" class="btn btn-default dropdown-toggle"
                                             data-toggle="dropdown" aria-haspopup="true" aria-expanded="false"

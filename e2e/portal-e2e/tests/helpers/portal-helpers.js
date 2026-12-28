@@ -76,6 +76,72 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function escapeCssAttributeValue(value) {
+  return `${value ?? ''}`
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\a ')
+    .replace(/\r/g, '\\d ')
+    .replace(/\f/g, '\\c ');
+}
+
+async function waitForNamespaceRoleUsersRendered(page, formSelector, roleUsersKey, env = '') {
+  await page.waitForFunction(
+    ({ targetFormSelector, key, targetEnv }) => {
+      const section = document.querySelector('section.panel[ng-controller="NamespaceRoleController"]');
+      if (!section || !window.angular || typeof window.angular.element !== 'function') {
+        return false;
+      }
+      const scope = window.angular.element(section).scope();
+      if (!scope || !scope.hasAssignUserPermission) {
+        return false;
+      }
+      const form = section.querySelector(targetFormSelector);
+      const roleSection = form ? form.closest('.col-sm-8') : null;
+      if (!roleSection) {
+        return false;
+      }
+      if (targetEnv) {
+        const envRoleUsers = scope.envRolesAssignedUsers
+          && scope.envRolesAssignedUsers[targetEnv]
+          && scope.envRolesAssignedUsers[targetEnv][key];
+        if (!Array.isArray(envRoleUsers)) {
+          return false;
+        }
+        const matchingContainer = Array.from(
+          roleSection.querySelectorAll('.item-container[ng-repeat="env in envs"]')
+        ).find((container) => {
+          const heading = container.querySelector('h5');
+          return heading && heading.textContent.trim() === targetEnv;
+        });
+        if (!matchingContainer) {
+          return false;
+        }
+        const envRows = matchingContainer.querySelectorAll(
+          `.btn-group.item-info[ng-repeat="user in envRolesAssignedUsers[env].${key}"]`
+        );
+        return envRows.length === envRoleUsers.length
+          && Array.from(envRows).every(
+            (row, index) => row.getAttribute('data-user-id') === `${envRoleUsers[index]?.userId ?? ''}`
+          );
+      }
+      const roleUsers = scope.rolesAssignedUsers && scope.rolesAssignedUsers[key];
+      if (!Array.isArray(roleUsers)) {
+        return false;
+      }
+      const rows = roleSection.querySelectorAll(
+        `.btn-group.item-info[ng-repeat="user in rolesAssignedUsers.${key}"]`
+      );
+      return rows.length === roleUsers.length
+        && Array.from(rows).every(
+          (row, index) => row.getAttribute('data-user-id') === `${roleUsers[index]?.userId ?? ''}`
+        );
+    },
+    { targetFormSelector: formSelector, key: roleUsersKey, targetEnv: env },
+    { timeout: 30000 }
+  );
+}
+
 function resolveNamespaceDisplayNames(namespaceName) {
   if (!namespaceName) {
     return [DEFAULT_NAMESPACE];
@@ -514,6 +580,7 @@ async function assignNamespaceRoleViaUiBySearch(page, appId, namespaceName, opti
   });
 
   const roleUsersKey = isReleaseRole ? 'releaseRoleUsers' : 'modifyRoleUsers';
+  await waitForNamespaceRoleUsersRendered(page, formSelector, roleUsersKey, targetEnv);
   const memberCountBeforeGrant = targetEnv
     ? null
     : await page.locator(`[ng-repeat="user in rolesAssignedUsers.${roleUsersKey}"]`).count();
@@ -560,6 +627,7 @@ async function revokeNamespaceRoleViaUi(page, appId, namespaceName, options = {}
   });
 
   const isReleaseRole = roleType === 'ReleaseNamespace';
+  const roleUsersKey = isReleaseRole ? 'releaseRoleUsers' : 'modifyRoleUsers';
   const formSelector = isReleaseRole
     ? 'form[ng-submit="assignRoleToUser(\'ReleaseNamespace\')"]'
     : 'form[ng-submit="assignRoleToUser(\'ModifyNamespace\')"]';
@@ -567,13 +635,18 @@ async function revokeNamespaceRoleViaUi(page, appId, namespaceName, options = {}
     .locator('xpath=ancestor::div[contains(@class,"col-sm-8")]')
     .first();
   const envContainer = env
-    ? roleSection.locator('.item-container').filter({
+    ? roleSection.locator('.item-container[ng-repeat="env in envs"]').filter({
       has: roleSection.locator('h5', {
         hasText: new RegExp(`^\\s*${escapeRegExp(env)}\\s*$`),
       }),
     }).first()
-    : roleSection;
-  const userRole = envContainer.locator('.btn-group.item-info').filter({ hasText: userId }).first();
+    : roleSection.locator('.item-container:not([ng-repeat="env in envs"])').first();
+  const rowRepeat = env
+    ? `user in envRolesAssignedUsers[env].${roleUsersKey}`
+    : `user in rolesAssignedUsers.${roleUsersKey}`;
+  const userRole = envContainer
+    .locator(`.btn-group.item-info[ng-repeat="${rowRepeat}"][data-user-id="${escapeCssAttributeValue(userId)}"]`)
+    .first();
   await userRole.waitFor({ state: 'visible', timeout: 30000 });
 
   const revokeRoleResponse = waitForApiResponseByFragments(

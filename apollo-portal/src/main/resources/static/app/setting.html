@@ -74,7 +74,8 @@
                             <!-- Split button -->
                             <div class="item-container">
 
-                                <div class="btn-group item-info" ng-repeat="user in appRoleUsers.masterUsers">
+                                <div class="btn-group item-info" ng-repeat="user in appRoleUsers.masterUsers"
+                                    data-user-id="{{user.userId}}">
                                     <button type="button" class="btn btn-default" ng-bind="user.name && user.name !== user.userId ? user.name + ' (' + user.userId + ')' : user.userId"></button>
                                     <button type="button" class="btn btn-default dropdown-toggle" data-toggle="dropdown"
                                         aria-haspopup="true" aria-expanded="false"
