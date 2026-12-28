@@ -40,6 +40,10 @@ To use Apollo, you need to create a project as the first step.
 
 ### 1.2.1 Project administrator privileges
 
+The project administrator (called `Master` in the permission model) is distinct from a portal super administrator. Namespace edit and release permissions are separate from `Master` (when an app is created, its initial owner automatically receives both permissions on the default `application` namespace).
+
+If `role.manage-app-master.enabled` is enabled, only portal super administrators and project administrators granted permission to manage this app’s administrator list can add or remove project administrators. To grant or revoke that permission, ask a Portal super administrator to open **Admin Tools → System Permission Management**. When the restriction is off, revoking the grant does not stop someone who can already manage the app’s administrators.
+
 The project administrator has the following privileges.
 
 1. Can manage the permissions assignment of the project
@@ -65,7 +69,7 @@ Configuration permissions are divided into edit and publish.
   * Configurations are only actually used by the application after they have been published and rolled back
   * Apollo notifies the application in real time after the user has performed a publish or rollback action and the latest configuration takes effect
 
-After the project is created, there are no editing and publishing permissions assigned to the configuration by default, and the project administrator needs to authorize it.
+When an app is created, its initial owner automatically receives both edit and publish permissions on the default `application` namespace. Other users and additional namespaces have no edit or publish permissions by default and must be authorized by a project administrator.
 
 1. Click the authorization button of the namespace application
    * ![namespace-permission-entry](https://cdn.jsdelivr.net/gh/apolloconfig/apollo@master/doc/images/namespace-permission-entry.png)
