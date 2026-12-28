@@ -16,6 +16,23 @@
  */
 appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLocation', function (toastr, $window, $q, $translate, prefixLocation) {
 
+    function normalizeEnvName(env) {
+        if (typeof env !== 'string') {
+            return '';
+        }
+        var normalized = env.trim().toUpperCase();
+        if (!normalized) {
+            return '';
+        }
+        if (normalized === 'PROD') {
+            return 'PRO';
+        }
+        if (normalized === 'FWS') {
+            return 'FAT';
+        }
+        return normalized;
+    }
+
     function parseErrorMsg(response) {
         if (response.status == -1) {
             return $translate.instant('Common.LoginExpiredTips');
@@ -56,6 +73,97 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         }
 
         return d.promise;
+    }
+
+    var USER_PREFS_STORAGE_KEY = 'ApolloPortalUserPrefsV1';
+
+    function getLocalStorage() {
+        try {
+            if ($window && $window.localStorage) {
+                return $window.localStorage;
+            }
+            if (typeof localStorage !== 'undefined') {
+                return localStorage;
+            }
+        } catch (e) {
+            return null;
+        }
+        return null;
+    }
+
+    function readStorageObject(storageKey) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return {};
+        }
+        try {
+            var raw = storage.getItem(storageKey);
+            if (!raw) {
+                return {};
+            }
+            var parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed;
+            }
+        } catch (e) {
+            return {};
+        }
+        return {};
+    }
+
+    function writeStorageObject(storageKey, value) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return false;
+        }
+        try {
+            storage.setItem(storageKey, JSON.stringify(value));
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function getUserPreferences(userId) {
+        if (!userId) {
+            return {};
+        }
+        var allPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+        if (!Object.prototype.hasOwnProperty.call(allPrefs, userId)) {
+            return {};
+        }
+        var userPrefs = allPrefs[userId];
+        if (!userPrefs || typeof userPrefs !== 'object' || Array.isArray(userPrefs)) {
+            return {};
+        }
+        var copy = {};
+        Object.keys(userPrefs).forEach(function (k) {
+            copy[k] = userPrefs[k];
+        });
+        return copy;
+    }
+
+    function updateUserPreference(userId, key, value) {
+        if (!userId || !key) {
+            return {};
+        }
+        var allPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+        var current = Object.prototype.hasOwnProperty.call(allPrefs, userId) ? allPrefs[userId] : null;
+        if (!current || typeof current !== 'object' || Array.isArray(current)) {
+            current = {};
+        }
+        if (value === undefined || value === null) {
+            delete current[key];
+        } else {
+            current[key] = value;
+        }
+        if (Object.keys(current).length === 0) {
+            delete allPrefs[userId];
+        } else {
+            allPrefs[userId] = current;
+        }
+        writeStorageObject(USER_PREFS_STORAGE_KEY, allPrefs);
+        return getUserPreferences(userId);
     }
 
     /**
@@ -142,6 +250,8 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         errorMsg: parseErrorMsg,
         pureErrorMsg: parsePureErrorMsg,
         ajax: ajax,
+        getUserPreferences: getUserPreferences,
+        updateUserPreference: updateUserPreference,
         showErrorMsg: function (response, title) {
             toastr.error(parseErrorMsg(response), title);
         },
@@ -188,6 +298,7 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         hideModal: function (modal) {
             $(modal).modal("hide");
         },
+        normalizeEnvName: normalizeEnvName,
         checkIPV4: function (ip) {
             return /^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$|^(([a-zA-Z]|[a-zA-Z][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z]|[A-Za-z][A-Za-z0-9\-]*[A-Za-z0-9])$|^\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))(%.+)?\s*$/.test(ip);
         },

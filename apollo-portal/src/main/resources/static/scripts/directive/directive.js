@@ -120,12 +120,72 @@ directive_module.directive('apollonav',
                     }
                 };
 
+                scope.availableEnvs = [];
+                scope.preferredDefaultEnv = '';
+
+                EnvService.find_all_envs().then(function (envs) {
+                    var normalizedEnvs = [];
+                    if (Array.isArray(envs)) {
+                        envs.forEach(function (env) {
+                            if (typeof env === 'string' && env.trim().length > 0) {
+                                normalizedEnvs.push(env.trim());
+                            }
+                        });
+                    }
+                    scope.availableEnvs = normalizedEnvs;
+                }, function () {
+                    scope.availableEnvs = [];
+                });
+
                 UserService.load_user().then(function (result) {
                     scope.userName = result.userId;
                     scope.userDisplayName = result.name;
+                    var userPrefs = AppUtil.getUserPreferences(result.userId);
+                    scope.preferredDefaultEnv = AppUtil.normalizeEnvName(userPrefs.defaultEnv);
                 }, function (result) {
 
                 });
+
+                scope.isPreferredDefaultEnv = function (env) {
+                    if (!scope.preferredDefaultEnv) {
+                        return false;
+                    }
+                    return AppUtil.normalizeEnvName(env) === AppUtil.normalizeEnvName(scope.preferredDefaultEnv);
+                };
+
+                scope.isSavedDefaultEnvUnavailable = function () {
+                    if (!scope.preferredDefaultEnv || !scope.availableEnvs || scope.availableEnvs.length === 0) {
+                        return false;
+                    }
+                    var target = AppUtil.normalizeEnvName(scope.preferredDefaultEnv);
+                    return !scope.availableEnvs.some(function (env) {
+                        return AppUtil.normalizeEnvName(env) === target;
+                    });
+                };
+
+                scope.setPreferredDefaultEnv = function (env) {
+                    if (!scope.userName) {
+                        return;
+                    }
+                    var normalized = AppUtil.normalizeEnvName(env);
+                    if (!normalized) {
+                        AppUtil.updateUserPreference(scope.userName, 'defaultEnv', null);
+                        scope.preferredDefaultEnv = '';
+                        toastr.success($translate.instant('Common.Nav.DefaultEnvReset'));
+                        return;
+                    }
+                    var canonical = normalized;
+                    if (scope.availableEnvs && scope.availableEnvs.length > 0) {
+                        scope.availableEnvs.forEach(function (activeEnv) {
+                            if (AppUtil.normalizeEnvName(activeEnv) === normalized) {
+                                canonical = activeEnv;
+                            }
+                        });
+                    }
+                    AppUtil.updateUserPreference(scope.userName, 'defaultEnv', canonical);
+                    scope.preferredDefaultEnv = canonical;
+                    toastr.success($translate.instant('Common.Nav.DefaultEnvSaved', { env: canonical }));
+                };
 
                 PermissionService.has_root_permission().then(function (result) {
                     scope.hasRootPermission = result.hasPermission;

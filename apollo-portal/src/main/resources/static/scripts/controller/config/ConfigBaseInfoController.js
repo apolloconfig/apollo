@@ -34,32 +34,84 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
         return;
     }
 
+    var envSelectionSource = '';
+
     initPage();
 
+    function readSessionScene(targetAppId) {
+        try {
+            var raw = sessionStorage.getItem(targetAppId);
+            if (!raw) {
+                return null;
+            }
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveSessionScene(targetAppId, env, cluster) {
+        if (!targetAppId || !env) {
+            return;
+        }
+        try {
+            sessionStorage.setItem(
+                targetAppId,
+                JSON.stringify({
+                    env: env,
+                    cluster: cluster || 'default'
+                }));
+        } catch (e) {
+            // Ignore storage errors (e.g. private browsing restrictions)
+        }
+    }
+
     function initPage() {
-        $rootScope.hideTip = JSON.parse(localStorage.getItem("hideTip"));
+        try {
+            $rootScope.hideTip = JSON.parse(localStorage.getItem("hideTip"));
+        } catch (e) {
+            $rootScope.hideTip = false;
+        }
 
         //load session storage to recovery scene
-        var scene = JSON.parse(sessionStorage.getItem(appId));
+        var scene = readSessionScene(appId);
+        var urlEnv = AppUtil.normalizeEnvName(urlParams.env);
+        var sessionEnv = scene && scene.env ? AppUtil.normalizeEnvName(scene.env) : '';
+        var initialEnv = '';
+        if (urlEnv) {
+            initialEnv = urlParams.env.trim();
+            envSelectionSource = 'url';
+        } else if (sessionEnv) {
+            initialEnv = scene.env.trim();
+            envSelectionSource = 'session';
+        }
+
+        var initialCluster = 'default';
+        if (urlParams.cluster) {
+            initialCluster = urlParams.cluster;
+        } else if (scene && scene.cluster && (!urlEnv || (sessionEnv && urlEnv === sessionEnv))) {
+            initialCluster = scene.cluster;
+        }
 
         $rootScope.pageContext = {
             appId: appId,
-            env: urlParams.env ? urlParams.env : (scene ? scene.env : ''),
-            clusterName: urlParams.cluster ? urlParams.cluster : (scene ? scene.cluster : 'default'),
+            env: initialEnv,
+            clusterName: initialCluster,
             namespaceName: urlParams.namespace,
             item: urlParams.item,
         };
 
-        //storage page context to session storage
-        sessionStorage.setItem(
-            $rootScope.pageContext.appId,
-            JSON.stringify({
-                env: $rootScope.pageContext.env,
-                cluster: $rootScope.pageContext.clusterName
-            }));
-
         UserService.load_user().then(function (result) {
             $rootScope.pageContext.userId = result.userId;
+            if (!$rootScope.pageContext.env) {
+                var userPrefs = AppUtil.getUserPreferences(result.userId);
+                var preferredEnv = AppUtil.normalizeEnvName(userPrefs.defaultEnv);
+                if (preferredEnv) {
+                    $rootScope.pageContext.env = preferredEnv;
+                    envSelectionSource = 'userPref';
+                }
+            }
             loadAppInfo();
             handleFavorite();
         }, function (result) {
@@ -188,6 +240,57 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
 
     }
 
+    function resolveTargetEnvAndCluster(nodes, requestedEnv, requestedCluster) {
+        var validNodes = nodes.filter(function (node) {
+            return node && node.env && node.clusters && node.clusters.length > 0;
+        });
+        var candidates = validNodes.length > 0 ? validNodes : nodes;
+        var targetNode = null;
+        var normalizedRequestedEnv = AppUtil.normalizeEnvName(requestedEnv);
+
+        if (requestedEnv) {
+            for (var i = 0; i < candidates.length; i++) {
+                if (candidates[i].env === requestedEnv) {
+                    targetNode = candidates[i];
+                    break;
+                }
+            }
+            if (!targetNode && normalizedRequestedEnv) {
+                for (var j = 0; j < candidates.length; j++) {
+                    if (AppUtil.normalizeEnvName(candidates[j].env) === normalizedRequestedEnv) {
+                        targetNode = candidates[j];
+                        break;
+                    }
+                }
+            }
+        }
+
+        var usedFallback = false;
+        if (!targetNode) {
+            targetNode = candidates[0];
+            usedFallback = Boolean(normalizedRequestedEnv);
+        }
+
+        var resolvedCluster = requestedCluster || 'default';
+        if (targetNode.clusters && targetNode.clusters.length > 0) {
+            var hasRequestedCluster = targetNode.clusters.some(function (cluster) {
+                return cluster && cluster.name === resolvedCluster;
+            });
+            if (!hasRequestedCluster) {
+                var hasDefaultCluster = targetNode.clusters.some(function (cluster) {
+                    return cluster && cluster.name === 'default';
+                });
+                resolvedCluster = hasDefaultCluster ? 'default' : targetNode.clusters[0].name;
+            }
+        }
+
+        return {
+            env: targetNode.env,
+            clusterName: resolvedCluster,
+            fallback: usedFallback
+        };
+    }
+
     function loadNavTree() {
 
         AppService.load_nav_tree($rootScope.pageContext.appId).then(function (result) {
@@ -198,9 +301,21 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
                 toastr.error($translate.instant('Config.SystemError'));
                 return;
             }
-            //default first env if session storage is empty
-            if (!$rootScope.pageContext.env) {
-                $rootScope.pageContext.env = nodes[0].env;
+
+            var requestedEnv = $rootScope.pageContext.env;
+            var resolved = resolveTargetEnvAndCluster(nodes, requestedEnv, $rootScope.pageContext.clusterName);
+            $rootScope.pageContext.env = resolved.env;
+            $rootScope.pageContext.clusterName = resolved.clusterName;
+            saveSessionScene($rootScope.pageContext.appId, $rootScope.pageContext.env, $rootScope.pageContext.clusterName);
+
+            if (resolved.fallback && envSelectionSource === 'userPref') {
+                toastr.info($translate.instant('Config.DefaultEnvFallbackTips', {
+                    preferredEnv: requestedEnv,
+                    fallbackEnv: resolved.env
+                }));
+            }
+            if (resolved.fallback && $scope.missEnvs && $scope.missEnvs.length > 0) {
+                $scope.findMissingNamespaces();
             }
 
             EventManager.emit(EventManager.EventType.REFRESH_NAMESPACE, {firstLoad: true});
@@ -271,12 +386,10 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
                             data.text;
                     }
                     //storage scene
-                    sessionStorage.setItem(
+                    saveSessionScene(
                         $rootScope.pageContext.appId,
-                        JSON.stringify({
-                            env: $rootScope.pageContext.env,
-                            cluster: $rootScope.pageContext.clusterName
-                        }));
+                        $rootScope.pageContext.env,
+                        $rootScope.pageContext.clusterName);
 
                     $window.location.href = AppUtil.prefixPath() + "/config.html#/appid="
                         + $rootScope.pageContext.appId

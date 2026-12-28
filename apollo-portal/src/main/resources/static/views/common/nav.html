@@ -86,7 +86,33 @@
                     <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-haspopup="true" aria-expanded="false">
                         <span class="glyphicon glyphicon-user"></span>&nbsp;{{userDisplayName}}({{userName}})
                         <span class="caret"></span></a>
-                    <ul class="dropdown-menu">
+                    <ul class="dropdown-menu nav-user-dropdown">
+                        <li class="dropdown-header" ng-if="availableEnvs && availableEnvs.length > 0">
+                            {{'Common.Nav.DefaultEnv' | translate }}
+                        </li>
+                        <li ng-if="availableEnvs && availableEnvs.length > 0"
+                            ng-class="{'active': !preferredDefaultEnv}">
+                            <a href="javascript:void(0)" ng-click="setPreferredDefaultEnv('')">
+                                <span class="glyphicon glyphicon-ok nav-pref-check"
+                                      ng-class="{'nav-pref-check-hidden': !!preferredDefaultEnv}"></span>
+                                {{'Common.Nav.DefaultEnvSystem' | translate }} ({{availableEnvs[0]}})
+                            </a>
+                        </li>
+                        <li ng-repeat="env in availableEnvs"
+                            ng-class="{'active': isPreferredDefaultEnv(env)}">
+                            <a href="javascript:void(0)" ng-click="setPreferredDefaultEnv(env)">
+                                <span class="glyphicon glyphicon-ok nav-pref-check"
+                                      ng-class="{'nav-pref-check-hidden': !isPreferredDefaultEnv(env)}"></span>
+                                {{env}}
+                            </a>
+                        </li>
+                        <li class="disabled" ng-if="isSavedDefaultEnvUnavailable()">
+                            <a href="javascript:void(0)" class="nav-pref-unavailable" ng-click="$event.preventDefault()">
+                                <span class="glyphicon glyphicon-ok nav-pref-check"></span>
+                                {{preferredDefaultEnv}} ({{'Common.Nav.DefaultEnvUnavailable' | translate }})
+                            </a>
+                        </li>
+                        <li role="separator" class="divider" ng-if="availableEnvs && availableEnvs.length > 0"></li>
                         <li><a ng-href="{{ '/user-token.html' | prefixPath }}" target="_blank" rel="noopener noreferrer">{{'Common.Nav.UserToken' | translate }}</a></li>
                         <li><a ng-href="{{ '/user/logout' | prefixPath }}">{{'Common.Nav.Logout' | translate }}</a></li>
                     </ul>
