@@ -35,7 +35,7 @@
 ## 1.2 项目权限分配
 ### 1.2.1 项目管理员权限
 
-项目管理员在权限模型中称为 `Master`，与 Portal 超级管理员不同。配置编辑和发布权限需要单独分配。
+项目管理员在权限模型中称为 `Master`，与 Portal 超级管理员不同。配置的编辑和发布权限与 `Master` 是相互独立的权限（创建项目时，初始负责人会自动获得默认 `application` namespace 的编辑和发布权限）。
 
 启用 `role.manage-app-master.enabled` 后，只有 Portal 超级管理员和获授管理本应用管理员名单权限的项目管理员，才能添加或移除项目管理员。请由 Portal 超级管理员在「管理员工具 → 系统权限管理」中授予或撤销此权限。关闭此限制时，撤销授予记录不会影响原本就能管理应用管理员名单的用户。
 
@@ -63,7 +63,7 @@
     * 配置只有在发布、回滚动作后才会被应用实际使用到
     * Apollo在用户操作发布、回滚动作后实时通知到应用，并使最新配置生效
 
-项目创建完，默认没有分配配置的编辑和发布权限，需要项目管理员进行授权。
+创建项目时，初始负责人会自动获得默认 `application` namespace 的编辑和发布权限；其他成员以及后续新增的 namespace 默认没有配置的编辑和发布权限，需要项目管理员进行授权。
 
 1. 点击application这个namespace的授权按钮
     * ![namespace-permission-entry](https://cdn.jsdelivr.net/gh/apolloconfig/apollo@master/doc/images/namespace-permission-entry.png)
