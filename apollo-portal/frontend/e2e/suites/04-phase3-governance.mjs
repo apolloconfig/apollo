@@ -308,7 +308,7 @@ export async function runPhase3GovernanceSuite(browser, cfg) {
       // Jump straight to Assign Role modal
       browser.clickTestId('consumer-created-assign-btn');
       await browser.waitForTestId('assign-role-appid-input', 12_000);
-      browser.clickTestId('assign-role-type-app');
+      browser.click('label:has([data-testid="assign-role-type-app"])');
       browser.fill(
         '[data-testid="assign-role-appid-input"] input, input[data-testid="assign-role-appid-input"]',
         testAppId,

@@ -3167,7 +3167,14 @@ export async function runReviewRegressionsSuite(browser, cfg) {
           },
           { timeoutMs: 12_000, label: 'on-demand consumer token populated after reload' },
         );
-        browser.clickTestId('assign-role-type-namespace');
+        browser.click('label:has([data-testid="assign-role-type-namespace"])');
+        await pollUntil(
+          async () =>
+            browser.eval(
+              `Boolean(document.querySelector('[data-testid="assign-role-type-namespace"]')?.checked)`,
+            ),
+          { timeoutMs: 8_000, intervalMs: 150, label: 'NamespaceRole radio selected' },
+        );
         browser.fill(
           '[data-testid="assign-role-appid-input"] input, input[data-testid="assign-role-appid-input"]',
           appId,
