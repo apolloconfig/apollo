@@ -50,6 +50,7 @@ import com.ctrip.framework.apollo.portal.service.ReleaseHistoryService;
 import com.ctrip.framework.apollo.portal.service.ServerConfigService;
 import com.ctrip.framework.apollo.portal.service.UserTokenService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import com.ctrip.framework.apollo.portal.spi.UserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -92,7 +93,7 @@ class PortalUserTokenManagementControllerTest {
         mock(ConfigsExportService.class), mock(ConfigsImportService.class),
         mock(NamespaceService.class), mock(AppService.class), mock(PortalSettings.class),
         mock(RestTemplateFactory.class), mock(PortalMetaDomainService.class), new ObjectMapper(),
-        userTokenService);
+        userTokenService, mock(UserService.class));
   }
 
   @AfterEach

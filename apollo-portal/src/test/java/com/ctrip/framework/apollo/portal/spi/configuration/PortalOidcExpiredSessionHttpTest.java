@@ -43,6 +43,7 @@ import com.ctrip.framework.apollo.portal.service.ReleaseHistoryService;
 import com.ctrip.framework.apollo.portal.service.ServerConfigService;
 import com.ctrip.framework.apollo.portal.service.UserTokenService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import com.ctrip.framework.apollo.portal.spi.UserService;
 import com.ctrip.framework.apollo.portal.util.UserTokenAuditUtil;
 import com.ctrip.framework.apollo.portal.util.UserTokenAuthUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -185,7 +186,8 @@ class PortalOidcExpiredSessionHttpTest {
           mock(UserInfoHolder.class), mock(ConfigsExportService.class),
           mock(ConfigsImportService.class), mock(NamespaceService.class), mock(AppService.class),
           mock(PortalSettings.class), mock(RestTemplateFactory.class),
-          mock(PortalMetaDomainService.class), new ObjectMapper(), userTokenService);
+          mock(PortalMetaDomainService.class), new ObjectMapper(), userTokenService,
+          mock(UserService.class));
     }
   }
 }

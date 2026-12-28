@@ -41,12 +41,16 @@ import com.ctrip.framework.apollo.portal.util.UserTokenAuditUtil;
 import com.ctrip.framework.apollo.portal.util.UserTokenAuthUtil;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.servlet.Filter;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpSession;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.LazyInitializationBeanFactoryPostProcessor;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -55,6 +59,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.ldap.core.support.LdapContextSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -64,6 +69,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextImpl;
+import org.springframework.security.ldap.authentication.LdapAuthenticationProvider;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
@@ -76,6 +82,8 @@ import org.springframework.security.oauth2.server.resource.web.BearerTokenResolv
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.authentication.AuthenticationConverter;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 
 /**
  * Verifies that Portal requires a configured identity provider before accepting requests.
@@ -499,6 +507,127 @@ class PortalAuthenticationConfigurationTest {
           assertThat(context.getStartupFailure())
               .hasStackTraceContaining("Portal authentication is not configured");
         });
+  }
+
+  @ParameterizedTest
+  @CsvSource({"auth, ''", "ldap, ''", "auth, /apollo", "ldap, /apollo"})
+  void shouldRejectMissingCsrfWithoutCreatingSession(String profile, String contextPath) {
+    withProfiles("github," + profile).run(context -> {
+      Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+      MockHttpServletRequest request = new MockHttpServletRequest("POST", contextPath + "/signin");
+      request.setContextPath(contextPath);
+      request.setServletPath("/signin");
+      request.setParameter("username", "apollo");
+      request.setParameter("password", "admin");
+
+      MockHttpServletResponse response = filter(chain, request);
+      assertThat(response.getStatus()).isEqualTo(403);
+      assertThat(response.getHeader(HttpHeaders.SET_COOKIE)).isNull();
+      assertThat(request.getSession(false)).isNull();
+    });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"auth", "ldap"})
+  void shouldPreserveAuthenticatedSessionOnInvalidCsrf(String profile) {
+    withProfiles("github," + profile).run(context -> {
+      Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+      MockHttpSession session = authenticatedSession();
+      MockHttpServletRequest request = signIn(session, "invalid-token");
+
+      assertThat(filter(chain, request).getStatus()).isEqualTo(403);
+      assertThat(request.getSession(false)).isSameAs(session);
+      SecurityContextImpl stored = (SecurityContextImpl) session
+          .getAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY);
+      assertThat(stored.getAuthentication().getName()).isEqualTo("alice");
+      assertThat(new HttpSessionCsrfTokenRepository().loadToken(request)).isNull();
+    });
+  }
+
+  @Test
+  void shouldClearCsrfTokenAfterLdapLogin() {
+    LdapAuthenticationProvider provider = mock(LdapAuthenticationProvider.class);
+    when(provider.supports(UsernamePasswordAuthenticationToken.class)).thenReturn(true);
+    when(provider.authenticate(any(Authentication.class)))
+        .thenReturn(UsernamePasswordAuthenticationToken.authenticated("apollo", "N/A",
+            Collections.singletonList(new SimpleGrantedAuthority("ROLE_user"))));
+
+    withProfiles("github,ldap").withAllowBeanDefinitionOverriding(true)
+        .withBean("ldapAuthProvider", LdapAuthenticationProvider.class, () -> provider)
+        .run(context -> {
+          Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+          MockHttpServletRequest page = new MockHttpServletRequest("GET", "/signin");
+          filter(chain, page);
+          String token = ((CsrfToken) page.getAttribute(CsrfToken.class.getName())).getToken();
+          HttpSessionCsrfTokenRepository repository = new HttpSessionCsrfTokenRepository();
+          assertThat(repository.loadToken(page)).isNotNull();
+
+          MockHttpServletRequest login = signIn(page.getSession(false), token);
+          MockHttpServletResponse response = filter(chain, login);
+          assertThat(response.getStatus()).isEqualTo(302);
+          assertThat(response.getRedirectedUrl()).isEqualTo("/");
+          assertThat(repository.loadToken(login)).isNull();
+          assertThat(filter(chain, signIn(login.getSession(false), token)).getStatus())
+              .isEqualTo(403);
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"auth", "ldap"})
+  void shouldKeepHealthStatelessAndAllowApiPostsWithoutCsrf(String profile) {
+    withProfiles("github," + profile).run(context -> {
+      Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+      MockHttpServletRequest health = new MockHttpServletRequest("GET", "/health");
+      assertThat(filter(chain, health).getStatus()).isEqualTo(204);
+      assertThat(health.getSession(false)).isNull();
+
+      MockHttpServletRequest api = new MockHttpServletRequest("POST", "/apps");
+      api.setSession(authenticatedSession());
+      assertThat(filter(chain, api).getStatus()).isEqualTo(204);
+    });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"auth", "ldap"})
+  void shouldSupportExistingLogoutMethods(String profile) {
+    withProfiles("github," + profile).run(context -> {
+      Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+      for (String method : new String[] {"GET", "POST", "PUT", "DELETE"}) {
+        MockHttpSession session = authenticatedSession();
+        MockHttpServletRequest logout = new MockHttpServletRequest(method, "/user/logout");
+        logout.setSession(session);
+        logout.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+        MockHttpServletResponse response = filter(chain, logout);
+        assertThat(response.getStatus()).as(method).isEqualTo(302);
+        assertThat(response.getRedirectedUrl()).isEqualTo("/signin?#/logout");
+        assertThat(session.isInvalid()).isTrue();
+      }
+    });
+  }
+
+  private static MockHttpSession authenticatedSession() {
+    MockHttpSession session = new MockHttpSession();
+    session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+        new SecurityContextImpl(UsernamePasswordAuthenticationToken.authenticated("alice", "N/A",
+            Collections.singletonList(new SimpleGrantedAuthority("ROLE_user")))));
+    return session;
+  }
+
+  private static MockHttpServletRequest signIn(HttpSession session, String token) {
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", "/signin");
+    request.setSession(session);
+    request.setParameter("username", "apollo");
+    request.setParameter("password", "admin");
+    request.setParameter("_csrf", token);
+    return request;
+  }
+
+  private static MockHttpServletResponse filter(Filter chain, MockHttpServletRequest request)
+      throws IOException, ServletException {
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    // A 204 marks requests that reached the application through the security chain.
+    chain.doFilter(request, response, (req, res) -> response.setStatus(204));
+    return response;
   }
 
   private WebApplicationContextRunner withProfiles(String profiles) {

@@ -54,6 +54,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -243,6 +244,24 @@ public class PortalOpenApiAuthenticationScenariosTest {
     assertExpiredSessionHandling(OPEN_API_URI);
   }
 
+  @ParameterizedTest
+  @CsvSource({"auth, 204", "ldap, 204", "oidc, 401", "custom, 302"})
+  void onlyFormLoginShouldPassValidAnonymousSessionsToConsumerAuthentication(String profile,
+      int expectedStatus) throws Exception {
+    MockEnvironment environment = new MockEnvironment();
+    environment.setActiveProfiles(profile);
+    MockHttpServletRequest request = new MockHttpServletRequest("GET", OPEN_API_URI);
+    request.setCookies(new Cookie("SESSION", "pre-login"));
+    request.setRequestedSessionId("pre-login");
+    request.setRequestedSessionIdValid(true);
+    MockHttpServletResponse response = new MockHttpServletResponse();
+
+    new PortalUserSessionFilter(environment).doFilter(request, response,
+        (req, res) -> response.setStatus(HttpServletResponse.SC_NO_CONTENT));
+
+    assertEquals(expectedStatus, response.getStatus());
+  }
+
   // Scenario 2.2-3: External system with valid token gets 200 OK.
   @Test
   public void openApiRequestWithValidToken_shouldReturnOk() throws Exception {
@@ -367,8 +386,10 @@ public class PortalOpenApiAuthenticationScenariosTest {
 
   private void assertAuthExpiredSessionRedirectsToSignin(String uri, String cookieName)
       throws Exception {
-    mockMvc.perform(get(uri).cookie(new Cookie(cookieName, "expired")))
-        .andExpect(status().is3xxRedirection())
+    mockMvc.perform(get(uri).cookie(new Cookie(cookieName, "expired")).with(request -> {
+      request.setRequestedSessionIdValid(false);
+      return request;
+    })).andExpect(status().is3xxRedirection())
         .andExpect(header().string("Location", endsWith("/signin")));
   }
 
@@ -380,6 +401,7 @@ public class PortalOpenApiAuthenticationScenariosTest {
 
     MockHttpServletRequest request = new MockHttpServletRequest("GET", uri);
     request.setCookies(new Cookie(cookieName, "expired"));
+    request.setRequestedSessionIdValid(false);
     MockHttpServletResponse response = new MockHttpServletResponse();
     FilterChain chain = new MockFilterChain();
 

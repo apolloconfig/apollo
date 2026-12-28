@@ -42,10 +42,12 @@ import com.ctrip.framework.apollo.portal.spi.springsecurity.ApolloPasswordEncode
 import com.ctrip.framework.apollo.portal.spi.springsecurity.SpringSecurityUserInfoHolder;
 import com.ctrip.framework.apollo.portal.spi.springsecurity.SpringSecurityUserService;
 
+import java.nio.charset.StandardCharsets;
 import java.text.MessageFormat;
 import java.util.Collections;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import javax.sql.DataSource;
 import org.hibernate.dialect.Dialect;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
@@ -62,6 +64,8 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.env.Environment;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.ldap.core.ContextSource;
 import org.springframework.ldap.core.LdapOperations;
 import org.springframework.ldap.core.LdapTemplate;
@@ -81,9 +85,18 @@ import org.springframework.security.oauth2.server.resource.web.BearerTokenResolv
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.security.web.access.AccessDeniedHandlerImpl;
 import org.springframework.security.web.authentication.AuthenticationConverter;
 import org.springframework.security.web.authentication.LoginUrlAuthenticationEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.csrf.CsrfException;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CsrfTokenRepository;
+import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration
 public class AuthConfiguration {
@@ -91,6 +104,74 @@ public class AuthConfiguration {
   private static final String[] BY_PASS_URLS =
       {"/prometheus/**", "/metrics/**", "/openapi/**", "/vendor/**", "/styles/**", "/scripts/**",
           "/views/**", "/img/**", "/i18n/**", "/prefix-path", "/health", "/signin", "/login.html"};
+
+  private static final RequestMatcher SIGN_IN_CSRF_MATCHER =
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/signin");
+
+  private static final RequestMatcher LOGOUT_REQUEST_MATCHER = new OrRequestMatcher(
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/user/logout"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/user/logout"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.PUT, "/user/logout"),
+      PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.DELETE, "/user/logout"));
+
+  private static void configureFormLoginSecurity(HttpSecurity http) throws Exception {
+    http.csrf(csrf -> csrf.csrfTokenRepository(new FormLoginCsrfTokenRepository())
+        .requireCsrfProtectionMatcher(SIGN_IN_CSRF_MATCHER));
+    http.formLogin(formLogin -> formLogin.loginPage("/signin").defaultSuccessUrl("/", true)
+        .permitAll().failureUrl("/signin?#/error"));
+    http.httpBasic(Customizer.withDefaults());
+    http.logout(
+        logout -> logout.logoutRequestMatcher(LOGOUT_REQUEST_MATCHER).invalidateHttpSession(true)
+            .clearAuthentication(true).logoutSuccessUrl("/signin?#/logout"));
+    http.exceptionHandling(exceptionHandling -> exceptionHandling
+        .authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/signin"))
+        .accessDeniedHandler(createFormLoginAccessDeniedHandler()));
+  }
+
+  private static AccessDeniedHandler createFormLoginAccessDeniedHandler() {
+    AccessDeniedHandler defaultHandler = new AccessDeniedHandlerImpl();
+    return (request, response, accessDeniedException) -> {
+      if (accessDeniedException instanceof CsrfException) {
+        if (response.isCommitted()) {
+          return;
+        }
+        response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        response.setContentType(MediaType.TEXT_PLAIN_VALUE);
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.getWriter().write("Invalid or missing CSRF token");
+        return;
+      }
+      defaultHandler.handle(request, response, accessDeniedException);
+    };
+  }
+
+  /**
+   * Session-backed CSRF token repository that skips creating or updating a session when a
+   * protected form-login request is evaluated without a valid token.
+   */
+  private static final class FormLoginCsrfTokenRepository implements CsrfTokenRepository {
+
+    private final CsrfTokenRepository delegate = new HttpSessionCsrfTokenRepository();
+
+    @Override
+    public CsrfToken generateToken(HttpServletRequest request) {
+      return this.delegate.generateToken(request);
+    }
+
+    @Override
+    public void saveToken(CsrfToken token, HttpServletRequest request,
+        HttpServletResponse response) {
+      if (token != null && SIGN_IN_CSRF_MATCHER.matches(request)) {
+        return;
+      }
+      this.delegate.saveToken(token, request, response);
+    }
+
+    @Override
+    public CsrfToken loadToken(HttpServletRequest request) {
+      return this.delegate.loadToken(request);
+    }
+  }
 
   /**
    * Rejects the placeholder identity after custom authentication beans have been registered.
@@ -208,19 +289,12 @@ public class AuthConfiguration {
     @Order(99)
     public SecurityFilterChain authSecurityFilterChain(HttpSecurity http,
         UserTokenAuthenticationFilter userTokenAuthenticationFilter) throws Exception {
-      http.csrf(csrf -> csrf.disable());
       http.headers(headers -> headers.frameOptions(frameOptions -> frameOptions.sameOrigin()));
       http.addFilterBefore(userTokenAuthenticationFilter,
           UsernamePasswordAuthenticationFilter.class);
       http.authorizeHttpRequests(authorizeHttpRequests -> authorizeHttpRequests
           .requestMatchers(BY_PASS_URLS).permitAll().anyRequest().hasAnyRole(USER_ROLE));
-      http.formLogin(formLogin -> formLogin.loginPage("/signin").defaultSuccessUrl("/", true)
-          .permitAll().failureUrl("/signin?#/error"));
-      http.httpBasic(Customizer.withDefaults());
-      http.logout(logout -> logout.logoutUrl("/user/logout").invalidateHttpSession(true)
-          .clearAuthentication(true).logoutSuccessUrl("/signin?#/logout"));
-      http.exceptionHandling(exceptionHandling -> exceptionHandling
-          .authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/signin")));
+      configureFormLoginSecurity(http);
       return http.build();
     }
 
@@ -355,19 +429,12 @@ public class AuthConfiguration {
         LdapAuthenticationProvider ldapAuthenticationProvider,
         UserTokenAuthenticationFilter userTokenAuthenticationFilter) throws Exception {
       http.authenticationProvider(ldapAuthenticationProvider);
-      http.csrf(csrf -> csrf.disable());
       http.headers(headers -> headers.frameOptions(frameOptions -> frameOptions.sameOrigin()));
       http.addFilterBefore(userTokenAuthenticationFilter,
           UsernamePasswordAuthenticationFilter.class);
       http.authorizeHttpRequests(authorizeHttpRequests -> authorizeHttpRequests
           .requestMatchers(BY_PASS_URLS).permitAll().anyRequest().authenticated());
-      http.formLogin(formLogin -> formLogin.loginPage("/signin").defaultSuccessUrl("/", true)
-          .permitAll().failureUrl("/signin?#/error"));
-      http.httpBasic(Customizer.withDefaults());
-      http.logout(logout -> logout.logoutUrl("/user/logout").invalidateHttpSession(true)
-          .clearAuthentication(true).logoutSuccessUrl("/signin?#/logout"));
-      http.exceptionHandling(exceptionHandling -> exceptionHandling
-          .authenticationEntryPoint(new LoginUrlAuthenticationEntryPoint("/signin")));
+      configureFormLoginSecurity(http);
       return http.build();
     }
   }

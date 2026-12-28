@@ -71,6 +71,8 @@ import com.ctrip.framework.apollo.portal.service.ReleaseHistoryService;
 import com.ctrip.framework.apollo.portal.service.ServerConfigService;
 import com.ctrip.framework.apollo.portal.service.UserTokenService;
 import com.ctrip.framework.apollo.portal.spi.UserInfoHolder;
+import com.ctrip.framework.apollo.portal.spi.UserService;
+import com.ctrip.framework.apollo.portal.spi.springsecurity.SpringSecurityUserService;
 import com.ctrip.framework.apollo.portal.util.ConfigFileUtils;
 import com.ctrip.framework.apollo.portal.util.NamespaceBOUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -158,6 +160,7 @@ public class PortalManagementController implements PortalManagementApi {
   private final PortalMetaDomainService portalMetaDomainService;
   private final ObjectMapper objectMapper;
   private final UserTokenService userTokenService;
+  private final UserService userService;
 
   private RestTemplate restTemplate;
 
@@ -170,7 +173,7 @@ public class PortalManagementController implements PortalManagementApi {
       ConfigsExportService configsExportService, ConfigsImportService configsImportService,
       NamespaceService namespaceService, AppService appService, PortalSettings portalSettings,
       RestTemplateFactory restTemplateFactory, PortalMetaDomainService portalMetaDomainService,
-      ObjectMapper objectMapper, UserTokenService userTokenService) {
+      ObjectMapper objectMapper, UserTokenService userTokenService, UserService userService) {
     this.auditLogApi = auditLogApi;
     this.auditProperties = auditProperties;
     this.commitService = commitService;
@@ -191,6 +194,7 @@ public class PortalManagementController implements PortalManagementApi {
     this.portalMetaDomainService = portalMetaDomainService;
     this.objectMapper = objectMapper;
     this.userTokenService = userTokenService;
+    this.userService = userService;
   }
 
   @PostConstruct
@@ -344,6 +348,7 @@ public class PortalManagementController implements PortalManagementApi {
     PageSetting setting = new PageSetting();
     setting.setWikiAddress(portalConfig.wikiAddress());
     setting.setCanAppAdminCreatePrivateNamespace(portalConfig.canAppAdminCreatePrivateNamespace());
+    setting.setLocalUserManagementSupported(userService instanceof SpringSecurityUserService);
     return ResponseEntity.ok(setting);
   }
 

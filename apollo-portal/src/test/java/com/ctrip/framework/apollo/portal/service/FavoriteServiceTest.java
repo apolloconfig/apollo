@@ -17,18 +17,28 @@
 package com.ctrip.framework.apollo.portal.service;
 
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
+import com.ctrip.framework.apollo.openapi.v1.controller.PortalManagementController;
 import com.ctrip.framework.apollo.portal.AbstractIntegrationTest;
+import com.ctrip.framework.apollo.portal.component.UserIdentityContextHolder;
+import com.ctrip.framework.apollo.portal.constant.UserIdentityConstants;
 import com.ctrip.framework.apollo.portal.entity.po.Favorite;
 import com.ctrip.framework.apollo.portal.repository.FavoriteRepository;
 
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.jdbc.Sql;
-
-import java.util.List;
 
 public class FavoriteServiceTest extends AbstractIntegrationTest {
 
@@ -36,6 +46,8 @@ public class FavoriteServiceTest extends AbstractIntegrationTest {
   private FavoriteService favoriteService;
   @Autowired
   private FavoriteRepository favoriteRepository;
+  @Autowired
+  private PortalManagementController portalManagementController;
 
   private String testUser = "apollo";
 
@@ -152,6 +164,123 @@ public class FavoriteServiceTest extends AbstractIntegrationTest {
 
     Assert.assertEquals(toAdjustFavoriteId, firstFavorite.getId());
     Assert.assertEquals(firstFavorite.getPosition() + 1, secondFavorite.getPosition());
+  }
+
+  @Test
+  @Sql(scripts = "/sql/favorites/favorites.sql",
+      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+  @Sql(scripts = "/sql/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+  public void testAddFavoriteIgnoresInputIdAndMetadata() {
+    long existingFavoriteId = 23L;
+    Date customCreatedTime = new Date(0L);
+    Favorite favorite = instanceOfFavorite(testUser, "new-app-favorite");
+    favorite.setId(existingFavoriteId);
+    favorite.setPosition(1L);
+    favorite.setDataChangeCreatedTime(customCreatedTime);
+
+    Favorite created = favoriteService.addFavorite(favorite, testUser);
+
+    Assert.assertNotNull(created);
+    Assert.assertNotEquals(existingFavoriteId, created.getId());
+    Assert.assertTrue(created.getId() > 0);
+    Assert.assertEquals(testUser, created.getUserId());
+    Assert.assertEquals("new-app-favorite", created.getAppId());
+    Assert.assertEquals(FavoriteService.POSITION_DEFAULT, created.getPosition());
+    Assert.assertFalse(created.isDeleted());
+    Assert.assertEquals(0L, created.getDeletedAt());
+    Assert.assertNotNull(created.getDataChangeCreatedTime());
+    Assert.assertTrue(created.getDataChangeCreatedTime().after(customCreatedTime));
+
+    Favorite existing = favoriteRepository.findById(existingFavoriteId).orElse(null);
+    Assert.assertNotNull(existing);
+    Assert.assertEquals("apollo3", existing.getUserId());
+    Assert.assertEquals("test0621-04", existing.getAppId());
+  }
+
+  @Test
+  @Sql(scripts = "/sql/favorites/favorites.sql",
+      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+  @Sql(scripts = "/sql/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+  public void testAddFavoriteIgnoresInputDeletedFlag() {
+    long existingFavoriteId = 22L;
+    Favorite favorite = instanceOfFavorite(testUser, "new-app-favorite-2");
+    favorite.setId(existingFavoriteId);
+    favorite.setDeleted(true);
+    favorite.setDataChangeCreatedTime(new Date(0L));
+
+    Favorite created = favoriteService.addFavorite(favorite, testUser);
+
+    Assert.assertNotNull(created);
+    Assert.assertNotEquals(existingFavoriteId, created.getId());
+    Assert.assertFalse(created.isDeleted());
+    Assert.assertEquals(0L, created.getDeletedAt());
+
+    Favorite existing = favoriteRepository.findById(existingFavoriteId).orElse(null);
+    Assert.assertNotNull(existing);
+    Assert.assertEquals("apollo2", existing.getUserId());
+    Assert.assertEquals("test0621-04", existing.getAppId());
+  }
+
+  @Test
+  @Sql(scripts = "/sql/favorites/favorites.sql",
+      executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+  @Sql(scripts = "/sql/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+  public void testAddFavoriteEndpointsIgnoreServerManagedFields() {
+    HttpHeaders headers = new HttpHeaders();
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    String legacyBody =
+        "{\"id\":23,\"userId\":\"apollo\",\"appId\":\"new-app-legacy\",\"isDeleted\":true,"
+            + "\"deletedAt\":123456789,\"position\":1,"
+            + "\"dataChangeCreatedTime\":\"2020-01-01T00:00:00.000+00:00\"}";
+
+    ResponseEntity<Favorite> legacyResponse = restTemplate.postForEntity(url("/favorites"),
+        new HttpEntity<>(legacyBody, headers), Favorite.class);
+
+    Assert.assertEquals(HttpStatus.OK, legacyResponse.getStatusCode());
+    Favorite legacyCreated = legacyResponse.getBody();
+    Assert.assertNotNull(legacyCreated);
+    Assert.assertNotEquals(23L, legacyCreated.getId());
+    Assert.assertEquals(testUser, legacyCreated.getUserId());
+    Assert.assertEquals("new-app-legacy", legacyCreated.getAppId());
+    Assert.assertFalse(legacyCreated.isDeleted());
+    Assert.assertEquals(0L, legacyCreated.getDeletedAt());
+    Assert.assertEquals(FavoriteService.POSITION_DEFAULT, legacyCreated.getPosition());
+
+    Favorite existing23 = favoriteRepository.findById(23L).orElse(null);
+    Assert.assertNotNull(existing23);
+    Assert.assertEquals("apollo3", existing23.getUserId());
+    Assert.assertEquals("test0621-04", existing23.getAppId());
+
+    Map<String, Object> openApiBody = new HashMap<>();
+    openApiBody.put("id", 22L);
+    openApiBody.put("userId", testUser);
+    openApiBody.put("appId", "new-app-openapi");
+    openApiBody.put("deleted", true);
+    openApiBody.put("position", 1L);
+    openApiBody.put("dataChangeCreatedTime", "2020-01-01T00:00:00.000+00:00");
+
+    UserIdentityContextHolder.setAuthType(UserIdentityConstants.USER);
+    ResponseEntity<Object> openApiResponse;
+    try {
+      openApiResponse = portalManagementController.addFavorite(openApiBody);
+    } finally {
+      UserIdentityContextHolder.clear();
+    }
+
+    Assert.assertEquals(HttpStatus.OK, openApiResponse.getStatusCode());
+    Assert.assertTrue(openApiResponse.getBody() instanceof Favorite);
+    Favorite openApiCreated = (Favorite) openApiResponse.getBody();
+    Assert.assertNotEquals(22L, openApiCreated.getId());
+    Assert.assertEquals(testUser, openApiCreated.getUserId());
+    Assert.assertEquals("new-app-openapi", openApiCreated.getAppId());
+    Assert.assertFalse(openApiCreated.isDeleted());
+    Assert.assertEquals(0L, openApiCreated.getDeletedAt());
+    Assert.assertEquals(FavoriteService.POSITION_DEFAULT, openApiCreated.getPosition());
+
+    Favorite existing22 = favoriteRepository.findById(22L).orElse(null);
+    Assert.assertNotNull(existing22);
+    Assert.assertEquals("apollo2", existing22.getUserId());
+    Assert.assertEquals("test0621-04", existing22.getAppId());
   }
 
 
