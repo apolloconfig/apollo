@@ -158,6 +158,7 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
         if (!userId || !currentAppId) {
             return;
         }
+        var visitTimestamp = Date.now();
         var userPrefs = AppUtil.getUserPreferences(userId);
         if (userPrefs && userPrefs.hideRecentVisitedApps === true) {
             return;
@@ -166,7 +167,11 @@ function ConfigBaseInfoController($rootScope, $scope, $window, $location, $trans
             if (setting && setting.homeRecentVisitedAppsEnabled === false) {
                 return;
             }
-            AppUtil.recordVisitedApp(userId, currentAppId);
+            var latestPrefs = AppUtil.getUserPreferences(userId);
+            if (latestPrefs && latestPrefs.hideRecentVisitedApps === true) {
+                return;
+            }
+            AppUtil.recordVisitedApp(userId, currentAppId, undefined, visitTimestamp);
         }, function () {
             // Skip recording if page settings cannot be loaded
         });

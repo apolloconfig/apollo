@@ -39,6 +39,11 @@ function controller($rootScope, $scope, $translate, toastr, AppUtil, EventManage
     $scope.lockCheck = lockCheck;
     $scope.emergencyPublish = emergencyPublish;
 
+    var pendingDeepLinkNamespace = $rootScope.pageContext && $rootScope.pageContext.namespaceName
+        ? $rootScope.pageContext.namespaceName : '';
+    var pendingDeepLinkItem = $rootScope.pageContext && $rootScope.pageContext.item
+        ? $rootScope.pageContext.item : '';
+
     init();
 
     function init() {
@@ -127,17 +132,36 @@ function controller($rootScope, $scope, $translate, toastr, AppUtil, EventManage
 
                     initPublishInfo();
                     //If there is a namespace parameter in the URL, expand the corresponding namespace directly
-                    if (context && context.firstLoad && $rootScope.pageContext.namespaceName) {
-                        refreshSingleNamespace({
-                            baseInfo: {
-                                namespaceName: $rootScope.pageContext.namespaceName
-                            },
-                            searchInfo: {
-                                showSearchInput: true,
-                                searchItemKey: $rootScope.pageContext.item,
-                            }
-
+                    var targetNamespaceName = (context && context.firstLoad && $rootScope.pageContext.namespaceName)
+                        ? $rootScope.pageContext.namespaceName
+                        : pendingDeepLinkNamespace;
+                    if (targetNamespaceName) {
+                        var hasTargetNamespace = ($scope.namespaces || []).some(function (ns) {
+                            return ns && ns.baseInfo && ns.baseInfo.namespaceName === targetNamespaceName;
                         });
+                        if (hasTargetNamespace) {
+                            var searchItemKey = pendingDeepLinkItem || $rootScope.pageContext.item;
+                            pendingDeepLinkNamespace = '';
+                            pendingDeepLinkItem = '';
+                            refreshSingleNamespace({
+                                baseInfo: {
+                                    namespaceName: targetNamespaceName
+                                },
+                                searchInfo: {
+                                    showSearchInput: true,
+                                    searchItemKey: searchItemKey,
+                                }
+
+                            });
+                        } else if (context && context.firstLoad) {
+                            pendingDeepLinkNamespace = targetNamespaceName;
+                            pendingDeepLinkItem = $rootScope.pageContext.item || '';
+                            toastr.info($translate.instant('Config.NamespaceNotFoundInCurrentEnvCluster', {
+                                namespaceName: targetNamespaceName,
+                                env: $rootScope.pageContext.env,
+                                clusterName: $rootScope.pageContext.clusterName
+                            }));
+                        }
                     }
                 }, function (result) {
                     toastr.error(AppUtil.errorMsg(result), $translate.instant('Config.LoadingAllNamespaceError'));

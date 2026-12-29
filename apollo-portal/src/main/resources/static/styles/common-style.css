@@ -1212,6 +1212,15 @@ table th {
     margin-left: 8px;
 }
 
+.visit-app-list .no-visited {
+    padding-top: 40px;
+}
+
+.left-bar .index-retry-link {
+    margin-left: 6px;
+    color: #337AB7;
+}
+
 .homepage-loading-more-panel {
     margin-top: 20px;
     padding-right: 30px;

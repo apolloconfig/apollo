@@ -87,6 +87,13 @@
                 </a>
             </div>
 
+            <div class="visited-list-restore" ng-if="pageSettingState === 'failed'">
+                <span class="text-muted">{{'Index.PageSettingsLoadFailed' | translate }}</span>
+                <a href="javascript:void(0)" class="index-retry-link" ng-click="retryLoadPageSetting()">
+                    {{'Index.Retry' | translate }}
+                </a>
+            </div>
+
         </div>
         <div class="main-table">
             <div class="create-app-list" ng-show="whichContent==='1'">
@@ -249,7 +256,7 @@
                 </div>
             </div>
             <div class="visit-app-list" ng-show="whichContent==='4' && isRecentVisitedVisible()">
-                <div class="visit-app-actions text-right" ng-show="visitedApps.length > 0">
+                <div class="visit-app-actions text-right" ng-show="visitedApps.length > 0 || hasStoredVisitedApps()">
                     <button type="button" class="btn btn-default btn-xs" ng-click="clearVisitedApps()">
                         {{'Index.ClearRecentProjects' | translate }}
                     </button>
@@ -275,6 +282,19 @@
                             <td style="width: 20%">{{ app.ownerEmail }}</td>
                         </tr>
                     </table>
+                </div>
+                <div class="no-visited text-center text-muted"
+                     ng-show="visitedApps.length == 0 && recentVisitedLoadFailed && !isRecentVisitedLoading">
+                    <h4>
+                        {{'Index.LoadRecentProjectsFailed' | translate }}
+                        <a href="javascript:void(0)" class="index-retry-link" ng-click="retryLoadVisitedApps()">
+                            {{'Index.Retry' | translate }}
+                        </a>
+                    </h4>
+                </div>
+                <div class="no-visited text-center text-muted"
+                     ng-show="visitedApps.length == 0 && hasStoredVisitedApps() && !isRecentVisitedLoading && !recentVisitedLoadFailed">
+                    <h4>{{'Index.RecentProjectsEmptyTip' | translate }}</h4>
                 </div>
                 <div style="height: 15px"></div>
             </div>

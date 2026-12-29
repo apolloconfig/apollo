@@ -59,6 +59,7 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
     }
 
     var USER_PREFS_STORAGE_KEY = 'ApolloPortalUserPrefsV1';
+    var USER_PREFS_KEY_PREFIX = 'ApolloPortalUserPrefsV1:';
 
     function getLocalStorage() {
         try {
@@ -107,15 +108,51 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         }
     }
 
+    function removeStorageItem(storageKey) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return false;
+        }
+        try {
+            if (typeof storage.removeItem === 'function') {
+                storage.removeItem(storageKey);
+                return true;
+            }
+            storage.setItem(storageKey, '{}');
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function getUserPrefStorageKey(userId) {
+        return USER_PREFS_KEY_PREFIX + encodeURIComponent(userId);
+    }
+
     function getUserPreferences(userId) {
         if (!userId) {
             return {};
         }
-        var allPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
-        if (!Object.prototype.hasOwnProperty.call(allPrefs, userId)) {
+        var storage = getLocalStorage();
+        if (!storage) {
             return {};
         }
-        var userPrefs = allPrefs[userId];
+        var prefKey = getUserPrefStorageKey(userId);
+        var hasDedicatedKey = false;
+        try {
+            hasDedicatedKey = storage.getItem(prefKey) !== null;
+        } catch (e) {
+            return {};
+        }
+        var userPrefs = null;
+        if (hasDedicatedKey) {
+            userPrefs = readStorageObject(prefKey);
+        } else {
+            var allLegacyPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+            if (Object.prototype.hasOwnProperty.call(allLegacyPrefs, userId)) {
+                userPrefs = allLegacyPrefs[userId];
+            }
+        }
         if (!userPrefs || typeof userPrefs !== 'object' || Array.isArray(userPrefs)) {
             return {};
         }
@@ -128,25 +165,43 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
 
     function updateUserPreference(userId, key, value) {
         if (!userId || !key) {
-            return {};
+            return false;
         }
-        var allPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
-        var current = Object.prototype.hasOwnProperty.call(allPrefs, userId) ? allPrefs[userId] : null;
-        if (!current || typeof current !== 'object' || Array.isArray(current)) {
-            current = {};
-        }
+        var current = getUserPreferences(userId);
         if (value === undefined || value === null) {
             delete current[key];
         } else {
             current[key] = value;
         }
+        var prefKey = getUserPrefStorageKey(userId);
+        var saved = false;
         if (Object.keys(current).length === 0) {
-            delete allPrefs[userId];
+            var allLegacyPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+            if (Object.prototype.hasOwnProperty.call(allLegacyPrefs, userId)) {
+                delete allLegacyPrefs[userId];
+                var legacyCleared = Object.keys(allLegacyPrefs).length === 0
+                    ? removeStorageItem(USER_PREFS_STORAGE_KEY)
+                    : writeStorageObject(USER_PREFS_STORAGE_KEY, allLegacyPrefs);
+                if (!legacyCleared) {
+                    return false;
+                }
+            }
+            saved = removeStorageItem(prefKey);
         } else {
-            allPrefs[userId] = current;
+            saved = writeStorageObject(prefKey, current);
+            if (saved) {
+                var legacyMap = readStorageObject(USER_PREFS_STORAGE_KEY);
+                if (Object.prototype.hasOwnProperty.call(legacyMap, userId)) {
+                    delete legacyMap[userId];
+                    if (Object.keys(legacyMap).length === 0) {
+                        removeStorageItem(USER_PREFS_STORAGE_KEY);
+                    } else {
+                        writeStorageObject(USER_PREFS_STORAGE_KEY, legacyMap);
+                    }
+                }
+            }
         }
-        writeStorageObject(USER_PREFS_STORAGE_KEY, allPrefs);
-        return getUserPreferences(userId);
+        return saved;
     }
 
     /**
@@ -227,7 +282,12 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
     }
 
     var VISITED_APPS_STORAGE_KEY = 'VisitedAppsV2';
+    var VISITED_APPS_META_KEY_PREFIX = 'VisitedAppsMetaV1:';
     var MAX_VISITED_APPS = 6;
+
+    function getVisitedAppsMetaKey(userId) {
+        return VISITED_APPS_META_KEY_PREFIX + encodeURIComponent(userId);
+    }
 
     function getVisitedApps(userId) {
         if (!userId) {
@@ -253,39 +313,98 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         return result;
     }
 
-    function recordVisitedApp(userId, appId, maxItems) {
+    function recordVisitedApp(userId, appId, maxItems, visitTimestamp) {
         if (!userId || !appId) {
             return [];
         }
         var limit = typeof maxItems === 'number' && maxItems > 0 ? maxItems : MAX_VISITED_APPS;
+        var ts = typeof visitTimestamp === 'number' && !isNaN(visitTimestamp) ? visitTimestamp : Date.now();
+        var metaKey = getVisitedAppsMetaKey(userId);
+        var meta = readStorageObject(metaKey);
+        if (typeof meta.clearedAt === 'number' && ts <= meta.clearedAt) {
+            return getVisitedApps(userId);
+        }
+
+        var existingTimestamps = meta.timestamps && typeof meta.timestamps === 'object' && !Array.isArray(meta.timestamps)
+            ? meta.timestamps
+            : {};
         var allVisited = readStorageObject(VISITED_APPS_STORAGE_KEY);
         var existing = Object.prototype.hasOwnProperty.call(allVisited, userId) && Array.isArray(allVisited[userId])
             ? allVisited[userId]
             : [];
-        var updated = [];
-        existing.forEach(function (item) {
-            if (typeof item === 'string' && item.length > 0 && item !== appId && updated.indexOf(item) === -1) {
-                updated.push(item);
+
+        var entries = [];
+        var entryMap = Object.create(null);
+        existing.forEach(function (item, idx) {
+            if (typeof item !== 'string' || item.length === 0 || entryMap[item]) {
+                return;
             }
+            var itemTs = Object.prototype.hasOwnProperty.call(existingTimestamps, item)
+                && typeof existingTimestamps[item] === 'number'
+                ? existingTimestamps[item]
+                : (idx + 1);
+            var entry = { appId: item, ts: itemTs, order: idx };
+            entryMap[item] = entry;
+            entries.push(entry);
         });
-        updated.push(appId);
-        if (updated.length > limit) {
-            updated = updated.slice(updated.length - limit);
+
+        if (entryMap[appId]) {
+            if (ts >= entryMap[appId].ts) {
+                entryMap[appId].ts = ts;
+                entryMap[appId].order = entries.length;
+            }
+        } else {
+            var newEntry = { appId: appId, ts: ts, order: entries.length };
+            entryMap[appId] = newEntry;
+            entries.push(newEntry);
         }
+
+        entries.sort(function (a, b) {
+            if (a.ts !== b.ts) {
+                return a.ts - b.ts;
+            }
+            return a.order - b.order;
+        });
+
+        if (entries.length > limit) {
+            entries = entries.slice(entries.length - limit);
+        }
+
+        var updated = [];
+        var nextTimestamps = {};
+        entries.forEach(function (entry) {
+            updated.push(entry.appId);
+            nextTimestamps[entry.appId] = entry.ts;
+        });
+
         allVisited[userId] = updated;
         writeStorageObject(VISITED_APPS_STORAGE_KEY, allVisited);
+        writeStorageObject(metaKey, {
+            clearedAt: typeof meta.clearedAt === 'number' ? meta.clearedAt : 0,
+            timestamps: nextTimestamps
+        });
         return getVisitedApps(userId);
     }
 
-    function clearVisitedApps(userId) {
+    function clearVisitedApps(userId, clearedAt) {
         if (!userId) {
-            return;
+            return false;
+        }
+        var clearTs = typeof clearedAt === 'number' && !isNaN(clearedAt) ? clearedAt : Date.now();
+        var metaKey = getVisitedAppsMetaKey(userId);
+        var metaSaved = writeStorageObject(metaKey, {
+            clearedAt: clearTs,
+            timestamps: {}
+        });
+        if (!metaSaved) {
+            return false;
         }
         var allVisited = readStorageObject(VISITED_APPS_STORAGE_KEY);
         if (Object.prototype.hasOwnProperty.call(allVisited, userId)) {
             delete allVisited[userId];
-            writeStorageObject(VISITED_APPS_STORAGE_KEY, allVisited);
+            return writeStorageObject(VISITED_APPS_STORAGE_KEY, allVisited);
         }
+        return true;
     }
 
     return {
