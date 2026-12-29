@@ -76,6 +76,7 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
     }
 
     var USER_PREFS_STORAGE_KEY = 'ApolloPortalUserPrefsV1';
+    var USER_PREFS_KEY_PREFIX = 'ApolloPortalUserPrefsV1:';
 
     function getLocalStorage() {
         try {
@@ -124,15 +125,51 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         }
     }
 
+    function removeStorageItem(storageKey) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return false;
+        }
+        try {
+            if (typeof storage.removeItem === 'function') {
+                storage.removeItem(storageKey);
+                return true;
+            }
+            storage.setItem(storageKey, '{}');
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function getUserPrefStorageKey(userId) {
+        return USER_PREFS_KEY_PREFIX + encodeURIComponent(userId);
+    }
+
     function getUserPreferences(userId) {
         if (!userId) {
             return {};
         }
-        var allPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
-        if (!Object.prototype.hasOwnProperty.call(allPrefs, userId)) {
+        var storage = getLocalStorage();
+        if (!storage) {
             return {};
         }
-        var userPrefs = allPrefs[userId];
+        var prefKey = getUserPrefStorageKey(userId);
+        var hasDedicatedKey = false;
+        try {
+            hasDedicatedKey = storage.getItem(prefKey) !== null;
+        } catch (e) {
+            return {};
+        }
+        var userPrefs = null;
+        if (hasDedicatedKey) {
+            userPrefs = readStorageObject(prefKey);
+        } else {
+            var allLegacyPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+            if (Object.prototype.hasOwnProperty.call(allLegacyPrefs, userId)) {
+                userPrefs = allLegacyPrefs[userId];
+            }
+        }
         if (!userPrefs || typeof userPrefs !== 'object' || Array.isArray(userPrefs)) {
             return {};
         }
@@ -145,25 +182,43 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
 
     function updateUserPreference(userId, key, value) {
         if (!userId || !key) {
-            return {};
+            return false;
         }
-        var allPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
-        var current = Object.prototype.hasOwnProperty.call(allPrefs, userId) ? allPrefs[userId] : null;
-        if (!current || typeof current !== 'object' || Array.isArray(current)) {
-            current = {};
-        }
+        var current = getUserPreferences(userId);
         if (value === undefined || value === null) {
             delete current[key];
         } else {
             current[key] = value;
         }
+        var prefKey = getUserPrefStorageKey(userId);
+        var saved = false;
         if (Object.keys(current).length === 0) {
-            delete allPrefs[userId];
+            var allLegacyPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+            if (Object.prototype.hasOwnProperty.call(allLegacyPrefs, userId)) {
+                delete allLegacyPrefs[userId];
+                var legacyCleared = Object.keys(allLegacyPrefs).length === 0
+                    ? removeStorageItem(USER_PREFS_STORAGE_KEY)
+                    : writeStorageObject(USER_PREFS_STORAGE_KEY, allLegacyPrefs);
+                if (!legacyCleared) {
+                    return false;
+                }
+            }
+            saved = removeStorageItem(prefKey);
         } else {
-            allPrefs[userId] = current;
+            saved = writeStorageObject(prefKey, current);
+            if (saved) {
+                var legacyMap = readStorageObject(USER_PREFS_STORAGE_KEY);
+                if (Object.prototype.hasOwnProperty.call(legacyMap, userId)) {
+                    delete legacyMap[userId];
+                    if (Object.keys(legacyMap).length === 0) {
+                        removeStorageItem(USER_PREFS_STORAGE_KEY);
+                    } else {
+                        writeStorageObject(USER_PREFS_STORAGE_KEY, legacyMap);
+                    }
+                }
+            }
         }
-        writeStorageObject(USER_PREFS_STORAGE_KEY, allPrefs);
-        return getUserPreferences(userId);
+        return saved;
     }
 
     /**

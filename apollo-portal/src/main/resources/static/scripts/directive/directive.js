@@ -121,20 +121,30 @@ directive_module.directive('apollonav',
                 };
 
                 scope.availableEnvs = [];
+                scope.envsLoaded = false;
                 scope.preferredDefaultEnv = '';
 
                 EnvService.find_all_envs().then(function (envs) {
                     var normalizedEnvs = [];
+                    var seenCanonical = Object.create(null);
                     if (Array.isArray(envs)) {
                         envs.forEach(function (env) {
-                            if (typeof env === 'string' && env.trim().length > 0) {
-                                normalizedEnvs.push(env.trim());
+                            if (typeof env !== 'string') {
+                                return;
+                            }
+                            var trimmed = env.trim();
+                            var canonical = AppUtil.normalizeEnvName(trimmed);
+                            if (canonical && !seenCanonical[canonical]) {
+                                seenCanonical[canonical] = true;
+                                normalizedEnvs.push(trimmed);
                             }
                         });
                     }
                     scope.availableEnvs = normalizedEnvs;
+                    scope.envsLoaded = true;
                 }, function () {
                     scope.availableEnvs = [];
+                    scope.envsLoaded = false;
                 });
 
                 UserService.load_user().then(function (result) {
@@ -146,6 +156,11 @@ directive_module.directive('apollonav',
 
                 });
 
+                scope.showDefaultEnvMenu = function () {
+                    return (scope.availableEnvs && scope.availableEnvs.length > 0)
+                        || (scope.envsLoaded && !!scope.preferredDefaultEnv);
+                };
+
                 scope.isPreferredDefaultEnv = function (env) {
                     if (!scope.preferredDefaultEnv) {
                         return false;
@@ -154,8 +169,11 @@ directive_module.directive('apollonav',
                 };
 
                 scope.isSavedDefaultEnvUnavailable = function () {
-                    if (!scope.preferredDefaultEnv || !scope.availableEnvs || scope.availableEnvs.length === 0) {
+                    if (!scope.preferredDefaultEnv || !scope.envsLoaded) {
                         return false;
+                    }
+                    if (!scope.availableEnvs || scope.availableEnvs.length === 0) {
+                        return true;
                     }
                     var target = AppUtil.normalizeEnvName(scope.preferredDefaultEnv);
                     return !scope.availableEnvs.some(function (env) {
@@ -169,7 +187,10 @@ directive_module.directive('apollonav',
                     }
                     var normalized = AppUtil.normalizeEnvName(env);
                     if (!normalized) {
-                        AppUtil.updateUserPreference(scope.userName, 'defaultEnv', null);
+                        if (!AppUtil.updateUserPreference(scope.userName, 'defaultEnv', null)) {
+                            toastr.error($translate.instant('Common.Nav.DefaultEnvSaveFailed'));
+                            return;
+                        }
                         scope.preferredDefaultEnv = '';
                         toastr.success($translate.instant('Common.Nav.DefaultEnvReset'));
                         return;
@@ -182,7 +203,10 @@ directive_module.directive('apollonav',
                             }
                         });
                     }
-                    AppUtil.updateUserPreference(scope.userName, 'defaultEnv', canonical);
+                    if (!AppUtil.updateUserPreference(scope.userName, 'defaultEnv', canonical)) {
+                        toastr.error($translate.instant('Common.Nav.DefaultEnvSaveFailed'));
+                        return;
+                    }
                     scope.preferredDefaultEnv = canonical;
                     toastr.success($translate.instant('Common.Nav.DefaultEnvSaved', { env: canonical }));
                 };

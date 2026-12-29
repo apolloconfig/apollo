@@ -87,18 +87,18 @@
                         <span class="glyphicon glyphicon-user"></span>&nbsp;{{userDisplayName}}({{userName}})
                         <span class="caret"></span></a>
                     <ul class="dropdown-menu nav-user-dropdown">
-                        <li class="dropdown-header" ng-if="availableEnvs && availableEnvs.length > 0">
+                        <li class="dropdown-header" ng-if="showDefaultEnvMenu()">
                             {{'Common.Nav.DefaultEnv' | translate }}
                         </li>
-                        <li ng-if="availableEnvs && availableEnvs.length > 0"
+                        <li ng-if="showDefaultEnvMenu()"
                             ng-class="{'active': !preferredDefaultEnv}">
                             <a href="javascript:void(0)" ng-click="setPreferredDefaultEnv('')">
                                 <span class="glyphicon glyphicon-ok nav-pref-check"
                                       ng-class="{'nav-pref-check-hidden': !!preferredDefaultEnv}"></span>
-                                {{'Common.Nav.DefaultEnvSystem' | translate }} ({{availableEnvs[0]}})
+                                {{'Common.Nav.DefaultEnvSystem' | translate }}<span ng-if="availableEnvs && availableEnvs.length > 0"> ({{availableEnvs[0]}})</span>
                             </a>
                         </li>
-                        <li ng-repeat="env in availableEnvs"
+                        <li ng-repeat="env in availableEnvs track by env"
                             ng-class="{'active': isPreferredDefaultEnv(env)}">
                             <a href="javascript:void(0)" ng-click="setPreferredDefaultEnv(env)">
                                 <span class="glyphicon glyphicon-ok nav-pref-check"
@@ -112,7 +112,7 @@
                                 {{preferredDefaultEnv}} ({{'Common.Nav.DefaultEnvUnavailable' | translate }})
                             </a>
                         </li>
-                        <li role="separator" class="divider" ng-if="availableEnvs && availableEnvs.length > 0"></li>
+                        <li role="separator" class="divider" ng-if="showDefaultEnvMenu()"></li>
                         <li><a ng-href="{{ '/user-token.html' | prefixPath }}" target="_blank" rel="noopener noreferrer">{{'Common.Nav.UserToken' | translate }}</a></li>
                         <li><a ng-href="{{ '/user/logout' | prefixPath }}">{{'Common.Nav.Logout' | translate }}</a></li>
                     </ul>
