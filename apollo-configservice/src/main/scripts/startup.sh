@@ -62,31 +62,48 @@ PATH_TO_JAR=$SERVICE_NAME".jar"
 CONTEXT_PATH=$(echo "$CONTEXT_PATH" | sed 's/^\/*//; s/\/*$//')
 SERVER_URL="http://localhost:${SERVER_PORT}${CONTEXT_PATH:+/$CONTEXT_PATH}"
 PID_FILE="$APP_NAME/$APP_NAME.pid"
-EXPECTED_PATTERN="${SERVICE_NAME}(-[^[:space:]]+)?\\.jar"
+EXPECTED_PATTERN="(^|[[:space:]])-jar[[:space:]]+([^[:space:]]*/)?${SERVICE_NAME}(-[^[:space:]]+)?\\.jar([[:space:]]|$)"
 
 function matches_service_process() {
     local pid="$1"
     local command_line
 
-    command_line="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-    [[ -n "$command_line" ]] && [[ "$command_line" =~ $EXPECTED_PATTERN ]]
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    command_line="$(ps -ww -p "$pid" -o command= 2>/dev/null)" || return 1
+    [[ "$command_line" =~ $EXPECTED_PATTERN && " $command_line " == *" -Dserver.port=$SERVER_PORT "* ]]
 }
 
-function getPid() {
-    if [[ -f "$PID_FILE" ]]; then
+# A healthy endpoint alone cannot identify the process that owns it.
+function listenerPids() {
+    local listeners pid port sockets
+    if command -v ss >/dev/null 2>&1; then
+        listeners=$(ss -ltnp "sport = :$SERVER_PORT" 2>/dev/null |
+            grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u)
+    fi
+    if [[ -z "$listeners" ]] && command -v lsof >/dev/null 2>&1; then
+        listeners=$(lsof -nP -iTCP:"$SERVER_PORT" -sTCP:LISTEN -t 2>/dev/null |
+            grep -E '^[0-9]+$' | sort -u)
+    fi
+    if [[ -n "$listeners" ]]; then
+        echo "$listeners"
+    elif [[ -r /proc/net/tcp && -f "$PID_FILE" ]]; then
+        # Minimal Linux installations may have neither tool. Match LISTEN socket
+        # inodes for this port against the recorded process's file descriptors.
         read -r pid < "$PID_FILE"
-        if [[ -n "$pid" ]] && matches_service_process "$pid"; then
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+        printf -v port ':%04X' "$SERVER_PORT"
+        sockets=$(awk -v port="$port" '$4 == "0A" && $2 ~ port "$" {print "socket:[" $10 "]"}' /proc/net/tcp*)
+        if [[ -n "$sockets" ]] && readlink "/proc/$pid/fd/"* 2>/dev/null | grep -Fxq "$sockets"; then
             echo "$pid"
-            return 0
         fi
     fi
-    pgrep -f "$EXPECTED_PATTERN"
 }
 
 function checkPidAlive() {
+    local pid="$1" recorded_pid
     if [[ -f "$PID_FILE" ]]; then
-        read -r pid < "$PID_FILE"
-        if [[ -n "$pid" ]] && matches_service_process "$pid"; then
+        read -r recorded_pid < "$PID_FILE"
+        if [[ "$recorded_pid" == "$pid" ]] && matches_service_process "$pid"; then
             return 0
         fi
 
@@ -101,19 +118,16 @@ function checkPidAlive() {
 }
 
 function existProcessUsePort() {
-    if [ "$(curl -X GET --silent --connect-timeout 1 --max-time 2 --head "$SERVER_URL" | grep "HTTP")" != "" ]; then
-        true
-    else
-        false
-    fi
+    # A TCP connection can succeed even when the peer never returns HTTP headers.
+    [[ -n "$(curl --noproxy '*' --silent --connect-timeout 1 --max-time 2 --head \
+        --output /dev/null --write-out '%{remote_ip}' "$SERVER_URL")" ]]
 }
 
 function isServiceRunning() {
-    if [ "$(curl -X GET --silent --connect-timeout 1 --max-time 2 "$SERVER_URL/health" | grep "UP")" != "" ]; then
-        true
-    else
-        false
-    fi
+    local health
+    local up='"status"[[:space:]]*:[[:space:]]*(\{[^{}]*"code"[[:space:]]*:[[:space:]]*)?"UP"'
+    health=$(curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 2 "$SERVER_URL/health") || return 1
+    [[ "$health" == UP || "$health" =~ $up ]]
 }
 
 if [ "$(uname)" == "Darwin" ]; then
@@ -193,14 +207,14 @@ fi
 if [[ -n "$APOLLO_RUN_MODE" ]] && [[ "$APOLLO_RUN_MODE" == "Docker" ]]; then
     exec "$javaexe" -Dsun.misc.URLClassPath.disableJarChecking=true $JAVA_OPTS "${JVM_LOG_OPTS[@]}" -jar "$PATH_TO_JAR"
 else
-    # before running check there is another process use port or not
     if existProcessUsePort; then
-        if isServiceRunning; then
-            echo "$(date) ==== $SERVICE_NAME is running already with port $SERVER_PORT, pid $(getPid)"
+        pid=$(listenerPids)
+        if matches_service_process "$pid" && isServiceRunning; then
+            echo "$(date) ==== $SERVICE_NAME is running already with port $SERVER_PORT, pid $pid"
             exit 0
         else
-            echo "$(date) ==== $SERVICE_NAME failed to start. The port $SERVER_PORT already be in use by another process"
-            echo "maybe you can figure out which process use port $SERVER_PORT by following ways:"
+            echo "$(date) ==== $SERVICE_NAME failed to start. Port $SERVER_PORT is already in use${pid:+ (pid $pid)}."
+            echo "To identify the process listening on port $SERVER_PORT:"
             echo "1. access http://change-to-this-machine-ip:$SERVER_PORT by browser"
             echo "2. run command 'curl $SERVER_URL'"
             echo "3. run command 'sudo netstat -tunlp | grep :$SERVER_PORT'"
@@ -242,8 +256,14 @@ else
         counter+=1
         total_time=$((counter*5))
 
-        checkPidAlive
+        checkPidAlive "$pid"
         if isServiceRunning; then
+            listener=$(listenerPids)
+            if [[ "$listener" != "$pid" ]]; then
+                printf '\nCannot verify that %s (pid %s) is listening on port %s%s.\n' \
+                    "$SERVICE_NAME" "$pid" "$SERVER_PORT" "${listener:+ (listener pid $listener)}"
+                exit 1
+            fi
             printf "\n$(date) Server started in $total_time seconds!\n"
             exit 0;
         fi
