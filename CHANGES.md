@@ -3,6 +3,7 @@ Changes by Version
 Release Notes.
 
 Apollo 3.2.0
+- Verify that the expected Apollo process owns the port before reporting startup success ([#5764](https://github.com/apolloconfig/apollo/pull/5764)).
 
 ------------------
 
