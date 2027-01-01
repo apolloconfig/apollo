@@ -68,8 +68,9 @@ public class AdditionalUserInfoEnrichServiceImpl implements AdditionalUserInfoEn
     if (CollectionUtils.isEmpty(userInfoList)) {
       return;
     }
-    Map<String, UserInfo> userInfoMap =
-        userInfoList.stream().collect(Collectors.toMap(UserInfo::getUserId, Function.identity()));
+    Map<String, UserInfo> userInfoMap = userInfoList.stream()
+        .filter(userInfo -> userInfo != null && userInfo.getUserId() != null).collect(Collectors
+            .toMap(UserInfo::getUserId, Function.identity(), (oldValue, newValue) -> newValue));
     for (UserInfoEnrichedAdapter adapter : adapterList) {
       for (AdditionalUserInfoEnricher enricher : this.enricherList) {
         enricher.enrichAdditionalUserInfo(adapter, userInfoMap);
