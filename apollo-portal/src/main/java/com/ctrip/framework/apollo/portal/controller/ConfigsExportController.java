@@ -40,6 +40,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -106,7 +107,7 @@ public class ConfigsExportController {
     final String configFileContent = NamespaceBOUtils.convert2configFileContent(namespaceBO);
     try {
       // write content to net
-      res.getOutputStream().write(configFileContent.getBytes());
+      res.getOutputStream().write(configFileContent.getBytes(StandardCharsets.UTF_8));
     } catch (Exception e) {
       throw new ServiceException("export items failed:{}", e);
     }

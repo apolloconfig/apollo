@@ -25,6 +25,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Properties;
 import jakarta.activation.DataHandler;
 import jakarta.activation.DataSource;
@@ -97,7 +98,7 @@ public class DefaultEmailService implements EmailService {
       if (html == null) {
         throw new IOException("html message is null!");
       }
-      return new ByteArrayInputStream(html.getBytes());
+      return new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8));
     }
 
     @Override
@@ -107,7 +108,7 @@ public class DefaultEmailService implements EmailService {
 
     @Override
     public String getContentType() {
-      return "text/html";
+      return "text/html; charset=UTF-8";
     }
 
     @Override
