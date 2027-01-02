@@ -120,12 +120,96 @@ directive_module.directive('apollonav',
                     }
                 };
 
+                scope.availableEnvs = [];
+                scope.envsLoaded = false;
+                scope.preferredDefaultEnv = '';
+
+                EnvService.find_all_envs().then(function (envs) {
+                    var normalizedEnvs = [];
+                    var seenCanonical = Object.create(null);
+                    if (Array.isArray(envs)) {
+                        envs.forEach(function (env) {
+                            if (typeof env !== 'string') {
+                                return;
+                            }
+                            var trimmed = env.trim();
+                            var canonical = AppUtil.normalizeEnvName(trimmed);
+                            if (canonical && !seenCanonical[canonical]) {
+                                seenCanonical[canonical] = true;
+                                normalizedEnvs.push(trimmed);
+                            }
+                        });
+                    }
+                    scope.availableEnvs = normalizedEnvs;
+                    scope.envsLoaded = true;
+                }, function () {
+                    scope.availableEnvs = [];
+                    scope.envsLoaded = false;
+                });
+
                 UserService.load_user().then(function (result) {
                     scope.userName = result.userId;
                     scope.userDisplayName = result.name;
+                    var userPrefs = AppUtil.getUserPreferences(result.userId);
+                    scope.preferredDefaultEnv = AppUtil.normalizeEnvName(userPrefs.defaultEnv);
                 }, function (result) {
 
                 });
+
+                scope.showDefaultEnvMenu = function () {
+                    return (scope.availableEnvs && scope.availableEnvs.length > 0)
+                        || (scope.envsLoaded && !!scope.preferredDefaultEnv);
+                };
+
+                scope.isPreferredDefaultEnv = function (env) {
+                    if (!scope.preferredDefaultEnv) {
+                        return false;
+                    }
+                    return AppUtil.normalizeEnvName(env) === AppUtil.normalizeEnvName(scope.preferredDefaultEnv);
+                };
+
+                scope.isSavedDefaultEnvUnavailable = function () {
+                    if (!scope.preferredDefaultEnv || !scope.envsLoaded) {
+                        return false;
+                    }
+                    if (!scope.availableEnvs || scope.availableEnvs.length === 0) {
+                        return true;
+                    }
+                    var target = AppUtil.normalizeEnvName(scope.preferredDefaultEnv);
+                    return !scope.availableEnvs.some(function (env) {
+                        return AppUtil.normalizeEnvName(env) === target;
+                    });
+                };
+
+                scope.setPreferredDefaultEnv = function (env) {
+                    if (!scope.userName) {
+                        return;
+                    }
+                    var normalized = AppUtil.normalizeEnvName(env);
+                    if (!normalized) {
+                        if (!AppUtil.updateUserPreference(scope.userName, 'defaultEnv', null)) {
+                            toastr.error($translate.instant('Common.Nav.DefaultEnvSaveFailed'));
+                            return;
+                        }
+                        scope.preferredDefaultEnv = '';
+                        toastr.success($translate.instant('Common.Nav.DefaultEnvReset'));
+                        return;
+                    }
+                    var canonical = normalized;
+                    if (scope.availableEnvs && scope.availableEnvs.length > 0) {
+                        scope.availableEnvs.forEach(function (activeEnv) {
+                            if (AppUtil.normalizeEnvName(activeEnv) === normalized) {
+                                canonical = activeEnv;
+                            }
+                        });
+                    }
+                    if (!AppUtil.updateUserPreference(scope.userName, 'defaultEnv', canonical)) {
+                        toastr.error($translate.instant('Common.Nav.DefaultEnvSaveFailed'));
+                        return;
+                    }
+                    scope.preferredDefaultEnv = canonical;
+                    toastr.success($translate.instant('Common.Nav.DefaultEnvSaved', { env: canonical }));
+                };
 
                 PermissionService.has_root_permission().then(function (result) {
                     scope.hasRootPermission = result.hasPermission;

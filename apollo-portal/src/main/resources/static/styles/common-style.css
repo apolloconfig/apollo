@@ -166,6 +166,26 @@ pre {
     border: none;
 }
 
+.nav-user-dropdown {
+    min-width: 210px;
+}
+
+.nav-user-dropdown .nav-pref-check {
+    display: inline-block;
+    width: 14px;
+    margin-right: 6px;
+    font-size: 11px;
+}
+
+.nav-user-dropdown .nav-pref-check-hidden {
+    visibility: hidden;
+}
+
+.nav-user-dropdown .nav-pref-unavailable {
+    color: #999999;
+    cursor: default;
+}
+
 .footer {
     display: inline-block;
     width: 100%;

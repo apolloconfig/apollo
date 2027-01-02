@@ -16,6 +16,23 @@
  */
 appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLocation', function (toastr, $window, $q, $translate, prefixLocation) {
 
+    function normalizeEnvName(env) {
+        if (typeof env !== 'string') {
+            return '';
+        }
+        var normalized = env.trim().toUpperCase();
+        if (!normalized) {
+            return '';
+        }
+        if (normalized === 'PROD') {
+            return 'PRO';
+        }
+        if (normalized === 'FWS') {
+            return 'FAT';
+        }
+        return normalized;
+    }
+
     function parseErrorMsg(response) {
         if (response.status == -1) {
             return $translate.instant('Common.LoginExpiredTips');
@@ -56,6 +73,152 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         }
 
         return d.promise;
+    }
+
+    var USER_PREFS_STORAGE_KEY = 'ApolloPortalUserPrefsV1';
+    var USER_PREFS_KEY_PREFIX = 'ApolloPortalUserPrefsV1:';
+
+    function getLocalStorage() {
+        try {
+            if ($window && $window.localStorage) {
+                return $window.localStorage;
+            }
+            if (typeof localStorage !== 'undefined') {
+                return localStorage;
+            }
+        } catch (e) {
+            return null;
+        }
+        return null;
+    }
+
+    function readStorageObject(storageKey) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return {};
+        }
+        try {
+            var raw = storage.getItem(storageKey);
+            if (!raw) {
+                return {};
+            }
+            var parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed;
+            }
+        } catch (e) {
+            return {};
+        }
+        return {};
+    }
+
+    function writeStorageObject(storageKey, value) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return false;
+        }
+        try {
+            storage.setItem(storageKey, JSON.stringify(value));
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function removeStorageItem(storageKey) {
+        var storage = getLocalStorage();
+        if (!storage) {
+            return false;
+        }
+        try {
+            if (typeof storage.removeItem === 'function') {
+                storage.removeItem(storageKey);
+                return true;
+            }
+            storage.setItem(storageKey, '{}');
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function getUserPrefStorageKey(userId) {
+        return USER_PREFS_KEY_PREFIX + encodeURIComponent(userId);
+    }
+
+    function getUserPreferences(userId) {
+        if (!userId) {
+            return {};
+        }
+        var storage = getLocalStorage();
+        if (!storage) {
+            return {};
+        }
+        var prefKey = getUserPrefStorageKey(userId);
+        var hasDedicatedKey = false;
+        try {
+            hasDedicatedKey = storage.getItem(prefKey) !== null;
+        } catch (e) {
+            return {};
+        }
+        var userPrefs = null;
+        if (hasDedicatedKey) {
+            userPrefs = readStorageObject(prefKey);
+        } else {
+            var allLegacyPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+            if (Object.prototype.hasOwnProperty.call(allLegacyPrefs, userId)) {
+                userPrefs = allLegacyPrefs[userId];
+            }
+        }
+        if (!userPrefs || typeof userPrefs !== 'object' || Array.isArray(userPrefs)) {
+            return {};
+        }
+        var copy = {};
+        Object.keys(userPrefs).forEach(function (k) {
+            copy[k] = userPrefs[k];
+        });
+        return copy;
+    }
+
+    function updateUserPreference(userId, key, value) {
+        if (!userId || !key) {
+            return false;
+        }
+        var current = getUserPreferences(userId);
+        if (value === undefined || value === null) {
+            delete current[key];
+        } else {
+            current[key] = value;
+        }
+        var prefKey = getUserPrefStorageKey(userId);
+        var saved = false;
+        if (Object.keys(current).length === 0) {
+            var allLegacyPrefs = readStorageObject(USER_PREFS_STORAGE_KEY);
+            if (Object.prototype.hasOwnProperty.call(allLegacyPrefs, userId)) {
+                delete allLegacyPrefs[userId];
+                var legacyCleared = Object.keys(allLegacyPrefs).length === 0
+                    ? removeStorageItem(USER_PREFS_STORAGE_KEY)
+                    : writeStorageObject(USER_PREFS_STORAGE_KEY, allLegacyPrefs);
+                if (!legacyCleared) {
+                    return false;
+                }
+            }
+            saved = removeStorageItem(prefKey);
+        } else {
+            saved = writeStorageObject(prefKey, current);
+            if (saved) {
+                var legacyMap = readStorageObject(USER_PREFS_STORAGE_KEY);
+                if (Object.prototype.hasOwnProperty.call(legacyMap, userId)) {
+                    delete legacyMap[userId];
+                    if (Object.keys(legacyMap).length === 0) {
+                        removeStorageItem(USER_PREFS_STORAGE_KEY);
+                    } else {
+                        writeStorageObject(USER_PREFS_STORAGE_KEY, legacyMap);
+                    }
+                }
+            }
+        }
+        return saved;
     }
 
     /**
@@ -142,6 +305,8 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         errorMsg: parseErrorMsg,
         pureErrorMsg: parsePureErrorMsg,
         ajax: ajax,
+        getUserPreferences: getUserPreferences,
+        updateUserPreference: updateUserPreference,
         showErrorMsg: function (response, title) {
             toastr.error(parseErrorMsg(response), title);
         },
@@ -188,6 +353,7 @@ appUtil.service('AppUtil', ['toastr', '$window', '$q', '$translate', 'prefixLoca
         hideModal: function (modal) {
             $(modal).modal("hide");
         },
+        normalizeEnvName: normalizeEnvName,
         checkIPV4: function (ip) {
             return /^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])$|^(([a-zA-Z]|[a-zA-Z][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z]|[A-Za-z][A-Za-z0-9\-]*[A-Za-z0-9])$|^\s*((([0-9A-Fa-f]{1,4}:){7}([0-9A-Fa-f]{1,4}|:))|(([0-9A-Fa-f]{1,4}:){6}(:[0-9A-Fa-f]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){5}(((:[0-9A-Fa-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9A-Fa-f]{1,4}:){4}(((:[0-9A-Fa-f]{1,4}){1,3})|((:[0-9A-Fa-f]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){3}(((:[0-9A-Fa-f]{1,4}){1,4})|((:[0-9A-Fa-f]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){2}(((:[0-9A-Fa-f]{1,4}){1,5})|((:[0-9A-Fa-f]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9A-Fa-f]{1,4}:){1}(((:[0-9A-Fa-f]{1,4}){1,6})|((:[0-9A-Fa-f]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9A-Fa-f]{1,4}){1,7})|((:[0-9A-Fa-f]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))(%.+)?\s*$/.test(ip);
         },
