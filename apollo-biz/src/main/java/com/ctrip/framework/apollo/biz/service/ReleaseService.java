@@ -24,6 +24,8 @@ import com.ctrip.framework.apollo.biz.entity.NamespaceLock;
 import com.ctrip.framework.apollo.biz.entity.Release;
 import com.ctrip.framework.apollo.biz.entity.ReleaseHistory;
 import com.ctrip.framework.apollo.biz.repository.ReleaseRepository;
+import com.ctrip.framework.apollo.biz.repository.AppRepository;
+import com.ctrip.framework.apollo.biz.repository.NamespaceRepository;
 import com.ctrip.framework.apollo.biz.utils.ReleaseKeyGenerator;
 import com.ctrip.framework.apollo.common.constants.GsonType;
 import com.ctrip.framework.apollo.common.constants.ReleaseOperation;
@@ -72,6 +74,8 @@ public class ReleaseService {
   private static final Type OPERATION_CONTEXT_TYPE_REFERENCE =
       new TypeToken<Map<String, Object>>() {}.getType();
 
+  private final AppRepository apps;
+  private final NamespaceRepository namespaces;
   private final ReleaseRepository releaseRepository;
   private final ItemService itemService;
   private final AuditService auditService;
@@ -84,7 +88,10 @@ public class ReleaseService {
   public ReleaseService(final ReleaseRepository releaseRepository, final ItemService itemService,
       final AuditService auditService, final NamespaceLockService namespaceLockService,
       final NamespaceService namespaceService, final NamespaceBranchService namespaceBranchService,
-      final ReleaseHistoryService releaseHistoryService, final ItemSetService itemSetService) {
+      final ReleaseHistoryService releaseHistoryService, final ItemSetService itemSetService,
+      AppRepository apps, NamespaceRepository namespaces) {
+    this.apps = apps;
+    this.namespaces = namespaces;
     this.releaseRepository = releaseRepository;
     this.itemService = itemService;
     this.auditService = auditService;
@@ -102,6 +109,10 @@ public class ReleaseService {
 
   public Release findActiveOne(long releaseId) {
     return releaseRepository.findByIdAndIsAbandonedFalse(releaseId);
+  }
+
+  public boolean isBranchReleaseUnavailable(long releaseId) {
+    return releaseRepository.anyRollbackReleaseUnavailable(Collections.singletonList(releaseId));
   }
 
   public List<Release> findByReleaseIds(Set<Long> releaseIds) {
@@ -273,6 +284,16 @@ public class ReleaseService {
   }
 
   private void checkLock(Namespace namespace, boolean isEmergencyPublish, String operator) {
+    // Serialize with AdminService.deleteApp, then recheck the original namespace even if
+    // an app with the same name has since been recreated. Emergency publishes also need this.
+    String appId = namespace.getAppId();
+    if (apps.findByAppIdForUpdate(appId) == null) {
+      throw BadRequestException.appNotExists(appId);
+    }
+    if (namespaces.lockForPublication(namespace.getId(), appId, namespace.getClusterName(),
+        namespace.getNamespaceName()) == null) {
+      throw new BadRequestException("Namespace no longer exists");
+    }
     if (!isEmergencyPublish) {
       NamespaceLock lock = namespaceLockService.findLock(namespace.getId());
       if (lock != null && lock.getDataChangeCreatedBy().equals(operator)) {
@@ -471,6 +492,7 @@ public class ReleaseService {
           appId, clusterName, namespaceName);
     }
 
+    checkRollbackReleases(releaseId, twoLatestActiveReleases.get(1).getId(), List.of());
     release.setAbandoned(true);
     release.setDataChangeLastModifiedBy(operator);
 
@@ -515,6 +537,7 @@ public class ReleaseService {
 
     List<Release> releases =
         findActiveReleasesBetween(appId, clusterName, namespaceName, toReleaseId, releaseId);
+    checkRollbackReleases(releaseId, toReleaseId, releases);
 
     for (int i = 0; i < releases.size() - 1; i++) {
       releases.get(i).setAbandoned(true);
@@ -531,6 +554,16 @@ public class ReleaseService {
         Lists.newArrayList(release, toRelease), operator);
 
     return release;
+  }
+
+  private void checkRollbackReleases(long releaseId, long targetId, List<Release> releases) {
+    Set<Long> ids = Sets.newHashSet();
+    ids.add(releaseId);
+    ids.add(targetId);
+    releases.forEach(release -> ids.add(release.getId()));
+    if (releaseRepository.anyRollbackReleaseUnavailable(ids)) {
+      throw new BadRequestException("Current or target release is no longer available");
+    }
   }
 
   /**
@@ -647,6 +680,15 @@ public class ReleaseService {
   @Transactional
   public int batchDelete(String appId, String clusterName, String namespaceName, String operator) {
     return releaseRepository.batchDelete(appId, clusterName, namespaceName, operator);
+  }
+
+  public List<Object[]> findDistinctClusterAndNamespaceByAppId(String appId) {
+    return releaseRepository.findDistinctClusterAndNamespaceByAppId(appId);
+  }
+
+  @Transactional
+  public int batchDelete(String appId, String operator) {
+    return releaseRepository.batchDeleteByAppId(appId, operator);
   }
 
 }

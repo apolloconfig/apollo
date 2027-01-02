@@ -54,9 +54,29 @@ public class AppControllerTest extends AbstractControllerTest {
     Boolean falseUnique = restTemplate
         .getForObject(getBaseAppUrl() + "/" + dto.getAppId() + "/unique", Boolean.class);
     Assert.assertFalse(falseUnique);
+    Boolean caseVariantUnique = restTemplate.getForObject(
+        getBaseAppUrl() + "/" + dto.getAppId().toUpperCase() + "/unique", Boolean.class);
+    Assert.assertFalse(caseVariantUnique);
     Boolean trueUnique = restTemplate
         .getForObject(getBaseAppUrl() + "/" + dto.getAppId() + "true" + "/unique", Boolean.class);
     Assert.assertTrue(trueUnique);
+  }
+
+  @Test
+  @Sql(scripts = "/controller/cleanup.sql", executionPhase = ExecutionPhase.AFTER_TEST_METHOD)
+  public void testCreateRejectsCaseVariantAppId() {
+    AppDTO dto = generateSampleDTOData();
+    ResponseEntity<AppDTO> response =
+        restTemplate.postForEntity(getBaseAppUrl(), dto, AppDTO.class);
+    Assert.assertEquals(HttpStatus.OK, response.getStatusCode());
+
+    dto.setAppId(dto.getAppId().toUpperCase());
+    try {
+      restTemplate.postForEntity(getBaseAppUrl(), dto, AppDTO.class);
+      Assert.fail("Should throw HttpClientErrorException");
+    } catch (HttpClientErrorException e) {
+      Assert.assertEquals(HttpStatus.BAD_REQUEST, e.getStatusCode());
+    }
   }
 
   @Test

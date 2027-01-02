@@ -326,7 +326,7 @@ class AppNamespaceDeletionServiceTest {
     givenStored(Env.DEV);
     givenStored(Env.FAT);
     // absent at the start and before the DEV deletion, recreated before the FAT deletion
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null, null,
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null, null,
         portalRow());
 
     ServiceException error = assertThrows(ServiceException.class,
@@ -351,7 +351,8 @@ class AppNamespaceDeletionServiceTest {
     givenEnvs(Env.DEV, Env.PRO);
     givenActive(Env.DEV);
     givenStored(Env.DEV);
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null, portalRow());
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null,
+        portalRow());
 
     BadRequestException error = assertThrows(BadRequestException.class,
         () -> service.cleanUpAppNamespace(APP_ID, NAMESPACE, OPERATOR));
@@ -502,7 +503,7 @@ class AppNamespaceDeletionServiceTest {
     givenActive(Env.DEV);
     AtomicLong idInDev = givenDevRecreatesItWhenTheDeletionArrives();
     // absent at the start and before the DEV deletion, recreated while the deletion is on its way
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null, null,
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null, null,
         portalRow());
 
     BadRequestException error = assertThrows(BadRequestException.class,
@@ -522,7 +523,8 @@ class AppNamespaceDeletionServiceTest {
     givenActive(Env.DEV);
     AtomicLong idInDev = givenDevRecreatesItWhenTheDeletionArrives();
     // absent before the DEV deletion, recreated while the deletion is on its way
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null, portalRow());
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null,
+        portalRow());
 
     ServiceException error = assertThrows(ServiceException.class,
         () -> service.deleteAppNamespace(APP_ID, NAMESPACE, OPERATOR));
@@ -542,7 +544,7 @@ class AppNamespaceDeletionServiceTest {
     // DEV may have deleted it before the answer got lost, and someone created it again meanwhile
     doThrow(new ResourceAccessException("Read timed out")).when(namespaceAPI)
         .deleteAppNamespaceIfIdMatches(Env.DEV, APP_ID, NAMESPACE, LISTED_ID, OPERATOR);
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null, null,
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null, null,
         portalRow());
 
     ServiceException error = assertThrows(ServiceException.class,
@@ -566,7 +568,8 @@ class AppNamespaceDeletionServiceTest {
     doThrow(new ResourceAccessException("Read timed out")).when(namespaceAPI)
         .deleteAppNamespace(Env.DEV, APP_ID, NAMESPACE, LISTED_ID, OPERATOR);
     // absent before the DEV deletion, recreated while its answer is on its way back
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null, portalRow());
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null,
+        portalRow());
 
     ServiceException error = assertThrows(ServiceException.class,
         () -> service.deleteAppNamespace(APP_ID, NAMESPACE, OPERATOR));
@@ -586,7 +589,7 @@ class AppNamespaceDeletionServiceTest {
     when(namespaceAPI.loadAppNamespace(APP_ID, Env.PRO, NAMESPACE))
         .thenAnswer(invocation -> found(NAMESPACE, idInPro.get()));
     AtomicReference<AppNamespace> inPortal = new AtomicReference<>();
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE))
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE))
         .thenAnswer(invocation -> inPortal.get());
     // while this slow deletion is busy in DEV, another user cleans up PRO and recreates the
     // AppNamespace, in the Portal and in PRO with another id
@@ -635,6 +638,18 @@ class AppNamespaceDeletionServiceTest {
     verifyNoInteractions(publisher);
   }
 
+  @Test
+  void cleanupStopsWhenPortalHasACaseVariant() {
+    String variant = "DB-CONFIG";
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, variant)).thenReturn(portalRow());
+
+    BadRequestException error = assertThrows(BadRequestException.class,
+        () -> service.cleanUpAppNamespace(APP_ID, variant, OPERATOR));
+
+    assertThat(error).hasMessageContaining("exists in the Portal");
+    verifyNoInteractions(namespaceAPI, publisher);
+  }
+
   private AppNamespace givenPortalDeletion() {
     AppNamespace appNamespace = portalRow();
     when(appNamespaceService.deleteAppNamespace(APP_ID, NAMESPACE, OPERATOR))
@@ -643,7 +658,7 @@ class AppNamespaceDeletionServiceTest {
   }
 
   private void givenPortalRow() {
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(portalRow());
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(portalRow());
   }
 
   private AppNamespace portalRow() {

@@ -220,6 +220,10 @@ public class ReleaseMessageServiceWithCacheTest {
     ReleaseMessage newMessage = assembleReleaseMsg(newMessageId, someMessageContent);
 
     releaseMessageServiceWithCache.handleMessage(newMessage, Topics.APOLLO_RELEASE_TOPIC);
+    releaseMessageServiceWithCache.handleMessage(assembleReleaseMsg(1, "delayed"),
+        Topics.APOLLO_RELEASE_TOPIC);
+    assertEquals(1L, releaseMessageServiceWithCache
+        .findLatestReleaseMessageForMessages(Sets.newHashSet("delayed")).getId());
 
     ReleaseMessage newLatestReleaseMsg = releaseMessageServiceWithCache
         .findLatestReleaseMessageForMessages(Sets.newHashSet(someMessageContent));

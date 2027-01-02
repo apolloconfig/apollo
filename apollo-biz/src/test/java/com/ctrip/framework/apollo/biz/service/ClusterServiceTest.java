@@ -17,9 +17,12 @@
 package com.ctrip.framework.apollo.biz.service;
 
 import com.ctrip.framework.apollo.biz.AbstractIntegrationTest;
+import com.ctrip.framework.apollo.biz.entity.Cluster;
 import com.ctrip.framework.apollo.common.entity.App;
+import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
 
+import org.junit.Assert;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -49,5 +52,26 @@ public class ClusterServiceTest extends AbstractIntegrationTest {
     adminService.createNewApp(app);
 
     clusterService.createDefaultCluster(appId, owner);
+  }
+
+  @Test
+  public void testRejectsCaseVariantClusterName() {
+    String appId = "cluster-case-app";
+    Cluster east = new Cluster();
+    east.setAppId(appId);
+    east.setName("East");
+    east.setDataChangeCreatedBy("apollo");
+    east.setDataChangeLastModifiedBy("apollo");
+    clusterService.saveWithoutInstanceOfAppNamespaces(east);
+
+    Assert.assertFalse(clusterService.isClusterNameUnique(appId, "east"));
+
+    Cluster duplicate = new Cluster();
+    duplicate.setAppId(appId);
+    duplicate.setName("east");
+    duplicate.setDataChangeCreatedBy("apollo");
+    duplicate.setDataChangeLastModifiedBy("apollo");
+    Assert.assertThrows(BadRequestException.class,
+        () -> clusterService.saveWithoutInstanceOfAppNamespaces(duplicate));
   }
 }

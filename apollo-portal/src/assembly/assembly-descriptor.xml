@@ -52,5 +52,12 @@
 			</includes>
 			<fileMode>0755</fileMode>
 		</fileSet>
+		<fileSet>
+			<directory>${project.parent.basedir}/scripts/sql/profiles/postgresql-default</directory>
+			<outputDirectory>sql/postgresql-default</outputDirectory>
+			<includes>
+				<include>apolloportaldb.sql</include>
+			</includes>
+		</fileSet>
 	</fileSets>
 </assembly>

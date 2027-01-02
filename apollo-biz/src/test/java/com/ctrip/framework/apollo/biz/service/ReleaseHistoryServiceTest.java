@@ -246,6 +246,10 @@ public class ReleaseHistoryServiceTest {
     when(bizConfig.releaseHistoryRetentionSize()).thenReturn(1);
     when(bizConfig.releaseHistoryRetentionSizeOverride()).thenReturn(Maps.newHashMap());
     ReflectionTestUtils.setField(releaseHistoryService, "releaseRepository", mockReleaseRepository);
+    when(mockReleaseRepository.lockCleanupCandidates(any())).thenAnswer(invocation -> {
+      Assert.assertEquals(6, countReleaseHistoryRows());
+      return invocation.getArgument(0);
+    });
     doThrow(new JDBCConnectionException("error", new SQLException("sql")))
         .when(mockReleaseRepository).deletePhysicallyIfUnreferencedByIdIn(any());
     Assert.assertThrows(JDBCConnectionException.class,

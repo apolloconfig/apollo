@@ -253,6 +253,19 @@ public class RoleInitializationServiceTest extends AbstractUnitTest {
     verify(rolePermissionService).createRoleWithPermissions(any(), anySet());
   }
 
+  @Test
+  public void testInitNamespaceSpecificEnvRolesNormalizesLowercaseEnv() {
+    when(rolePermissionService.findRoleByRoleName(anyString())).thenReturn(null);
+    when(rolePermissionService.createPermission(any())).thenReturn(mockPermission());
+
+    roleInitializationService.initNamespaceSpecificEnvRoles(APP_ID, NAMESPACE, "dev", CURRENT_USER);
+
+    verify(rolePermissionService)
+        .findRoleByRoleName(RoleUtils.buildModifyNamespaceRoleName(APP_ID, NAMESPACE, "DEV"));
+    verify(rolePermissionService)
+        .findRoleByRoleName(RoleUtils.buildReleaseNamespaceRoleName(APP_ID, NAMESPACE, "DEV"));
+  }
+
   private App mockApp() {
     App app = new App();
     app.setAppId(APP_ID);

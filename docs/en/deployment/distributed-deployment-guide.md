@@ -48,7 +48,7 @@ SHOW VARIABLES WHERE Variable_name = 'version';
 
 > Note 2: If you wish to use Oracle, you can refer to [vanpersl](https://github.com/vanpersl)'s [Oracle Adaptation Code](https://github.com/apolloconfig/apollo/compare/v0.8.0...vanpersl:db-oracle) developed on top of Apollo 0.8.0 with `Oracle` version `10.2.0.1.0`.
 
-> Note 3: If you wish to use Postgres, you can refer to the [Pg adaptation code](https://github.com/oaksharks/apollo/compare/ac10768ee2e11c488523ca0e845984f6f71499ac...oaksharks:pg) developed by [oaksharks](https://github.com/oaksharks) on top of Apollo 0.9.1 with `Postgres` version 9.3.20, also see [xiao0yy](https://github.com/xiao0yy) developed on the basis of Apollo 0.10.2 [Pg adaptation code](https://github.com/apolloconfig/apollo/issues/1293) with `Postgres` version 9.5.
+> Note 3: If you wish to use PostgreSQL, see [PostgreSQL database setup](postgresql.md). Historical community adaptations for older Apollo versions can also be found in [oaksharks's Pg adaptation](https://github.com/oaksharks/apollo/compare/ac10768ee2e11c488523ca0e845984f6f71499ac...oaksharks:pg) (Apollo 0.9.1 / Postgres 9.3.20) and [xiao0yy's Pg adaptation](https://github.com/apolloconfig/apollo/issues/1293) (Apollo 0.10.2 / Postgres 9.5).
 
 ## 1.3 Environment
 
@@ -1706,3 +1706,7 @@ Default is false. Assess total configuration size and adjust Config Service memo
 > Ensure that the `app.id`、`apollo.cluster` of the configuration in the application is in the correct case when caching is enabled, otherwise it will not fetch the correct configuration, You can also refer to the `config-service.cache.key.ignore-case` configuration for compatibility processing.
 
 > `config-service.incremental.change.enabled` configuration adjustment requires a restart of the config service to take effect
+
+## PostgreSQL preview
+
+See [PostgreSQL database setup](postgresql.md) for installation scripts and service configuration.

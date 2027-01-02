@@ -17,20 +17,25 @@
 package com.ctrip.framework.apollo.biz.entity;
 
 import com.ctrip.framework.apollo.common.entity.BaseEntity;
-
-import org.hibernate.annotations.SQLDelete;
-import org.hibernate.annotations.SQLRestriction;
-
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DialectOverride;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.SQLDelete;
+import org.hibernate.annotations.SQLRestriction;
+import org.hibernate.dialect.PostgreSQLDialect;
+import org.hibernate.type.SqlTypes;
 
 /**
  * @author Jason Song(song_s@ctrip.com)
  */
 @Entity
 @Table(name = "`Release`")
+@DialectOverride.SQLDelete(dialect = PostgreSQLDialect.class,
+    override = @SQLDelete(sql = "UPDATE \"Release\" SET \"IsDeleted\" = true, "
+        + "\"DeletedAt\" = ROUND(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) "
+        + "WHERE \"Id\" = ?"))
 @SQLDelete(
     sql = "Update `Release` set IsDeleted = true, DeletedAt = ROUND(UNIX_TIMESTAMP(NOW(4))*1000) where Id = ?")
 @SQLRestriction("`IsDeleted` = false")
@@ -51,7 +56,7 @@ public class Release extends BaseEntity {
   private String namespaceName;
 
   @Column(name = "`Configurations`", nullable = false)
-  @Lob
+  @JdbcTypeCode(SqlTypes.LONGVARCHAR)
   private String configurations;
 
   @Column(name = "`Comment`", nullable = false)

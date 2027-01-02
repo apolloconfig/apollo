@@ -9,6 +9,7 @@ Apollo 3.2.0
 - Remove the health status order that Spring Boot no longer reads, and document how to report UNKNOWN in a health group ([#5760](https://github.com/apolloconfig/apollo/pull/5760)).
 
 ------------------
+* [Add opt-in PostgreSQL support for Apollo server databases and MySQL migration tooling](https://github.com/apolloconfig/apollo/pull/5751)
 
 - Hide unsupported local account actions in the Portal user-management page. [#5755](https://github.com/apolloconfig/apollo/pull/5755)
 

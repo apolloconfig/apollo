@@ -35,7 +35,9 @@ import com.ctrip.framework.apollo.common.utils.BeanUtils;
 import com.ctrip.framework.apollo.core.ConfigConsts;
 import com.google.common.collect.Maps;
 import com.google.gson.Gson;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
@@ -371,7 +373,17 @@ public class NamespaceService {
     }
 
     entity.setId(0);// protection
-    Namespace namespace = namespaceRepository.save(entity);
+    Namespace namespace;
+    try {
+      namespace = namespaceRepository.save(entity);
+    } catch (DataIntegrityViolationException ex) {
+      if (ex.getCause() instanceof ConstraintViolationException violation
+          && "Namespace_UK_AppId_ClusterName_NamespaceName_Lower"
+              .equals(violation.getConstraintName())) {
+        throw BadRequestException.namespaceAlreadyExists(entity.getNamespaceName());
+      }
+      throw ex;
+    }
 
     auditService.audit(Namespace.class.getSimpleName(), namespace.getId(), Audit.OP.INSERT,
         namespace.getDataChangeCreatedBy());

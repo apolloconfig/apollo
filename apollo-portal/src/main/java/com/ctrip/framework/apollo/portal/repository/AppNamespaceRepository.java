@@ -27,9 +27,13 @@ public interface AppNamespaceRepository extends JpaRepository<AppNamespace, Long
 
   AppNamespace findByAppIdAndName(String appId, String namespaceName);
 
+  AppNamespace findFirstByAppIdIgnoreCaseAndNameIgnoreCase(String appId, String namespaceName);
+
   AppNamespace findByName(String namespaceName);
 
   List<AppNamespace> findByNameAndIsPublic(String namespaceName, boolean isPublic);
+
+  List<AppNamespace> findByNameIgnoreCaseAndIsPublic(String namespaceName, boolean isPublic);
 
   List<AppNamespace> findByIsPublicTrue();
 

@@ -17,16 +17,20 @@
 package com.ctrip.framework.apollo.biz.entity;
 
 import com.ctrip.framework.apollo.common.entity.BaseEntity;
-
-import org.hibernate.annotations.SQLDelete;
-import org.hibernate.annotations.SQLRestriction;
-
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.DialectOverride;
+import org.hibernate.annotations.SQLDelete;
+import org.hibernate.annotations.SQLRestriction;
+import org.hibernate.dialect.PostgreSQLDialect;
 
 @Entity
 @Table(name = "`Audit`")
+@DialectOverride.SQLDelete(dialect = PostgreSQLDialect.class,
+    override = @SQLDelete(sql = "UPDATE \"Audit\" SET \"IsDeleted\" = true, "
+        + "\"DeletedAt\" = ROUND(EXTRACT(EPOCH FROM statement_timestamp()) * 1000) "
+        + "WHERE \"Id\" = ?"))
 @SQLDelete(
     sql = "Update `Audit` set IsDeleted = true, DeletedAt = ROUND(UNIX_TIMESTAMP(NOW(4))*1000) where Id = ?")
 @SQLRestriction("`IsDeleted` = false")

@@ -62,6 +62,7 @@
                 <resource>
                   <directory>${project.parent.basedir}/scripts/sql/profiles</directory>
                   <includes>
+                    <include>postgresql-default/*.sql</include>
                     <include>h2-default/apolloconfigdb.sql</include>
                     <include>h2-default/apolloportaldb.sql</include>
                     <include>mysql-database-not-specified/apolloconfigdb.sql</include>

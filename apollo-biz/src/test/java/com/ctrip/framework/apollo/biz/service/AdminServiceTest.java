@@ -20,7 +20,9 @@ import com.ctrip.framework.apollo.biz.AbstractIntegrationTest;
 import com.ctrip.framework.apollo.biz.entity.Audit;
 import com.ctrip.framework.apollo.biz.entity.Cluster;
 import com.ctrip.framework.apollo.biz.entity.Namespace;
+import com.ctrip.framework.apollo.biz.entity.Release;
 import com.ctrip.framework.apollo.biz.repository.AppRepository;
+import com.ctrip.framework.apollo.common.constants.NamespaceBranchStatus;
 import com.ctrip.framework.apollo.common.entity.App;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
 import com.ctrip.framework.apollo.core.ConfigConsts;
@@ -49,6 +51,12 @@ public class AdminServiceTest extends AbstractIntegrationTest {
 
   @Autowired
   private AppNamespaceService appNamespaceService;
+
+  @Autowired
+  private NamespaceBranchService namespaceBranchService;
+
+  @Autowired
+  private ReleaseService releaseService;
 
   @Test
   public void testCreateNewApp() {
@@ -128,6 +136,41 @@ public class AdminServiceTest extends AbstractIntegrationTest {
 
     Assert.assertEquals(0, namespaceService
         .findByAppIdAndNamespaceName(appId, ConfigConsts.CLUSTER_NAME_DEFAULT).size());
+  }
+
+  @Test
+  public void testDeleteAppSoftDeletesPreviouslyDeletedBranchReleases() {
+    String appId = "branchReleaseApp";
+    String owner = "someOwnerName";
+    App app = new App();
+    app.setAppId(appId);
+    app.setName("branchReleaseAppName");
+    app.setOwnerName(owner);
+    app.setOwnerEmail("someOwnerName@ctrip.com");
+    app.setDataChangeCreatedBy(owner);
+    app.setDataChangeLastModifiedBy(owner);
+    app.setDataChangeCreatedTime(new Date());
+
+    app = adminService.createNewApp(app);
+
+    Namespace branch = namespaceBranchService.createBranch(appId, ConfigConsts.CLUSTER_NAME_DEFAULT,
+        ConfigConsts.NAMESPACE_APPLICATION, owner);
+    Release branchRelease =
+        releaseService.publish(branch, "branch-release-1", "gray release", owner, false);
+    Assert.assertNotNull(branchRelease);
+
+    namespaceBranchService.deleteBranch(appId, ConfigConsts.CLUSTER_NAME_DEFAULT,
+        ConfigConsts.NAMESPACE_APPLICATION, branch.getClusterName(), NamespaceBranchStatus.DELETED,
+        owner);
+
+    // Gray release history retains the release while the app still exists.
+    Assert.assertNotNull(releaseService.findLatestActiveRelease(appId, branch.getClusterName(),
+        ConfigConsts.NAMESPACE_APPLICATION));
+
+    adminService.deleteApp(app, owner);
+
+    Assert.assertNull(releaseService.findLatestActiveRelease(appId, branch.getClusterName(),
+        ConfigConsts.NAMESPACE_APPLICATION));
   }
 
 }

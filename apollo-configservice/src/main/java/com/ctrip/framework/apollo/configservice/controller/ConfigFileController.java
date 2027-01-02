@@ -16,6 +16,10 @@
  */
 package com.ctrip.framework.apollo.configservice.controller;
 
+import com.google.common.collect.MultimapBuilder;
+import org.springframework.core.annotation.Order;
+import org.springframework.context.event.EventListener;
+import com.ctrip.framework.apollo.configservice.service.AccessKeyServiceWithCache.KeyDeleted;
 import com.ctrip.framework.apollo.biz.entity.ReleaseMessage;
 import com.ctrip.framework.apollo.biz.grayReleaseRule.GrayReleaseRulesHolder;
 import com.ctrip.framework.apollo.biz.message.ReleaseMessageListener;
@@ -73,9 +77,10 @@ public class ConfigFileController implements ReleaseMessageListener {
   private final HttpHeaders yamlResponseHeaders;
   private final HttpHeaders xmlResponseHeaders;
   private final ResponseEntity<String> NOT_FOUND_RESPONSE;
+  private volatile long invalidationVersion;
   private Cache<String, String> localCache;
-  private final Multimap<String, String> watchedKeys2CacheKey =
-      Multimaps.synchronizedSetMultimap(HashMultimap.create());
+  private final Multimap<String, String> watchedKeys2CacheKey = Multimaps.synchronizedSetMultimap(
+      MultimapBuilder.treeKeys(String.CASE_INSENSITIVE_ORDER).hashSetValues().build());
   private final Multimap<String, String> cacheKey2WatchedKeys =
       Multimaps.synchronizedSetMultimap(HashMultimap.create());
   private static final Gson GSON = new Gson();
@@ -216,6 +221,7 @@ public class ConfigFileController implements ReleaseMessageListener {
     }
 
     // 3. if not gray release, check weather cache exists, if exists, return
+    long version = invalidationVersion;
     String result = localCache.getIfPresent(cacheKey);
 
     // 4. if not exists, load from ConfigController
@@ -235,17 +241,21 @@ public class ConfigFileController implements ReleaseMessageListener {
             clientLabel, request, response);
       }
 
-      localCache.put(cacheKey, result);
-      logger.debug("adding cache for key: {}", cacheKey);
-
       Set<String> watchedKeys =
           watchKeysUtil.assembleAllWatchKeys(appId, clusterName, namespace, dataCenter);
+      synchronized (this) {
+        if (version != invalidationVersion) {
+          return result;
+        }
+        localCache.put(cacheKey, result);
+        logger.debug("adding cache for key: {}", cacheKey);
 
-      for (String watchedKey : watchedKeys) {
-        watchedKeys2CacheKey.put(watchedKey, cacheKey);
+        for (String watchedKey : watchedKeys) {
+          watchedKeys2CacheKey.put(watchedKey, cacheKey);
+        }
+
+        cacheKey2WatchedKeys.putAll(cacheKey, watchedKeys);
       }
-
-      cacheKey2WatchedKeys.putAll(cacheKey, watchedKeys);
       logger.debug("added cache for key: {}", cacheKey);
     } else {
       Tracer.logEvent("ConfigFile.Cache.Hit", cacheKey);
@@ -323,6 +333,26 @@ public class ConfigFileController implements ReleaseMessageListener {
       return;
     }
 
+    synchronized (this) {
+      invalidationVersion++;
+      invalidateWatch(content);
+    }
+  }
+
+  @EventListener
+  @Order(1)
+  public synchronized void onKeyDeleted(KeyDeleted event) {
+    // ConfigService has evicted its entries first. Discard overlapping file loads too.
+    invalidationVersion++;
+    String prefix = event.appId() + ConfigConsts.CLUSTER_NAMESPACE_SEPARATOR;
+    for (String key : new ArrayList<>(watchedKeys2CacheKey.keySet())) {
+      if (key.regionMatches(true, 0, prefix, 0, prefix.length())) {
+        invalidateWatch(key);
+      }
+    }
+  }
+
+  private void invalidateWatch(String content) {
     if (!watchedKeys2CacheKey.containsKey(content)) {
       return;
     }

@@ -16,6 +16,10 @@
  */
 package com.ctrip.framework.apollo.configservice.service.config;
 
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import org.springframework.core.annotation.Order;
+import org.springframework.context.event.EventListener;
+import com.ctrip.framework.apollo.configservice.service.AccessKeyServiceWithCache.KeyDeleted;
 import com.ctrip.framework.apollo.biz.grayReleaseRule.GrayReleaseRulesHolder;
 import com.ctrip.framework.apollo.biz.config.BizConfig;
 import com.google.common.base.Strings;
@@ -74,6 +78,24 @@ public class ConfigServiceWithCache extends AbstractConfigService {
   private final BizConfig bizConfig;
   private final MeterRegistry meterRegistry;
 
+  // Wait for in-flight loads so an old result cannot repopulate a just-evicted cache.
+  private final ReentrantReadWriteLock eviction = new ReentrantReadWriteLock();
+
+  @EventListener
+  @Order(0)
+  public void onKeyDeleted(KeyDeleted event) {
+    eviction.writeLock().lock();
+    try {
+      String prefix = event.appId() + ConfigConsts.CLUSTER_NAMESPACE_SEPARATOR;
+      configCache.asMap().keySet()
+          .removeIf(key -> key.regionMatches(true, 0, prefix, 0, prefix.length()));
+      configIdCache.asMap().entrySet().removeIf(entry -> entry.getValue()
+          .map(release -> event.appId().equalsIgnoreCase(release.getAppId())).orElse(false));
+    } finally {
+      eviction.writeLock().unlock();
+    }
+  }
+
   private LoadingCache<String, ConfigCacheEntry> configCache;
 
   private LoadingCache<Long, Optional<Release>> configIdCache;
@@ -103,33 +125,43 @@ public class ConfigServiceWithCache extends AbstractConfigService {
 
   @Override
   protected Release findActiveOne(long id, ApolloNotificationMessages clientMessages) {
-    Tracer.logEvent(TRACER_EVENT_CACHE_GET_ID, String.valueOf(id));
-    return configIdCache.getUnchecked(id).orElse(null);
+    eviction.readLock().lock();
+    try {
+      Tracer.logEvent(TRACER_EVENT_CACHE_GET_ID, String.valueOf(id));
+      return configIdCache.getUnchecked(id).orElse(null);
+    } finally {
+      eviction.readLock().unlock();
+    }
   }
 
   @Override
   protected Release findLatestActiveRelease(String appId, String clusterName, String namespaceName,
       ApolloNotificationMessages clientMessages) {
-    String messageKey = ReleaseMessageKeyGenerator.generate(appId, clusterName, namespaceName);
-    String cacheKey = messageKey;
+    eviction.readLock().lock();
+    try {
+      String messageKey = ReleaseMessageKeyGenerator.generate(appId, clusterName, namespaceName);
+      String cacheKey = messageKey;
 
-    if (bizConfig.isConfigServiceCacheKeyIgnoreCase()) {
-      cacheKey = cacheKey.toLowerCase();
+      if (bizConfig.isConfigServiceCacheKeyIgnoreCase()) {
+        cacheKey = cacheKey.toLowerCase();
+      }
+
+      Tracer.logEvent(TRACER_EVENT_CACHE_GET, cacheKey);
+
+      ConfigCacheEntry cacheEntry = configCache.getUnchecked(cacheKey);
+
+      // cache is out-dated
+      if (clientMessages != null && clientMessages.has(messageKey)
+          && clientMessages.get(messageKey) > cacheEntry.getNotificationId()) {
+        // invalidate the cache and try to load from db again
+        invalidate(cacheKey);
+        cacheEntry = configCache.getUnchecked(cacheKey);
+      }
+
+      return cacheEntry.getRelease();
+    } finally {
+      eviction.readLock().unlock();
     }
-
-    Tracer.logEvent(TRACER_EVENT_CACHE_GET, cacheKey);
-
-    ConfigCacheEntry cacheEntry = configCache.getUnchecked(cacheKey);
-
-    // cache is out-dated
-    if (clientMessages != null && clientMessages.has(messageKey)
-        && clientMessages.get(messageKey) > cacheEntry.getNotificationId()) {
-      // invalidate the cache and try to load from db again
-      invalidate(cacheKey);
-      cacheEntry = configCache.getUnchecked(cacheKey);
-    }
-
-    return cacheEntry.getRelease();
   }
 
   private void invalidate(String key) {
@@ -144,23 +176,26 @@ public class ConfigServiceWithCache extends AbstractConfigService {
         || Strings.isNullOrEmpty(message.getMessage())) {
       return;
     }
-
+    String key = bizConfig.isConfigServiceCacheKeyIgnoreCase() ? message.getMessage().toLowerCase()
+        : message.getMessage();
+    eviction.readLock().lock();
     try {
-      String messageKey = message.getMessage();
-      if (bizConfig.isConfigServiceCacheKeyIgnoreCase()) {
-        messageKey = messageKey.toLowerCase();
+      invalidate(key);
+      // Only a removal needs the more expensive sweep of case variants on MySQL.
+      if (configCache.getUnchecked(key).getRelease() == null) {
+        configCache.asMap().keySet()
+            .removeIf(other -> !key.equals(other) && key.equalsIgnoreCase(other));
       }
-      invalidate(messageKey);
-
-      // warm up the cache
-      configCache.getUnchecked(messageKey);
-    } catch (Throwable ex) {
-      // ignore
+    } catch (RuntimeException ex) {
+      logger.warn("Failed to refresh config cache for {}", key, ex);
+    } finally {
+      eviction.readLock().unlock();
     }
   }
 
   @Override
   public Map<String, Release> findReleasesByReleaseKeys(Set<String> releaseKeys) {
+    eviction.readLock().lock();
     try {
       ImmutableMap<String, Optional<Long>> releaseKeyMap = releaseKeyCache.getAll(releaseKeys);
       if (CollectionUtils.isEmpty(releaseKeyMap)) {
@@ -191,8 +226,10 @@ public class ConfigServiceWithCache extends AbstractConfigService {
     } catch (Exception e) {
       Tracer.logError(e);
       logger.error("Failed to invoke findReleasesByReleaseKeys {}", releaseKeys, e);
+      return null;
+    } finally {
+      eviction.readLock().unlock();
     }
-    return null;
   }
 
   private void buildConfigCache() {

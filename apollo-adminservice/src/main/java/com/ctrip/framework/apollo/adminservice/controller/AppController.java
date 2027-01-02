@@ -66,8 +66,7 @@ public class AppController {
   @PostMapping("/apps")
   public AppDTO create(@Valid @RequestBody AppDTO dto) {
     App entity = BeanUtils.transform(App.class, dto);
-    App managedEntity = appService.findOne(entity.getAppId());
-    if (managedEntity != null) {
+    if (!appService.isAppIdUnique(entity.getAppId())) {
       throw BadRequestException.appAlreadyExists(entity.getAppId());
     }
 

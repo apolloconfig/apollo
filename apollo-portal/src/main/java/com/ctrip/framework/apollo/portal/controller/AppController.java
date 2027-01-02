@@ -176,10 +176,11 @@ public class AppController {
   @ApolloAuditLog(type = OpType.CREATE, name = "App.create.forEnv")
   public ResponseEntity<Void> create(@PathVariable String env, @Valid @RequestBody App app) {
     String operator = userInfoHolder.getUser().getUserId();
-    appService.createAppInRemote(Env.valueOf(env), app, operator);
+    Env targetEnv = Env.valueOf(env);
+    appService.createAppInRemote(targetEnv, app, operator);
 
     roleInitializationService.initNamespaceSpecificEnvRoles(app.getAppId(),
-        ConfigConsts.NAMESPACE_APPLICATION, env, operator);
+        ConfigConsts.NAMESPACE_APPLICATION, targetEnv.getName(), operator);
 
     return ResponseEntity.ok().build();
   }

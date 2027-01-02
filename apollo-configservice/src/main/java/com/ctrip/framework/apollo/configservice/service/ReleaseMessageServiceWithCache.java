@@ -130,6 +130,9 @@ public class ReleaseMessageServiceWithCache
     } else if (gap > 1) {
       // gap found!
       loadReleaseMessages(maxIdScanned);
+    } else {
+      // A delayed commit can arrive after a higher id on another topic.
+      mergeReleaseMessage(message);
     }
   }
 
@@ -174,7 +177,7 @@ public class ReleaseMessageServiceWithCache
     ReleaseMessage old = releaseMessageCache.get(releaseMessage.getMessage());
     if (old == null || releaseMessage.getId() > old.getId()) {
       releaseMessageCache.put(releaseMessage.getMessage(), releaseMessage);
-      maxIdScanned = releaseMessage.getId();
+      maxIdScanned = Math.max(maxIdScanned, releaseMessage.getId());
     }
   }
 

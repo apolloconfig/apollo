@@ -131,14 +131,15 @@ class AppNamespaceDeletionMixedVersionTest {
     // before the PRO deletion. Right after that check another cleanup removes the AppNamespace and
     // someone creates it again, so the delayed deletion reaches PRO after the recreation
     AtomicInteger portalChecks = new AtomicInteger();
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenAnswer(invocation -> {
-      int check = portalChecks.incrementAndGet();
-      if (check == 2) {
-        dev.idsByName.put(NAMESPACE, RECREATED_ID);
-        pro.idsByName.put(NAMESPACE, RECREATED_ID);
-      }
-      return check > 2 ? portalRow() : null;
-    });
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE))
+        .thenAnswer(invocation -> {
+          int check = portalChecks.incrementAndGet();
+          if (check == 2) {
+            dev.idsByName.put(NAMESPACE, RECREATED_ID);
+            pro.idsByName.put(NAMESPACE, RECREATED_ID);
+          }
+          return check > 2 ? portalRow() : null;
+        });
 
     Throwable error =
         catchThrowable(() -> service.cleanUpAppNamespace(APP_ID, NAMESPACE, OPERATOR));
@@ -155,7 +156,7 @@ class AppNamespaceDeletionMixedVersionTest {
   void cleanUpShouldFailWithoutDeletingWhereTheAdminServiceCannotCheckTheId() {
     dev.idsByName.put(NAMESPACE, LISTED_ID);
     pro.idsByName.put(NAMESPACE, LISTED_ID);
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null);
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null);
 
     Throwable error =
         catchThrowable(() -> service.cleanUpAppNamespace(APP_ID, NAMESPACE, OPERATOR));
@@ -199,7 +200,7 @@ class AppNamespaceDeletionMixedVersionTest {
     // every environment runs this version here: only PRO, whose database stores DB-Config alone
     when(portalSettings.getAllEnvs()).thenReturn(Collections.singletonList(Env.PRO));
     pro.idsByName.put(OTHER_NAMESPACE, OTHER_ID);
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null);
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null);
 
     AppNamespaceDeletionCheckBO check = service.checkAppNamespaceDeletion(APP_ID, NAMESPACE);
     Throwable error =
@@ -229,7 +230,7 @@ class AppNamespaceDeletionMixedVersionTest {
   private void givenPortalDeletion() {
     when(appNamespaceService.deleteAppNamespace(APP_ID, NAMESPACE, OPERATOR))
         .thenReturn(portalRow());
-    when(appNamespaceService.findByAppIdAndName(APP_ID, NAMESPACE)).thenReturn(null);
+    when(appNamespaceService.findByAppIdAndNameIgnoreCase(APP_ID, NAMESPACE)).thenReturn(null);
   }
 
   private AppNamespace portalRow() {

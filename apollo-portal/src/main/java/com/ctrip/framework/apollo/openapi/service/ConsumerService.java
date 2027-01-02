@@ -41,6 +41,7 @@ import com.ctrip.framework.apollo.portal.repository.RoleRepository;
 import com.ctrip.framework.apollo.portal.service.RolePermissionService;
 import com.ctrip.framework.apollo.portal.spi.UserService;
 import com.ctrip.framework.apollo.portal.util.RoleUtils;
+import com.ctrip.framework.apollo.portal.environment.Env;
 import com.google.common.base.Charsets;
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
@@ -58,6 +59,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.LinkedHashSet;
@@ -175,10 +177,30 @@ public class ConsumerService {
       throw new BadRequestException("Token is Illegal");
     }
 
-    Role namespaceModifyRole = rolePermissionService
-        .findRoleByRoleName(RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, env));
-    Role namespaceReleaseRole = rolePermissionService
-        .findRoleByRoleName(RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, env));
+    String modifyRoleName = RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, env);
+    String releaseRoleName = RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, env);
+    Role namespaceModifyRole = rolePermissionService.findRoleByRoleName(modifyRoleName);
+    Role namespaceReleaseRole = rolePermissionService.findRoleByRoleName(releaseRoleName);
+
+    if ((namespaceModifyRole == null || namespaceReleaseRole == null)
+        && !Strings.isNullOrEmpty(env)) {
+      Role[] fallbackPair = findUniqueCaseInsensitiveNamespaceRolePair(appId, namespaceName, env,
+          modifyRoleName, releaseRoleName);
+      // Preserve exact historical bindings (including FWS). Initialization creates
+      // canonical roles for new aliases, e.g. PROD -> PRO.
+      Env canonical = Env.transformEnv(env);
+      if (fallbackPair == null && canonical != Env.UNKNOWN
+          && !canonical.getName().equalsIgnoreCase(env) && env.equals(env.trim())) {
+        String alias = canonical.getName();
+        fallbackPair = findUniqueCaseInsensitiveNamespaceRolePair(appId, namespaceName, alias,
+            RoleUtils.buildModifyNamespaceRoleName(appId, namespaceName, alias),
+            RoleUtils.buildReleaseNamespaceRoleName(appId, namespaceName, alias));
+      }
+      if (fallbackPair != null) {
+        namespaceModifyRole = fallbackPair[0];
+        namespaceReleaseRole = fallbackPair[1];
+      }
+    }
 
     if (namespaceModifyRole == null || namespaceReleaseRole == null) {
       throw new BadRequestException(
@@ -207,6 +229,51 @@ public class ConsumerService {
         consumerRoleRepository.save(namespaceReleaseConsumerRole);
 
     return Arrays.asList(createdModifyConsumerRole, createdReleaseConsumerRole);
+  }
+
+  private Role[] findUniqueCaseInsensitiveNamespaceRolePair(String appId, String namespaceName,
+      String env, String modifyRoleName, String releaseRoleName) {
+    Map<String, Role> modifyByEnv = indexMatchingNamespaceRolesByEnv(
+        roleRepository.findByRoleNameIgnoreCase(modifyRoleName), appId, namespaceName, env);
+    Map<String, Role> releaseByEnv = indexMatchingNamespaceRolesByEnv(
+        roleRepository.findByRoleNameIgnoreCase(releaseRoleName), appId, namespaceName, env);
+
+    String matchedEnv = null;
+    for (String candidateEnv : modifyByEnv.keySet()) {
+      if (!releaseByEnv.containsKey(candidateEnv)) {
+        continue;
+      }
+      if (matchedEnv != null) {
+        throw new BadRequestException("Ambiguous namespace environment role");
+      }
+      matchedEnv = candidateEnv;
+    }
+    if (matchedEnv == null) {
+      return null;
+    }
+    return new Role[] {modifyByEnv.get(matchedEnv), releaseByEnv.get(matchedEnv)};
+  }
+
+  private Map<String, Role> indexMatchingNamespaceRolesByEnv(List<Role> candidates, String appId,
+      String namespaceName, String env) {
+    if (CollectionUtils.isEmpty(candidates)) {
+      return Collections.emptyMap();
+    }
+    Map<String, Role> rolesByEnv = new HashMap<>();
+    for (Role candidate : candidates) {
+      if (candidate == null || candidate.isDeleted()) {
+        continue;
+      }
+      ParsedConsumerRole parsed = parseConsumerRole(candidate.getRoleName());
+      if (parsed == null || !"NamespaceRole".equals(parsed.type)
+          || !Objects.equals(parsed.appId, appId)
+          || !Objects.equals(parsed.namespaceName, namespaceName) || parsed.env == null
+          || !parsed.env.equalsIgnoreCase(env)) {
+        continue;
+      }
+      rolesByEnv.putIfAbsent(parsed.env, candidate);
+    }
+    return rolesByEnv;
   }
 
   private ConsumerInfo convert(Consumer consumer, String token, boolean allowCreateApplication,

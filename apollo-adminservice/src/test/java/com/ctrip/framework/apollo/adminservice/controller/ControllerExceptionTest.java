@@ -96,7 +96,7 @@ public class ControllerExceptionTest {
   public void createFailed() {
     AppDTO dto = generateSampleDTOData();
 
-    when(appService.findOne(any(String.class))).thenReturn(null);
+    when(appService.isAppIdUnique(any(String.class))).thenReturn(true);
     when(adminService.createNewApp(any(App.class)))
         .thenThrow(new ServiceException("create app failed"));
 
@@ -114,7 +114,7 @@ public class ControllerExceptionTest {
     app.setAppId(dto.getAppId());
     app.setDataChangeCreatedBy(dto.getDataChangeCreatedBy());
 
-    when(appService.findOne(any(String.class))).thenReturn(null);
+    when(appService.isAppIdUnique(any(String.class))).thenReturn(true);
     when(adminService.createNewApp(any(App.class))).thenReturn(app);
     when(bizConfig.isAccessKeyAutoProvisionEnabled()).thenReturn(true);
 
@@ -130,7 +130,7 @@ public class ControllerExceptionTest {
     app.setAppId(dto.getAppId());
     app.setDataChangeCreatedBy(dto.getDataChangeCreatedBy());
 
-    when(appService.findOne(any(String.class))).thenReturn(null);
+    when(appService.isAppIdUnique(any(String.class))).thenReturn(true);
     when(adminService.createNewApp(any(App.class))).thenReturn(app);
     when(bizConfig.isAccessKeyAutoProvisionEnabled()).thenReturn(true);
     when(accessKeyService.create(any(String.class), any(AccessKey.class)))

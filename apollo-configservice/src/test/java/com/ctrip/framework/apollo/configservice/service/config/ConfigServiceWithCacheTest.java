@@ -16,6 +16,8 @@
  */
 package com.ctrip.framework.apollo.configservice.service.config;
 
+import org.junit.Assert;
+import com.ctrip.framework.apollo.configservice.service.AccessKeyServiceWithCache.KeyDeleted;
 import com.ctrip.framework.apollo.biz.grayReleaseRule.GrayReleaseRulesHolder;
 import com.ctrip.framework.apollo.biz.config.BizConfig;
 import com.ctrip.framework.apollo.core.dto.ApolloNotificationMessages;
@@ -239,6 +241,16 @@ public class ConfigServiceWithCacheTest {
 
     verify(releaseMessageService, times(1)).findLatestReleaseMessageForMessages(Lists.newArrayList(someKey));
     verify(releaseService, times(1)).findLatestActiveRelease(someAppId, someClusterName, someNamespaceName);
+  }
+
+  @Test
+  public void keyDeletionInvalidatesCaseVariantBeforeReleaseMessage() {
+    when(releaseService.findLatestActiveRelease("billing", "default", "application"))
+        .thenReturn(new Release()).thenReturn(null);
+    Assert.assertNotNull(configServiceWithCache.findLatestActiveRelease(
+        "billing", "default", "application", null));
+    configServiceWithCache.onKeyDeleted(new KeyDeleted("Billing"));
+    assertNull(configServiceWithCache.findLatestActiveRelease("billing", "default", "application", null));
   }
 
   @Test
