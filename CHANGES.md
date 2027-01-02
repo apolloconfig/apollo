@@ -9,6 +9,7 @@ Apollo 3.2.0
 - Remove the health status order that Spring Boot no longer reads, and document how to report UNKNOWN in a health group ([#5760](https://github.com/apolloconfig/apollo/pull/5760)).
 
 ------------------
+* [Docs: add source-free custom authentication startup and profile switching example](https://github.com/apolloconfig/apollo/pull/5716)
 
 - Hide unsupported local account actions in the Portal user-management page. [#5755](https://github.com/apolloconfig/apollo/pull/5755)
 
