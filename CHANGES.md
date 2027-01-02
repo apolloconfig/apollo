@@ -10,6 +10,7 @@ Apollo 3.2.0
 
 ------------------
 
+- Show names alongside IDs in Portal role membership lists. [#5754](https://github.com/apolloconfig/apollo/pull/5754)
 - Hide unsupported local account actions in the Portal user-management page. [#5755](https://github.com/apolloconfig/apollo/pull/5755)
 
 ------------------

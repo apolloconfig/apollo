@@ -86,9 +86,10 @@ role_module.controller('ClusterNamespaceRoleController',
             ).then(function () {
               toastr.success($translate.instant('Cluster.Role.Added'));
               $scope.releaseRoleSubmitBtnDisabled = false;
-              $scope.rolesAssignedUsers.releaseRoleUsers.push({ userId: toAssignReleaseNamespacesInClusterRoleUser });
+              $scope.rolesAssignedUsers.releaseRoleUsers.push(
+                  { userId: toAssignReleaseNamespacesInClusterRoleUser, name: user.name });
 
-              $('.' + $scope.releaseRoleWidgetId).select2("val", "");
+              $('.' + $scope.releaseRoleWidgetId).empty().val(null).trigger('change');
             }, function (result) {
               $scope.releaseRoleSubmitBtnDisabled = false;
               toastr.error(AppUtil.errorMsg(result), $translate.instant('Cluster.Role.AddFailed'));
@@ -114,9 +115,10 @@ role_module.controller('ClusterNamespaceRoleController',
             ).then(function () {
               toastr.success($translate.instant('Cluster.Role.Added'));
               $scope.modifyRoleSubmitBtnDisabled = false;
-              $scope.rolesAssignedUsers.modifyRoleUsers.push({ userId: toAssignModifyNamespacesInClusterRoleUser });
+              $scope.rolesAssignedUsers.modifyRoleUsers.push(
+                  { userId: toAssignModifyNamespacesInClusterRoleUser, name: user1.name });
 
-              $('.' + $scope.modifyRoleWidgetId).select2("val", "");
+              $('.' + $scope.modifyRoleWidgetId).empty().val(null).trigger('change');
             }, function (result) {
               $scope.modifyRoleSubmitBtnDisabled = false;
               toastr.error(AppUtil.errorMsg(result), $translate.instant('Cluster.Role.AddFailed'));
