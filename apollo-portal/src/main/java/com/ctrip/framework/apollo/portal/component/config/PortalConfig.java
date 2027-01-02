@@ -325,6 +325,14 @@ public class PortalConfig extends RefreshableConfig {
     return getBooleanProperty("admin.createPrivateNamespace.switch", true);
   }
 
+  public boolean isHomeRecentVisitedAppsEnabled() {
+    return getBooleanProperty("apollo.portal.home.recentVisitedApps.enabled", true);
+  }
+
+  public boolean isHomePublicNamespaceQuickEntryEnabled() {
+    return getBooleanProperty("apollo.portal.home.publicNamespaceQuickEntry.enabled", true);
+  }
+
   public boolean isCreateApplicationPermissionEnabled() {
     return getBooleanProperty(SystemRoleManagerService.CREATE_APPLICATION_LIMIT_SWITCH_KEY, false);
   }

@@ -444,4 +444,23 @@ class PortalConfigTest {
 
     assertThat(portalConfig.isEmergencyPublishAllowed(Env.FAT)).isTrue();
   }
+
+  // ========== Home Page Navigation Feature Toggle Tests ==========
+
+  @Test
+  void homeNavigationToggles_defaultToTrue() {
+    assertThat(portalConfig.isHomeRecentVisitedAppsEnabled()).isTrue();
+    assertThat(portalConfig.isHomePublicNamespaceQuickEntryEnabled()).isTrue();
+  }
+
+  @Test
+  void homeNavigationToggles_respectConfiguredFalseValues() {
+    doReturn(false).when(portalConfig)
+        .getBooleanProperty("apollo.portal.home.recentVisitedApps.enabled", true);
+    doReturn(false).when(portalConfig)
+        .getBooleanProperty("apollo.portal.home.publicNamespaceQuickEntry.enabled", true);
+
+    assertThat(portalConfig.isHomeRecentVisitedAppsEnabled()).isFalse();
+    assertThat(portalConfig.isHomePublicNamespaceQuickEntryEnabled()).isFalse();
+  }
 }

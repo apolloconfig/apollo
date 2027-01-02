@@ -24,6 +24,10 @@ public class PageSetting {
 
   private boolean localUserManagementSupported;
 
+  private boolean homeRecentVisitedAppsEnabled = true;
+
+  private boolean homePublicNamespaceQuickEntryEnabled = true;
+
   public String getWikiAddress() {
     return wikiAddress;
   }
@@ -46,5 +50,22 @@ public class PageSetting {
 
   public void setLocalUserManagementSupported(boolean localUserManagementSupported) {
     this.localUserManagementSupported = localUserManagementSupported;
+  }
+
+  public boolean isHomeRecentVisitedAppsEnabled() {
+    return homeRecentVisitedAppsEnabled;
+  }
+
+  public void setHomeRecentVisitedAppsEnabled(boolean homeRecentVisitedAppsEnabled) {
+    this.homeRecentVisitedAppsEnabled = homeRecentVisitedAppsEnabled;
+  }
+
+  public boolean isHomePublicNamespaceQuickEntryEnabled() {
+    return homePublicNamespaceQuickEntryEnabled;
+  }
+
+  public void setHomePublicNamespaceQuickEntryEnabled(
+      boolean homePublicNamespaceQuickEntryEnabled) {
+    this.homePublicNamespaceQuickEntryEnabled = homePublicNamespaceQuickEntryEnabled;
   }
 }

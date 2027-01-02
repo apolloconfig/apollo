@@ -56,27 +56,89 @@
                 <h5>{{'Index.FavoriteItems' | translate }}</h5>
             </div>
 
-            <div class="visited-list-show" ng-click="changeContent('4')" ng-show="visitedApps && visitedApps.length  && whichContent==='4'">
-                <i class="iconfont icon-liulan"></i>
-                <h5>{{'Index.RecentlyViewedItems' | translate }}</h5>
-            </div>
-            <div class="visited-list-choose" ng-click="changeContent('4')" ng-show="visitedApps && visitedApps.length  && whichContent!=='4'">
-                <i class="iconfont icon-liulan" style="color: #666"></i>
-                <h5>{{'Index.RecentlyViewedItems' | translate }}</h5>
-            </div>
-            
             <div class="public-namespace-list-show" ng-click="changeContent('3')" ng-show="whichContent==='3'">
                 <i class="iconfont icon-gonggongziliao"></i>
-                <h5>{{'Index.PublicNamespace' | translate }}</h5>
+                <h5>
+                    {{'Index.PublicNamespace' | translate }}
+                    <span class="badge index-nav-badge" ng-show="allPublicNamespaces.length > 0">{{allPublicNamespaces.length}}</span>
+                </h5>
             </div>
             <div class="public-namespace-list-choose" ng-click="changeContent('3')" ng-show="whichContent!=='3'">
                 <i class="iconfont icon-gonggongziliao" style="color: #666"></i>
-                <h5>{{'Index.PublicNamespace' | translate }}</h5>
+                <h5>
+                    {{'Index.PublicNamespace' | translate }}
+                    <span class="badge index-nav-badge" ng-show="allPublicNamespaces.length > 0">{{allPublicNamespaces.length}}</span>
+                </h5>
+            </div>
+
+            <div class="visited-list-show" ng-click="changeContent('4')" ng-show="isRecentVisitedVisible() && whichContent==='4'">
+                <i class="iconfont icon-liulan"></i>
+                <h5>{{'Index.RecentlyViewedItems' | translate }}</h5>
+            </div>
+            <div class="visited-list-choose" ng-click="changeContent('4')" ng-show="isRecentVisitedVisible() && whichContent!=='4'">
+                <i class="iconfont icon-liulan" style="color: #666"></i>
+                <h5>{{'Index.RecentlyViewedItems' | translate }}</h5>
+            </div>
+
+            <div class="visited-list-restore" ng-if="isRecentVisitedFeatureEnabled() && hideRecentVisited">
+                <a href="javascript:void(0)" ng-click="showRecentVisitedApps()">
+                    <i class="iconfont icon-liulan"></i>
+                    <span>{{'Index.ShowRecentProjects' | translate }}</span>
+                </a>
+            </div>
+
+            <div class="visited-list-restore" ng-if="pageSettingState === 'failed'">
+                <span class="text-muted">{{'Index.PageSettingsLoadFailed' | translate }}</span>
+                <a href="javascript:void(0)" class="index-retry-link" ng-click="retryLoadPageSetting()">
+                    {{'Index.Retry' | translate }}
+                </a>
             </div>
 
         </div>
         <div class="main-table">
             <div class="create-app-list" ng-show="whichContent==='1'">
+                <div class="public-ns-quick-card" ng-if="isPublicNamespaceQuickEntryVisible()">
+                    <div class="public-ns-quick-header">
+                        <div class="public-ns-quick-title">
+                            <i class="iconfont icon-gonggongziliao"></i>
+                            <span>{{'Index.PublicNamespaceQuickEntry' | translate }}</span>
+                            <span class="badge index-nav-badge">{{allPublicNamespaces.length}}</span>
+                        </div>
+                        <div class="public-ns-quick-actions">
+                            <a href="javascript:void(0)" class="public-ns-quick-link" ng-click="changeContent('3')">
+                                {{'Index.ViewAllPublicNamespaces' | translate }}
+                            </a>
+                            <button type="button" class="btn btn-default btn-xs" ng-click="togglePublicNamespaceQuickCard()">
+                                {{publicNamespaceQuickCollapsed ? ('Index.Expand' | translate) : ('Index.Collapse' | translate)}}
+                            </button>
+                        </div>
+                    </div>
+                    <div class="public-ns-quick-body" ng-show="!publicNamespaceQuickCollapsed">
+                        <div class="public-ns-quick-filter">
+                            <input type="text" class="form-control input-sm"
+                                   ng-model="publicNamespaceQuick.filter"
+                                   ng-change="updateQuickPublicNamespaces()"
+                                   placeholder="{{'Index.QuickFilterPublicNamespace' | translate }}">
+                        </div>
+                        <div class="public-ns-quick-tags" ng-show="quickPublicNamespaces.length > 0">
+                            <a href="javascript:void(0)" class="public-ns-quick-tag"
+                               ng-repeat="ns in quickPublicNamespaces"
+                               title="{{ns.appId}} / {{ns.name}}"
+                               ng-click="goToAppHomePage(ns.appId, ns.name)">
+                                <span class="public-ns-tag-name">{{ns.name}}</span>
+                                <span class="public-ns-tag-app">{{ns.appId}}</span>
+                            </a>
+                            <a href="javascript:void(0)" class="public-ns-quick-more"
+                               ng-show="quickPublicNamespaceMatchCount > quickPublicNamespaces.length"
+                               ng-click="changeContent('3')">
+                                +{{quickPublicNamespaceMatchCount - quickPublicNamespaces.length}}
+                            </a>
+                        </div>
+                        <div class="public-ns-quick-empty text-muted" ng-show="quickPublicNamespaces.length === 0">
+                            {{'Index.NoMatchingPublicNamespace' | translate }}
+                        </div>
+                    </div>
+                </div>
                 <div class="text-right create-btn-panel">
                     <button class="btn btn-primary btn-md create-btn" ng-if="hasCreateApplicationPermission"
                             ng-click="goToCreateAppPage()">
@@ -171,7 +233,7 @@
                             <th style="width: 20%">{{'Index.appTable.Format' | translate }}</th>
                             <th style="width: 30%">{{'Index.appTable.Comment' | translate }}</th>
                         </tr>
-                        <tr ng-repeat="app in publicNamespaces" ng-click="goToAppHomePage(app.appId)"
+                        <tr ng-repeat="app in publicNamespaces" ng-click="goToAppHomePage(app.appId, app.name)"
                             href="#" class="hover cursor-pointer">
                             <td style="width: 20%">{{ app.name }}</td>
                             <td style="width: 30%">{{ app.appId }}</td>
@@ -193,7 +255,15 @@
                     </div>
                 </div>
             </div>
-            <div class="visit-app-list" ng-show="whichContent==='4'">
+            <div class="visit-app-list" ng-show="whichContent==='4' && isRecentVisitedVisible()">
+                <div class="visit-app-actions text-right" ng-show="visitedApps.length > 0 || hasStoredVisitedApps()">
+                    <button type="button" class="btn btn-default btn-xs" ng-click="clearVisitedApps()">
+                        {{'Index.ClearRecentProjects' | translate }}
+                    </button>
+                    <button type="button" class="btn btn-default btn-xs" ng-click="hideRecentVisitedApps()">
+                        {{'Index.HideRecentProjects' | translate }}
+                    </button>
+                </div>
                 <div class="display-table" ng-show="visitedApps.length > 0">
                     <table>
                         <tr>
@@ -212,6 +282,19 @@
                             <td style="width: 20%">{{ app.ownerEmail }}</td>
                         </tr>
                     </table>
+                </div>
+                <div class="no-visited text-center text-muted"
+                     ng-show="visitedApps.length == 0 && recentVisitedLoadFailed && !isRecentVisitedLoading">
+                    <h4>
+                        {{'Index.LoadRecentProjectsFailed' | translate }}
+                        <a href="javascript:void(0)" class="index-retry-link" ng-click="retryLoadVisitedApps()">
+                            {{'Index.Retry' | translate }}
+                        </a>
+                    </h4>
+                </div>
+                <div class="no-visited text-center text-muted"
+                     ng-show="visitedApps.length == 0 && hasStoredVisitedApps() && !isRecentVisitedLoading && !recentVisitedLoadFailed">
+                    <h4>{{'Index.RecentProjectsEmptyTip' | translate }}</h4>
                 </div>
                 <div style="height: 15px"></div>
             </div>

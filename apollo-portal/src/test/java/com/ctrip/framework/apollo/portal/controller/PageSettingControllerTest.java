@@ -40,10 +40,14 @@ public class PageSettingControllerTest {
   public void shouldBuildPageSettingFromPortalConfig() {
     when(portalConfig.wikiAddress()).thenReturn("https://wiki.example.com");
     when(portalConfig.canAppAdminCreatePrivateNamespace()).thenReturn(true);
+    when(portalConfig.isHomeRecentVisitedAppsEnabled()).thenReturn(true);
+    when(portalConfig.isHomePublicNamespaceQuickEntryEnabled()).thenReturn(false);
 
     PageSetting result = pageSettingController.getPageSetting();
 
     assertEquals("https://wiki.example.com", result.getWikiAddress());
     assertEquals(true, result.isCanAppAdminCreatePrivateNamespace());
+    assertEquals(true, result.isHomeRecentVisitedAppsEnabled());
+    assertEquals(false, result.isHomePublicNamespaceQuickEntryEnabled());
   }
 }

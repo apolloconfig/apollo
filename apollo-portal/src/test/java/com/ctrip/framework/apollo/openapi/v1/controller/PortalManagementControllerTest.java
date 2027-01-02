@@ -179,6 +179,8 @@ public class PortalManagementControllerTest {
   public void getPageSettingsShouldReturnPortalConfigValues() {
     when(portalConfig.wikiAddress()).thenReturn("https://wiki.example");
     when(portalConfig.canAppAdminCreatePrivateNamespace()).thenReturn(true);
+    when(portalConfig.isHomeRecentVisitedAppsEnabled()).thenReturn(true);
+    when(portalConfig.isHomePublicNamespaceQuickEntryEnabled()).thenReturn(true);
 
     ResponseEntity<Object> response = controller.getPageSettings();
 
@@ -187,6 +189,22 @@ public class PortalManagementControllerTest {
     PageSetting setting = (PageSetting) response.getBody();
     assertEquals("https://wiki.example", setting.getWikiAddress());
     assertTrue(setting.isCanAppAdminCreatePrivateNamespace());
+    assertTrue(setting.isHomeRecentVisitedAppsEnabled());
+    assertTrue(setting.isHomePublicNamespaceQuickEntryEnabled());
+  }
+
+  @Test
+  public void getPageSettingsShouldPropagateDisabledHomeToggles() {
+    when(portalConfig.isHomeRecentVisitedAppsEnabled()).thenReturn(false);
+    when(portalConfig.isHomePublicNamespaceQuickEntryEnabled()).thenReturn(false);
+
+    ResponseEntity<Object> response = controller.getPageSettings();
+
+    assertEquals(200, response.getStatusCode().value());
+    PageSetting setting = (PageSetting) response.getBody();
+    assertNotNull(setting);
+    assertEquals(false, setting.isHomeRecentVisitedAppsEnabled());
+    assertEquals(false, setting.isHomePublicNamespaceQuickEntryEnabled());
   }
 
   static Stream<Arguments> userManagementServices() {

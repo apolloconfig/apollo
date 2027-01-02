@@ -1085,6 +1085,142 @@ table th {
     background: #41cac0;
 }
 
+.left-bar .index-nav-badge {
+    margin-left: 6px;
+    background-color: #eef4fb;
+    color: #337AB7;
+    font-weight: normal;
+}
+
+.left-bar .visited-list-restore {
+    padding: 12px 25px;
+    border-right: 1px solid #DCDFE6;
+    font-size: 12px;
+}
+
+.left-bar .visited-list-restore a {
+    color: #909399;
+    text-decoration: none;
+}
+
+.left-bar .visited-list-restore a:hover {
+    color: #337AB7;
+}
+
+.public-ns-quick-card {
+    margin: 0 35px 15px 30px;
+    border: 1px solid #e4e7ed;
+    border-radius: 4px;
+    background-color: #f9fbfe;
+}
+
+.public-ns-quick-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid #ebeef5;
+}
+
+.public-ns-quick-title {
+    display: flex;
+    align-items: center;
+    font-size: 14px;
+    font-weight: 600;
+    color: #303133;
+}
+
+.public-ns-quick-title i {
+    color: #337AB7;
+    margin-right: 8px;
+}
+
+.public-ns-quick-title .index-nav-badge {
+    margin-left: 8px;
+    background-color: #e6f0fa;
+    color: #337AB7;
+    font-weight: normal;
+}
+
+.public-ns-quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.public-ns-quick-link {
+    font-size: 12px;
+}
+
+.public-ns-quick-body {
+    padding: 10px 14px 12px;
+}
+
+.public-ns-quick-filter {
+    max-width: 320px;
+    margin-bottom: 10px;
+}
+
+.public-ns-quick-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.public-ns-quick-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border: 1px solid #d9ecff;
+    border-radius: 3px;
+    background-color: #ffffff;
+    color: #337AB7;
+    font-size: 12px;
+    text-decoration: none;
+}
+
+.public-ns-quick-tag:hover {
+    background-color: #ecf5ff;
+    border-color: #b3d8ff;
+    text-decoration: none;
+}
+
+.public-ns-tag-app {
+    color: #909399;
+    font-size: 11px;
+}
+
+.public-ns-quick-more {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 8px;
+    font-size: 12px;
+    color: #606266;
+}
+
+.public-ns-quick-empty {
+    font-size: 12px;
+    padding: 2px 0;
+}
+
+.visit-app-list .visit-app-actions {
+    padding: 0 35px 12px 0;
+}
+
+.visit-app-list .visit-app-actions .btn + .btn {
+    margin-left: 8px;
+}
+
+.visit-app-list .no-visited {
+    padding-top: 40px;
+}
+
+.left-bar .index-retry-link {
+    margin-left: 6px;
+    color: #337AB7;
+}
+
 .homepage-loading-more-panel {
     margin-top: 20px;
     padding-right: 30px;
