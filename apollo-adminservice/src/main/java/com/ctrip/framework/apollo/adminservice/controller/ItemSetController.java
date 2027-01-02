@@ -18,6 +18,7 @@ package com.ctrip.framework.apollo.adminservice.controller;
 
 import com.ctrip.framework.apollo.adminservice.aop.PreAcquireNamespaceLock;
 import com.ctrip.framework.apollo.biz.service.ItemSetService;
+import com.ctrip.framework.apollo.biz.service.ReleaseService;
 import com.ctrip.framework.apollo.common.dto.ItemChangeSets;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -30,9 +31,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class ItemSetController {
 
   private final ItemSetService itemSetService;
+  private final ReleaseService releaseService;
 
-  public ItemSetController(final ItemSetService itemSetService) {
+  public ItemSetController(final ItemSetService itemSetService,
+      final ReleaseService releaseService) {
     this.itemSetService = itemSetService;
+    this.releaseService = releaseService;
   }
 
   @PreAcquireNamespaceLock
@@ -40,7 +44,11 @@ public class ItemSetController {
   public ResponseEntity<Void> create(@PathVariable String appId, @PathVariable String clusterName,
       @PathVariable String namespaceName, @RequestBody ItemChangeSets changeSet) {
 
-    itemSetService.updateSet(appId, clusterName, namespaceName, changeSet);
+    if (changeSet.getRevertToReleaseId() == null) {
+      itemSetService.updateSet(appId, clusterName, namespaceName, changeSet);
+    } else {
+      releaseService.revertItems(appId, clusterName, namespaceName, changeSet);
+    }
 
     return ResponseEntity.status(HttpStatus.OK).build();
   }

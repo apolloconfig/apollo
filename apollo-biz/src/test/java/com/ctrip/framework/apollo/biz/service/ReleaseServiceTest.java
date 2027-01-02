@@ -32,6 +32,9 @@ import org.junit.Before;
 import org.junit.Test;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.data.domain.PageRequest;
 
 import java.util.Arrays;
@@ -61,6 +64,9 @@ public class ReleaseServiceTest extends AbstractUnitTest {
   private ReleaseHistoryService releaseHistoryService;
   @Mock
   private ItemSetService itemSetService;
+  @Spy
+  private TransactionTemplate transactions =
+      new TransactionTemplate(mock(PlatformTransactionManager.class));
   @InjectMocks
   private ReleaseService releaseService;
 

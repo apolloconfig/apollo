@@ -45,6 +45,11 @@ public interface ItemRepository extends JpaRepository<Item, Long> {
 
   Item findFirst1ByNamespaceIdOrderByLineNumDesc(Long namespaceId);
 
+  // Read the current line number even if validation opened a snapshot before the namespace lock.
+  @Query(value = "SELECT `LineNum` FROM `Item` WHERE `NamespaceId` = ?1 AND `IsDeleted` = false "
+      + "ORDER BY `LineNum` DESC LIMIT 1 FOR UPDATE", nativeQuery = true)
+  Integer findLastLineForUpdate(long namespaceId);
+
   @Query("SELECT new com.ctrip.framework.apollo.common.dto.ItemInfoDTO(n.appId, n.clusterName, n.namespaceName, i.key, i.value) "
       + "FROM Item i RIGHT JOIN Namespace n ON i.namespaceId = n.id "
       + "WHERE i.key LIKE %:key% AND i.value LIKE %:value% AND i.isDeleted = false")
