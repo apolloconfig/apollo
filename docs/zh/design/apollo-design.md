@@ -384,3 +384,24 @@ Apollo也提供了Tracer相关的SPI，可以方便地对接自己公司的监�
 ## 5.2 Metrics
 
 从1.5.0版本开始，Apollo服务端支持通过`/prometheus`暴露prometheus格式的metrics，如`http://${someIp:somePort}/prometheus`
+
+## 5.3 健康检查
+
+Apollo的每个服务都提供`/health`。当某个检查项为`UNKNOWN`，而其它检查项为`UP`时，`/health`的整体状态是`UP`。
+
+如果添加了自定义的健康检查，并且希望监控系统能发现`UNKNOWN`，可以在对应服务的`config/application-github.properties`中增加一个健康检查分组，然后重启服务：
+
+```properties
+management.endpoint.health.group.strict.include=*
+management.endpoint.health.group.strict.status.order=DOWN,OUT_OF_SERVICE,UNKNOWN,UP
+```
+
+此时`/health/strict`会返回`UNKNOWN`，而`/health`的状态仍然是`UP`。需要注意：
+
+* 状态为`UNKNOWN`时HTTP状态码仍是200，所以监控系统需要读取返回内容中的`status.code`。
+* `strict`只是示例名称，不能和已有的健康检查项重名，否则服务无法启动。
+* 如果使用了自定义状态，也需要加到order中，因为不在order中的状态会被忽略。
+* 在apollo-portal中，访问`/health/strict`需要登录。
+* 使用Eureka时，apollo-adminservice启动后不久，`/health/strict`可能会有约30秒为`UNKNOWN`。
+* `/health`返回内容的`groups`中会多出`strict`。
+* 不要为此设置`management.endpoint.health.status.order`，它会改变`/health`本身的结果，而Apollo在Eureka注册、apollo-portal的环境检查以及`startup.sh`中都会用到`/health`。

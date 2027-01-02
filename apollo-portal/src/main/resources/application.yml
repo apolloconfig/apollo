@@ -44,7 +44,5 @@ server:
 
 management:
   health:
-    status:
-      order: DOWN, OUT_OF_SERVICE, UNKNOWN, UP
     ldap:
       enabled: false # disable ldap health check by default
