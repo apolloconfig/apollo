@@ -1,0 +1,53 @@
+#
+# Copyright 2026 Apollo Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# All-in-one Apollo (H2 in-memory) with embedded Modern UI at /v2/ and legacy UI at /.
+#
+# Usage:
+#   1. Build Modern UI:  cd apollo-portal/frontend && pnpm install && pnpm build
+#   2. Package assembly: ./mvnw -pl apollo-assembly -am -DskipTests package
+#   3. Start container:  docker compose -f scripts/dev/docker-compose.modern-ui.yml up -d --build
+#   4. Open Modern UI:   http://localhost:8070/v2/  (login: apollo / admin)
+#      Legacy UI:        http://localhost:8070/
+#
+services:
+  apollo:
+    build:
+      context: ../..
+      dockerfile: scripts/dev/Dockerfile.modern-ui
+    container_name: apollo-modern-ui
+    ports:
+      - "${APOLLO_BIND_HOST:-127.0.0.1}:8070:8070"
+      - "${APOLLO_BIND_HOST:-127.0.0.1}:8080:8080"
+      - "${APOLLO_BIND_HOST:-127.0.0.1}:8090:8090"
+    environment:
+      SPRING_PROFILES_ACTIVE: "github,database-discovery,auth"
+      SPRING_SQL_CONFIG_INIT_MODE: "always"
+      SPRING_SQL_PORTAL_INIT_MODE: "always"
+      SPRING_CONFIG_DATASOURCE_URL: "jdbc:h2:mem:apollo-config-db;mode=mysql;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1;BUILTIN_ALIAS_OVERRIDE=TRUE;DATABASE_TO_UPPER=FALSE"
+      SPRING_PORTAL_DATASOURCE_URL: "jdbc:h2:mem:apollo-portal-db;mode=mysql;DB_CLOSE_ON_EXIT=FALSE;DB_CLOSE_DELAY=-1;BUILTIN_ALIAS_OVERRIDE=TRUE;DATABASE_TO_UPPER=FALSE"
+      SERVER_FORWARD_HEADERS_STRATEGY: "framework"
+      SEED_SAMPLE_APP: "true"
+      TZ: "Asia/Shanghai"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1:8070/health >/dev/null && curl -fsS http://127.0.0.1:8080/health >/dev/null && curl -fsS http://127.0.0.1:8090/health >/dev/null"
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s

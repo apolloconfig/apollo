@@ -33,3 +33,7 @@ target
 *.orig
 .flattened-pom.xml
 
+# modern portal frontend
+apollo-portal/frontend/node_modules/
+apollo-portal/frontend/dist/
+

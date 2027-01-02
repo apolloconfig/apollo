@@ -44,7 +44,9 @@ import jakarta.servlet.Filter;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Collections;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -70,9 +72,13 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextImpl;
 import org.springframework.security.ldap.authentication.LdapAuthenticationProvider;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.oidc.OidcIdToken;
+import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthenticationToken;
@@ -122,6 +128,8 @@ class PortalAuthenticationConfigurationTest {
                   .redirectUri("{baseUrl}/login/oauth2/code/{registrationId}").scope("openid")
                   .authorizationUri("https://idp.example/authorize")
                   .tokenUri("https://idp.example/token").jwkSetUri("https://idp.example/keys")
+                  .providerConfigurationMetadata(
+                      Map.of("end_session_endpoint", "https://idp.example/logout"))
                   .build()))
           .withPropertyValues("spring.ldap.urls=ldap://localhost:389",
               "spring.ldap.base=dc=example,dc=com", "spring.ldap.search-filter=(uid={0})");
@@ -602,6 +610,45 @@ class PortalAuthenticationConfigurationTest {
         assertThat(response.getRedirectedUrl()).isEqualTo("/signin?#/logout");
         assertThat(session.isInvalid()).isTrue();
       }
+    });
+  }
+
+  @Test
+  void shouldHandleModernUiEntryAndV2LogoutUnderOidc() {
+    withProfiles("github,oidc").run(context -> {
+      Filter chain = context.getBean("springSecurityFilterChain", Filter.class);
+
+      // Unauthenticated GET /v2/ under OIDC enters OAuth2 login (NOT password form /v2/signin)
+      MockHttpServletRequest unauthV2 = new MockHttpServletRequest("GET", "/v2/");
+      unauthV2.setServletPath("/v2/");
+      unauthV2.addHeader(HttpHeaders.ACCEPT, MediaType.TEXT_HTML_VALUE);
+      MockHttpServletResponse unauthResp = filter(chain, unauthV2);
+      assertThat(unauthResp.getStatus()).isEqualTo(302);
+      assertThat(unauthResp.getRedirectedUrl()).contains("/oauth2/authorization/test");
+      assertThat(unauthResp.getRedirectedUrl()).doesNotContain("/v2/signin");
+
+      // Authenticated GET /v2/logout invalidates the session and reuses the registered {baseUrl}
+      // post_logout_redirect_uri (never sending an unregistered {baseUrl}/v2/ URI to strict IdPs)
+      OidcIdToken idToken = new OidcIdToken("id-token-value", Instant.now(),
+          Instant.now().plusSeconds(300), Map.of("sub", "alice"));
+      OidcUser oidcUser = new DefaultOidcUser(
+          Collections.singletonList(new SimpleGrantedAuthority("ROLE_user")), idToken);
+      MockHttpSession session = new MockHttpSession();
+      session.setAttribute(HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY,
+          new SecurityContextImpl(
+              new OAuth2AuthenticationToken(oidcUser, oidcUser.getAuthorities(), "test")));
+      MockHttpServletRequest v2Logout = new MockHttpServletRequest("GET", "/v2/logout");
+      v2Logout.setServletPath("/v2/logout");
+      v2Logout.setScheme("https");
+      v2Logout.setServerName("portal.example.com");
+      v2Logout.setServerPort(443);
+      v2Logout.setSession(session);
+      MockHttpServletResponse logoutResp = filter(chain, v2Logout);
+      assertThat(logoutResp.getStatus()).isEqualTo(302);
+      assertThat(session.isInvalid()).isTrue();
+      assertThat(logoutResp.getRedirectedUrl()).startsWith("https://idp.example/logout?")
+          .contains("post_logout_redirect_uri=https://portal.example.com")
+          .doesNotContain("post_logout_redirect_uri=https://portal.example.com/v2");
     });
   }
 

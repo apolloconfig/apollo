@@ -1,0 +1,44 @@
+{
+  "name": "apollo-portal-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Modern React + Ant Design Pro v6 frontend for Apollo Configuration Center Portal",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test:e2e": "node e2e/run-agent-browser-e2e.mjs"
+  },
+  "dependencies": {
+    "@ant-design/cssinjs": "^2.2.0",
+    "@ant-design/icons": "^6.0.0",
+    "@ant-design/pro-components": "^3.0.0",
+    "@monaco-editor/react": "^4.7.0",
+    "@tanstack/react-query": "^5.90.0",
+    "antd": "^6.0.0",
+    "antd-style": "^4.0.0",
+    "dayjs": "^1.11.13",
+    "i18next": "^25.0.0",
+    "monaco-editor": "^0.52.2",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-i18next": "^15.4.0",
+    "react-router": "^7.5.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.0.0",
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.8.0",
+    "vite": "^8.0.0"
+  }
+}
