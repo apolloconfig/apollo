@@ -62,31 +62,96 @@ PATH_TO_JAR=$SERVICE_NAME".jar"
 CONTEXT_PATH=$(echo "$CONTEXT_PATH" | sed 's/^\/*//; s/\/*$//')
 SERVER_URL="http://localhost:${SERVER_PORT}${CONTEXT_PATH:+/$CONTEXT_PATH}"
 PID_FILE="$APP_NAME/$APP_NAME.pid"
-EXPECTED_PATTERN="${SERVICE_NAME}(-[^[:space:]]+)?\\.jar"
+EXPECTED_PATTERN="(^|[[:space:]])-jar[[:space:]]+([^[:space:]]*/)?${SERVICE_NAME}(-[^[:space:]]+)?\\.jar([[:space:]]|$)"
 
 function matches_service_process() {
     local pid="$1"
     local command_line
 
-    command_line="$(ps -p "$pid" -o command= 2>/dev/null || true)"
-    [[ -n "$command_line" ]] && [[ "$command_line" =~ $EXPECTED_PATTERN ]]
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    command_line="$(ps -ww -p "$pid" -o command= 2>/dev/null)" || return 1
+    [[ "$command_line" =~ $EXPECTED_PATTERN && " $command_line " == *" -Dserver.port=$SERVER_PORT "* ]]
 }
 
-function getPid() {
-    if [[ -f "$PID_FILE" ]]; then
+# Restrict ss and lsof records to the endpoint curl reached. A different
+# interface can legitimately have another listener on the same port.
+function matchingListeners() {
+    awk -v ip="$1" -v port="$SERVER_PORT" '
+        BEGIN { ipv6 = index(ip, ":") }
+        function record(endpoint, owner) {
+            if (family == "tIPv4" && endpoint == "*:" port) endpoint = "0.0.0.0:" port
+            if (endpoint == ip ":" port || endpoint == "[" ip "]:" port ||
+                endpoint == "[::ffff:" ip "]:" port ||
+                (ipv6 && endpoint == "[::]:" port) ||
+                (!ipv6 && endpoint == "0.0.0.0:" port)) {
+                found = 1
+                print owner
+            } else if (endpoint == "*:" port) {
+                # An IPv6 wildcard may be dual-stack or IPv6-only. Prefer
+                # a binding known to serve this address family.
+                wildcard = wildcard owner "\n"
+            }
+        }
+        $1 == "LISTEN" { record($4, $0) }
+        /^p[0-9]+$/ { pid = substr($0, 2) }
+        /^tIPv/ { family = $0 }
+        /^n/ { record(substr($0, 2), "pid=" pid) }
+        END { if (!found) printf "%s", wildcard }
+    ' | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u
+}
+
+function listenerPids() {
+    local address="$1" listeners pid port socket
+    if command -v ss >/dev/null 2>&1; then
+        listeners=$(ss -Hltnp "sport = :$SERVER_PORT" 2>/dev/null | matchingListeners "$address")
+    fi
+    if [[ -z "$listeners" ]] && command -v lsof >/dev/null 2>&1; then
+        listeners=$(lsof -nP -iTCP:"$SERVER_PORT" -sTCP:LISTEN -Fptn 2>/dev/null | matchingListeners "$address")
+    fi
+    if [[ -n "$listeners" ]]; then
+        echo "$listeners"
+    elif [[ -r /proc/net/tcp && -f "$PID_FILE" ]]; then
+        # Without socket tools, match the recorded PID's descriptors to LISTEN
+        # sockets. Linux prints each 32-bit address word in host byte order.
         read -r pid < "$PID_FILE"
-        if [[ -n "$pid" ]] && matches_service_process "$pid"; then
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+        printf -v port '%04X' "$SERVER_PORT"
+        socket=$(awk -v ip="$address" -v port="$port" '
+            BEGIN {
+                if (split(ip, octet, /[.]/) == 4) {
+                    v4 = sprintf("%02X%02X%02X%02X", octet[4], octet[3], octet[2], octet[1])
+                    v6 = "0000000000000000FFFF0000" v4
+                } else if (ip == "::1") v6 = "00000000000000000000000001000000"
+            }
+            $4 == "0A" {
+                split($2, localAddr, ":")
+                if (localAddr[2] != port) next
+                addr = localAddr[1]
+                if ((v4 != "" && (addr == v4 || addr == "00000000")) ||
+                    (v6 != "" && addr == v6)) {
+                    count++
+                    inode = $10
+                } else if (addr == "00000000000000000000000000000000") {
+                    wildcardCount++
+                    wildcard = $10
+                }
+            }
+            END {
+                if (count == 1) print "socket:[" inode "]"
+                else if (!count && wildcardCount == 1) print "socket:[" wildcard "]"
+            }
+        ' /proc/net/tcp*)
+        if [[ -n "$socket" ]] && readlink "/proc/$pid/fd/"* 2>/dev/null | grep -Fxq "$socket"; then
             echo "$pid"
-            return 0
         fi
     fi
-    pgrep -f "$EXPECTED_PATTERN"
 }
 
 function checkPidAlive() {
+    local pid="$1" recorded_pid
     if [[ -f "$PID_FILE" ]]; then
-        read -r pid < "$PID_FILE"
-        if [[ -n "$pid" ]] && matches_service_process "$pid"; then
+        read -r recorded_pid < "$PID_FILE"
+        if [[ "$recorded_pid" == "$pid" ]] && matches_service_process "$pid"; then
             return 0
         fi
 
@@ -100,20 +165,22 @@ function checkPidAlive() {
     exit 1;
 }
 
-function existProcessUsePort() {
-    if [ "$(curl -X GET --silent --connect-timeout 1 --max-time 2 --head "$SERVER_URL" | grep "HTTP")" != "" ]; then
-        true
-    else
-        false
-    fi
+function probeAddress() {
+    # A TCP connection can succeed even when the peer never returns HTTP headers.
+    curl --noproxy '*' --silent --connect-timeout 1 --max-time 2 --head \
+        --output /dev/null --write-out '%{remote_ip}' "$SERVER_URL"
 }
 
 function isServiceRunning() {
-    if [ "$(curl -X GET --silent --connect-timeout 1 --max-time 2 "$SERVER_URL/health" | grep "UP")" != "" ]; then
-        true
-    else
-        false
-    fi
+    local address="$1" pid="$2" health
+    local up='"status"[[:space:]]*:[[:space:]]*(\{[^{}]*"code"[[:space:]]*:[[:space:]]*)?"UP"'
+    health=$(curl --noproxy '*' --silent --fail --connect-timeout 1 --max-time 2 \
+        --write-out '\n%{remote_ip}' "$SERVER_URL/health") || return 1
+    # Both localhost resolution and the owner can change during the request.
+    [[ "${health##*$'\n'}" == "$address" ]] || return 1
+    health=${health%$'\n'*}
+    [[ "$health" =~ ^UP[[:space:]]*$ || "$health" =~ $up ]] || return 1
+    [[ "$(listenerPids "$address")" == "$pid" ]]
 }
 
 if [ "$(uname)" == "Darwin" ]; then
@@ -193,14 +260,26 @@ fi
 if [[ -n "$APOLLO_RUN_MODE" ]] && [[ "$APOLLO_RUN_MODE" == "Docker" ]]; then
     exec "$javaexe" -Dsun.misc.URLClassPath.disableJarChecking=true $JAVA_OPTS "${JVM_LOG_OPTS[@]}" -jar "$PATH_TO_JAR"
 else
-    # before running check there is another process use port or not
-    if existProcessUsePort; then
-        if isServiceRunning; then
-            echo "$(date) ==== $SERVICE_NAME is running already with port $SERVER_PORT, pid $(getPid)"
+    # Hold the installation lock through readiness. The new JVM can take
+    # time to bind after the PID is written. Close fd 9 in the child below.
+    mkdir -p "$APP_NAME" || exit 1
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>>"$PID_FILE.lock" || exit 1
+        flock -n 9 || { echo "$SERVICE_NAME startup already in progress"; exit 1; }
+    else
+        mkdir "$PID_FILE.lockdir" 2>/dev/null || { echo "$SERVICE_NAME startup already in progress"; exit 1; }
+        trap 'rmdir "$PID_FILE.lockdir"' EXIT
+    fi
+
+    address=$(probeAddress)
+    if [[ -n "$address" ]]; then
+        pid=$(listenerPids "$address")
+        if matches_service_process "$pid" && isServiceRunning "$address" "$pid"; then
+            echo "$(date) ==== $SERVICE_NAME is running already with port $SERVER_PORT, pid $pid"
             exit 0
         else
-            echo "$(date) ==== $SERVICE_NAME failed to start. The port $SERVER_PORT already be in use by another process"
-            echo "maybe you can figure out which process use port $SERVER_PORT by following ways:"
+            echo "$(date) ==== $SERVICE_NAME failed to start. Port $SERVER_PORT is already in use${pid:+ (pid $pid)}."
+            echo "To identify the process listening on port $SERVER_PORT:"
             echo "1. access http://change-to-this-machine-ip:$SERVER_PORT by browser"
             echo "2. run command 'curl $SERVER_URL'"
             echo "3. run command 'sudo netstat -tunlp | grep :$SERVER_PORT'"
@@ -211,12 +290,11 @@ else
 
     printf "$(date) ==== $SERVICE_NAME Starting ==== \n"
 
-    mkdir -p "$APP_NAME" || exit 1
     rm -f "$PID_FILE"
 
     mkdir -p "$(dirname "$CONSOLE_LOG")" || exit 1
     touch "$CONSOLE_LOG" || exit 1
-    nohup "$javaexe" -Dsun.misc.URLClassPath.disableJarChecking=true $JAVA_OPTS "${JVM_LOG_OPTS[@]}" -jar "$PATH_TO_JAR" >>"$CONSOLE_LOG" 2>&1 &
+    nohup "$javaexe" -Dsun.misc.URLClassPath.disableJarChecking=true $JAVA_OPTS "${JVM_LOG_OPTS[@]}" -jar "$PATH_TO_JAR" 9>&- >>"$CONSOLE_LOG" 2>&1 &
     rc=$?
     pid=$!
     if [[ $rc == 0 ]]; then
@@ -242,8 +320,16 @@ else
         counter+=1
         total_time=$((counter*5))
 
-        checkPidAlive
-        if isServiceRunning; then
+        checkPidAlive "$pid"
+        address=$(probeAddress)
+        [[ -n "$address" ]] || continue
+        listener=$(listenerPids "$address")
+        if [[ "$listener" != "$pid" ]]; then
+            printf '\nCannot verify that %s (pid %s) is listening on port %s%s.\n' \
+                "$SERVICE_NAME" "$pid" "$SERVER_PORT" "${listener:+ (listener pid $listener)}"
+            exit 1
+        fi
+        if isServiceRunning "$address" "$pid"; then
             printf "\n$(date) Server started in $total_time seconds!\n"
             exit 0;
         fi
