@@ -94,6 +94,29 @@ public class UserTokenScope {
   }
 
   /**
+   * Whether this scope permits the namespace regardless of cluster. Used to reject requests for
+   * namespaces outside a token's scope before resolving a gray branch's canonical cluster name;
+   * callers that act on one cluster must still verify that cluster afterwards.
+   */
+  public boolean allowsNamespaceInAnyCluster(String appId, String env, String namespaceName) {
+    if (!allowsApp(appId) || !allowsEnv(env)) {
+      return false;
+    }
+    if (namespaces == null || namespaces.isEmpty()) {
+      return true;
+    }
+    String normalizedEnv = normalizeEnv(env);
+    for (UserTokenNamespaceScope namespaceScope : namespaces) {
+      if (matches(namespaceScope.getAppId(), appId)
+          && matches(normalizeEnv(namespaceScope.getEnv()), normalizedEnv)
+          && matches(namespaceScope.getNamespaceName(), namespaceName)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
    * Whether this scope permits an operation that acts on the whole app (for example deleting an
    * app namespace across all environments, or granting the app-level Master role). Such an
    * operation cannot be confined to a single environment or namespace, so a token restricted by

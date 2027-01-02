@@ -35,6 +35,8 @@ import org.springframework.stereotype.Component;
 
 import jakarta.annotation.PostConstruct;
 import javax.sql.DataSource;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 
 
@@ -72,9 +74,8 @@ public class PortalDBPropertySource extends RefreshablePropertySource {
 
   @Override
   protected void refresh() {
-    Iterable<ServerConfig> dbConfigs = serverConfigRepository.findAll();
-
-    for (ServerConfig config : dbConfigs) {
+    Map<String, Object> dbConfigs = new HashMap<>();
+    for (ServerConfig config : serverConfigRepository.findAll()) {
       String key = config.getKey();
       Object value = config.getValue();
 
@@ -85,8 +86,10 @@ public class PortalDBPropertySource extends RefreshablePropertySource {
             this.source.get(key));
       }
 
-      this.source.put(key, value);
+      dbConfigs.put(key, value);
     }
+    this.source.putAll(dbConfigs);
+    this.source.keySet().retainAll(dbConfigs.keySet());
   }
 
 

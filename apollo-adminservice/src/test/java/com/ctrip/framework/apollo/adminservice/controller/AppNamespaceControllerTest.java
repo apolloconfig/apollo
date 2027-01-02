@@ -19,12 +19,16 @@ package com.ctrip.framework.apollo.adminservice.controller;
 import com.ctrip.framework.apollo.biz.repository.AppNamespaceRepository;
 import com.ctrip.framework.apollo.biz.service.NamespaceService;
 import com.ctrip.framework.apollo.common.dto.AppNamespaceDTO;
+import com.ctrip.framework.apollo.common.dto.NamespaceDTO;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 
 import org.junit.Assert;
 import org.junit.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.web.client.HttpClientErrorException;
 
@@ -39,6 +43,36 @@ public class AppNamespaceControllerTest extends AbstractControllerTest {
   private AppNamespaceRepository namespaceRepository;
   @Autowired
   private NamespaceService namespaceService;
+  @Autowired
+  private JdbcTemplate jdbcTemplate;
+
+  @Test
+  @Sql("/controller/test-public-namespace-pages.sql")
+  @Sql(scripts = "/controller/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
+  public void testPublicNamespaceCursorContinuesPastFilteredAndDeletedRows() {
+    String path = url("/appnamespaces/{name}/namespaces?afterId={afterId}&size=2");
+    String namespace = "paging.public";
+    ResponseEntity<NamespaceDTO[]> shortPage =
+        restTemplate.getForEntity(path, NamespaceDTO[].class, namespace, 0);
+    String nextId = shortPage.getHeaders().getFirst(PublicNamespacePage.NEXT_ID_HEADER);
+    Assert.assertEquals("900002", nextId);
+    Assert.assertEquals(1, shortPage.getBody().length);
+    Assert.assertEquals("parent", shortPage.getBody()[0].getClusterName());
+
+    jdbcTemplate.update("UPDATE \"Namespace\" SET IsDeleted = true WHERE Id = ?",
+        Long.valueOf(nextId));
+    ResponseEntity<NamespaceDTO[]> emptyPage =
+        restTemplate.getForEntity(path, NamespaceDTO[].class, namespace, nextId);
+    nextId = emptyPage.getHeaders().getFirst(PublicNamespacePage.NEXT_ID_HEADER);
+    Assert.assertEquals("900004", nextId);
+    Assert.assertEquals(0, emptyPage.getBody().length);
+
+    ResponseEntity<NamespaceDTO[]> lastPage =
+        restTemplate.getForEntity(path, NamespaceDTO[].class, namespace, nextId);
+    Assert.assertEquals("0", lastPage.getHeaders().getFirst(PublicNamespacePage.NEXT_ID_HEADER));
+    Assert.assertEquals(1, lastPage.getBody().length);
+    Assert.assertEquals("later", lastPage.getBody()[0].getClusterName());
+  }
 
   @Test
   @Sql(scripts = "/controller/cleanup.sql", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)

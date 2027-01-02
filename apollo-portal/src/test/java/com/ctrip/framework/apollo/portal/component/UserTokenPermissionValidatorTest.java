@@ -109,6 +109,53 @@ class UserTokenPermissionValidatorTest {
   }
 
   @Test
+  void branchReadRequiresBranchScopeAndParentPermission() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_READ));
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "default", "application")));
+    assertTrue(
+        validator.shouldHideConfigToCurrentUser("app", "DEV", "default", "application", "gray"));
+
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "gray", "application")));
+    when(userPermissionValidator.shouldHideConfigToCurrentUser("app", "DEV", "default",
+        "application")).thenReturn(false, true);
+    assertFalse(
+        validator.shouldHideConfigToCurrentUser("app", "DEV", "default", "application", "gray"));
+    assertTrue(
+        validator.shouldHideConfigToCurrentUser("app", "DEV", "default", "application", "gray"));
+  }
+
+  @Test
+  void branchPreLookupRequiresOperationScopeNamespaceScopeAndParentPermission() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_READ));
+    scope.setAppIds(Collections.singleton("app"));
+    scope.setNamespaces(
+        Collections.singletonList(namespaceScope("app", "DEV", "gray", "application")));
+    when(userPermissionValidator.shouldHideConfigToCurrentUser("app", "DEV", "default",
+        "application")).thenReturn(false, true);
+
+    assertFalse(
+        validator.shouldHideBranchConfigBeforeLookup("app", "DEV", "default", "application"));
+    assertTrue(
+        validator.shouldHideBranchConfigBeforeLookup("other-app", "DEV", "default", "application"));
+    assertTrue(
+        validator.shouldHideBranchConfigBeforeLookup("app", "PRO", "default", "application"));
+    assertTrue(
+        validator.shouldHideBranchConfigBeforeLookup("app", "DEV", "default", "other-namespace"));
+    assertTrue(
+        validator.shouldHideBranchConfigBeforeLookup("app", "DEV", "default", "application"));
+  }
+
+  @Test
+  void branchPreLookupDeniesMissingReadOperation() {
+    scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_MODIFY));
+
+    assertTrue(
+        validator.shouldHideBranchConfigBeforeLookup("app", "DEV", "default", "application"));
+  }
+
+  @Test
   void hasReadApplicationPermissionRespectsAppScope() {
     scope.setOperations(Collections.singleton(UserTokenOperation.CONFIG_READ));
     scope.setAppIds(Collections.singleton("app"));

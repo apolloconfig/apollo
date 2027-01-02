@@ -28,6 +28,7 @@ import com.ctrip.framework.apollo.biz.repository.NamespaceRepository;
 import com.ctrip.framework.apollo.biz.utils.ReleaseMessageKeyGenerator;
 import com.ctrip.framework.apollo.common.constants.GsonType;
 import com.ctrip.framework.apollo.common.constants.NamespaceBranchStatus;
+import com.ctrip.framework.apollo.common.dto.PublicNamespacePage;
 import com.ctrip.framework.apollo.common.entity.AppNamespace;
 import com.ctrip.framework.apollo.common.exception.BadRequestException;
 import com.ctrip.framework.apollo.common.exception.ServiceException;
@@ -38,7 +39,9 @@ import com.google.gson.Gson;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Slice;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
@@ -173,16 +176,29 @@ public class NamespaceService {
   }
 
   public List<Namespace> findPublicAppNamespaceAllNamespaces(String namespaceName, Pageable page) {
+    requirePublicAppNamespace(namespaceName);
+    return filterChildNamespace(
+        namespaceRepository.findByNamespaceName(namespaceName, page).getContent());
+  }
+
+  public PublicNamespacePage<Namespace> findPublicAppNamespacePage(String namespaceName,
+      long afterId, int size) {
+    requirePublicAppNamespace(namespaceName);
+    Slice<Namespace> source = namespaceRepository.findByNamespaceNameAndIdGreaterThanOrderByIdAsc(
+        namespaceName, afterId, PageRequest.of(0, size));
+    List<Namespace> rows = source.getContent();
+    long nextSourceId =
+        source.hasNext() ? rows.get(rows.size() - 1).getId() : PublicNamespacePage.END_OF_SOURCE;
+    return new PublicNamespacePage<>(filterChildNamespace(rows), nextSourceId);
+  }
+
+  private void requirePublicAppNamespace(String namespaceName) {
     AppNamespace publicAppNamespace = appNamespaceService.findPublicNamespaceByName(namespaceName);
 
     if (publicAppNamespace == null) {
       throw new BadRequestException(
           String.format("Public appNamespace not exists. NamespaceName = %s", namespaceName));
     }
-
-    List<Namespace> namespaces = namespaceRepository.findByNamespaceName(namespaceName, page);
-
-    return filterChildNamespace(namespaces);
   }
 
   private List<Namespace> filterChildNamespace(List<Namespace> namespaces) {

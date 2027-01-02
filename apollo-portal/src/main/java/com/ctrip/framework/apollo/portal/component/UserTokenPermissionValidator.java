@@ -158,8 +158,29 @@ public class UserTokenPermissionValidator implements PermissionValidator {
   @Override
   public boolean shouldHideConfigToCurrentUser(String appId, String env, String clusterName,
       String namespaceName) {
-    return !scope().allowsOperation(UserTokenOperation.CONFIG_READ)
-        || !scope().allowsNamespace(appId, env, clusterName, namespaceName)
+    return shouldHideConfigToCurrentUser(appId, env, clusterName, namespaceName, clusterName);
+  }
+
+  boolean shouldHideConfigToCurrentUser(String appId, String env, String clusterName,
+      String namespaceName, String scopeClusterName) {
+    UserTokenScope tokenScope = scope();
+    return !tokenScope.allowsOperation(UserTokenOperation.CONFIG_READ)
+        || !tokenScope.allowsNamespace(appId, env, scopeClusterName, namespaceName)
+        || userPermissionValidator.shouldHideConfigToCurrentUser(appId, env, clusterName,
+            namespaceName);
+  }
+
+  /**
+   * Branch read authorization that does not depend on the branch's canonical cluster name, so it
+   * can run before resolving the branch and exposing lookup errors. The token's read operation
+   * and app/env/namespace scope (ignoring cluster) and the owner's parent namespace permission
+   * are checked here; the canonical branch cluster scope is checked once the branch is loaded.
+   */
+  public boolean shouldHideBranchConfigBeforeLookup(String appId, String env, String clusterName,
+      String namespaceName) {
+    UserTokenScope tokenScope = scope();
+    return !tokenScope.allowsOperation(UserTokenOperation.CONFIG_READ)
+        || !tokenScope.allowsNamespaceInAnyCluster(appId, env, namespaceName)
         || userPermissionValidator.shouldHideConfigToCurrentUser(appId, env, clusterName,
             namespaceName);
   }

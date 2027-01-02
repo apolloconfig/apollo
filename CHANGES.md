@@ -9,6 +9,7 @@ Apollo 3.2.0
 - Remove the health status order that Spring Boot no longer reads, and document how to report UNKNOWN in a health group ([#5760](https://github.com/apolloconfig/apollo/pull/5760)).
 
 ------------------
+* [Fix: add opt-in member-only config viewing for Consumer Token OpenAPI reads](https://github.com/apolloconfig/apollo/pull/5717)
 
 - Hide unsupported local account actions in the Portal user-management page. [#5755](https://github.com/apolloconfig/apollo/pull/5755)
 
